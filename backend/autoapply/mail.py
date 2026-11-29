@@ -852,6 +852,13 @@ def _numbers(job: Job) -> list[str]:
     return [sid] if re.fullmatch(r"[A-Za-z]{0,6}[-_]?\d{4,12}", sid) else []
 
 
+def _known_employer(c: str) -> bool:
+    """Is there an application at an employer of this name - whatever its state (one the program took for failed, that a
+    confirmation settles, is one)?"""
+    with db.session() as s:
+        return any(_same_company(c, _norm(jc)) for (jc,) in s.query(Job.company).join(Application, Application.job_id == Job.id).distinct())
+
+
 def _by_posting(title: str, when: datetime | None, low: str) -> int | None:
     """A mail whose employer is not known by its name: the application whose posting's number is in it - one, and only
     one -, else the one whose title is this one's and clearly no other's. None when neither settles it."""
@@ -884,14 +891,26 @@ def rematch_unplaced() -> int:
 
     with db.session() as s:
         open_ = [str((t.payload or {}).get("message_id") or t.ref[5:]) for t in s.query(Todo).filter_by(kind="mail_unmatched", status="open")]
-        mails = {m.message_id: (m.company_guess, m.subject, m.summary, m.received_at) for m in s.query(MailEvent).filter(MailEvent.message_id.in_(open_))}
+        mails = {m.message_id: (m.company_guess, m.subject, m.summary, m.received_at, m.event or "new")
+                 for m in s.query(MailEvent).filter(MailEvent.message_id.in_(open_))}
     placed = 0
-    for mid, (company, subject, summary, received) in mails.items():
+    for mid, (company, subject, summary, received, event) in mails.items():
         # (the mail's title: what the classification kept is not on record - the subject holds the posting's words)
         app_id = match_application(company or "", subject or "", received, f"{subject or ''}\n{summary or ''}")
-        if app_id is not None:
+        if app_id is None:
+            continue
+        with db.session() as s:
+            # (a cancellation older than a mail on record for the application calls nothing off: it is kept on it, as read)
+            newer = event == "cancelled" and received is not None and s.query(MailEvent).filter(
+                MailEvent.application_id == app_id, MailEvent.message_id != mid, MailEvent.received_at > received).count() > 0
+            if newer:
+                me = s.query(MailEvent).filter_by(message_id=mid).first()
+                me.application_id, me.linked_by = app_id, "match"
+        if newer:
+            notify.close_todos("mail_unmatched", f"mail:{mid}")
+        else:
             link(mid, [app_id], by="match")
-            placed += 1
+        placed += 1
     return placed
 
 
@@ -906,7 +925,7 @@ def employer_said(company: str) -> str:
     """The employer's name the classification gave - or '' when it gave something else (a sentence about who it might
     be: one mail's "company" was a Chinese sentence saying the mail names none, and nothing could match it)."""
     c = " ".join(str(company or "").split())
-    return "" if len(c) > 80 or re.search("[，。；：（）！？]", c) else c      # (a name has no full-width sentence marks)
+    return "" if len(c) > 80 or re.search("[，。；：！？]", c) else c      # (a name has no sentence marks: brackets it may have)
 
 
 # What else places a mail when its employer is not one the program knows by that name (an abbreviation - "ICAO" for
@@ -975,7 +994,7 @@ def match_application(company: str, title: str, received: datetime | None, text:
     c = _norm(company)
     when = _utc(received)
     low = (text or "").lower()
-    if not c or not candidates(company):      # (the employer is not one the program knows by this name)
+    if not c or not _known_employer(c):      # (the employer is not one the program knows by this name)
         return _by_posting(title, when, low)
     with db.session() as s:
         cands = []

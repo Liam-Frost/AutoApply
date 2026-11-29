@@ -34,8 +34,10 @@ def test_a_mail_is_placed_by_its_postings_number_or_its_own_title_when_the_emplo
     two = _sent("Globex", "Software Developer Intern", "200002", datetime(2026, 11, 2))
     when = datetime(2026, 11, 28)
     # a sentence where the employer's name should be: no name; the posting's own title, word for word, is this one's alone
-    assert mail.employer_said("未注明（联合国相关招聘机构）") == "" and mail.employer_said("北京某某科技有限公司") == "北京某某科技有限公司"
-    assert mail.match_application("未注明（联合国相关招聘机构）", "Internship – AI Developer (5 positions) (IMS/ADB)", when,
+    said = "未注明（联合国相关招聘机构，发件域名为 example.org）"
+    assert mail.employer_said(said) == "" and mail.employer_said("北京某某科技有限公司") == "北京某某科技有限公司"
+    assert mail.employer_said("Acme（Canada）") == "Acme（Canada）"                  # (brackets a name may have)
+    assert mail.match_application(said, "Internship – AI Developer (5 positions) (IMS/ADB)", when,
                                   "Your recent job application for Internship – AI Developer (5 positions) (IMS/ADB) - 37817") == agency
     # the university's name for one of its centres: the posting's number in the subject settles it
     assert mail.match_application("Cloud Computing Centre (CCC), University of the Valley", "Cloud Computing Centre (CCC) Developer - Co-op student",
@@ -58,3 +60,20 @@ def test_a_mail_is_placed_by_its_postings_number_or_its_own_title_when_the_emplo
     with db.session() as s:
         assert s.query(MailEvent).filter_by(message_id="m-centre").one().application_id == centre
     assert [t for t in c.get("/api/todos").json() if t["kind"] == "mail_unmatched"] == []
+
+
+def test_a_cancellation_placed_again_at_start_does_not_call_off_a_newer_invitation(app_env):
+    from autoapply import db, mail
+    from autoapply.models import Application, MailEvent
+
+    app_id = _sent("UVC CC", "Cloud Computing Centre (CCC) Developer", "147880", datetime(2026, 9, 26))
+    with db.session() as s:
+        s.get(Application, app_id).status = "interview"
+        s.add(MailEvent(message_id="m-new", subject="Interview", received_at=datetime(2026, 10, 10), category="interview", application_id=app_id))
+        s.add(MailEvent(message_id="m-old", subject="Interview-147880 cancelled", received_at=datetime(2026, 10, 1), category="interview", event="cancelled",
+                        company_guess="Someone else", summary="Called off"))
+    mail.ask_which("m-old", "Interview-147880 cancelled", "interview", "cancelled", "Called off", push=False)
+    assert mail.rematch_unplaced() == 1
+    with db.session() as s:
+        assert s.get(Application, app_id).status == "interview"                                # the newer invitation stands
+        assert s.query(MailEvent).filter_by(message_id="m-old").one().application_id == app_id  # (kept on it, as read)
