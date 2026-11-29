@@ -133,7 +133,13 @@ const FIX = {
 }
 const view = (t) => VIEW[t.kind] || { icon: 'bell', tone: '', title: (x) => x.title, what: (x) => x.explained.message }
 
-async function read() { todos.value = await api.get('/todos'); reloadOverview() }
+async function read() {
+  todos.value = await api.get('/todos')
+  // (a mail that says something about its posting - its number, its title: that application offered as chosen; the
+  // applicant's own choice, once made, stays)
+  for (const t of todos.value) if (t.kind === 'mail_unmatched' && t.suggested && picked.value[t.id] === undefined) picked.value[t.id] = t.suggested
+  reloadOverview()
+}
 const act = (fn, ok) => runAction(fn, ok, load)
 const takeover = (t) => act(() => api.post('/accounts/takeover', { tenant_key: t.payload.tenant_key, url: t.payload.url, job_url: t.payload.job_url, save_credentials: !!t.remembers && saveCred.value }),
   T('todos.aBrowserWindowIs'))

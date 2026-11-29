@@ -513,8 +513,9 @@ EVENTS = ["new", "changed", "reminder", "cancelled"]
 TRIAGE_SCHEMA = llm.obj(
     {
         "category": {"type": "string", "enum": CATEGORIES},
-        "company": {"type": "string"},
-        "job_title": {"type": "string"},
+        "company": {"type": "string", "description": "the employer's name as the e-mail gives it (e.g. 'Acme Robotics', 'ICAO'), nothing else - no explanation, "
+                                                     "no guess about who it might be. Empty when the e-mail does not name the employer."},
+        "job_title": {"type": "string", "description": "the posting's title as the e-mail gives it, word for word. Empty when it gives none."},
         "event": {"type": "string", "enum": EVENTS,
                   "description": "what the e-mail says about the thing its category names. new: it is announced - an invitation to an interview or an assessment, "
                                  "an offer made, a rejection, an application received. changed: it stands, with different or further details - an interview "
@@ -851,11 +852,129 @@ def _numbers(job: Job) -> list[str]:
     return [sid] if re.fullmatch(r"[A-Za-z]{0,6}[-_]?\d{4,12}", sid) else []
 
 
+def _known_employer(c: str) -> bool:
+    """Is there an application at an employer of this name - whatever its state (one the program took for failed, that a
+    confirmation settles, is one)?"""
+    with db.session() as s:
+        return any(_same_company(c, _norm(jc)) for (jc,) in s.query(Job.company).join(Application, Application.job_id == Job.id).distinct())
+
+
+def _by_posting(title: str, when: datetime | None, low: str) -> int | None:
+    """A mail whose employer is not known by its name: the application whose posting's number is in it - one, and only
+    one -, else the one whose title is this one's and clearly no other's. None when neither settles it."""
+    with db.session() as s:
+        cands = []
+        for a in s.query(Application).join(Job).all():
+            if not (a.submitted_at is not None or RANK.get(a.status, 0) >= 1 or a.status == UNKNOWN):
+                continue
+            began = min(x for x in (_utc(a.created_at), _utc(a.submitted_at)) if x is not None) if (a.created_at or a.submitted_at) else None
+            if when is not None and began is not None and began > when + timedelta(hours=1):
+                continue
+            named, _, overlap = _fit(a, "", title, low)
+            cands.append((named, overlap, a.id, len(_words(a.job.title))))
+    by_number = [x for x in cands if x[0]]
+    if len(by_number) == 1:
+        return by_number[0][2]
+    if by_number:
+        return None
+    cands = [x for x in cands if x[3] >= TITLE_WORDS]      # (a title of a word or two says little: every employer has one)
+    cands.sort(key=lambda x: x[1], reverse=True)
+    if cands and cands[0][1] >= TITLE_ALONE and (len(cands) == 1 or cands[1][1] < cands[0][1] - 0.2):
+        return cands[0][2]
+    return None
+
+
+def rematch_unplaced() -> int:
+    """The mails on a "which application is this?" card, placed again by what they say (at start: a card from before the
+    program could place a mail by its posting's number or title)."""
+    from .models import Todo
+
+    with db.session() as s:
+        open_ = [str((t.payload or {}).get("message_id") or t.ref[5:]) for t in s.query(Todo).filter_by(kind="mail_unmatched", status="open")]
+        mails = {m.message_id: (m.company_guess, m.subject, m.summary, m.received_at, m.event or "new")
+                 for m in s.query(MailEvent).filter(MailEvent.message_id.in_(open_))}
+    placed = 0
+    for mid, (company, subject, summary, received, event) in mails.items():
+        # (the mail's title: what the classification kept is not on record - the subject holds the posting's words)
+        app_id = match_application(company or "", subject or "", received, f"{subject or ''}\n{summary or ''}")
+        if app_id is None:
+            continue
+        with db.session() as s:
+            # (a cancellation older than a mail on record for the application calls nothing off: it is kept on it, as read)
+            newer = event == "cancelled" and received is not None and s.query(MailEvent).filter(
+                MailEvent.application_id == app_id, MailEvent.message_id != mid, MailEvent.received_at > received).count() > 0
+            if newer:
+                me = s.query(MailEvent).filter_by(message_id=mid).first()
+                me.application_id, me.linked_by = app_id, "match"
+        if newer:
+            notify.close_todos("mail_unmatched", f"mail:{mid}")
+        else:
+            link(mid, [app_id], by="match")
+        placed += 1
+    return placed
+
+
 def ask_which(message_id: str, subject: str, category: str, event: str, summary: str, *, push: bool = True) -> None:
     """The card "which application is this mail about?" - for a mail that could not be matched, and for one the
     applicant took off the application it was matched to."""
     notify.add_todo("mail_unmatched", (subject or "")[:80], body=f"{messages.mail_label(category, event or 'new')[1]}：{summary}", ref=f"mail:{message_id}",
                     payload={"message_id": message_id, "category": category}, push=push)
+
+
+def employer_said(company: str) -> str:
+    """The employer's name the classification gave - or '' when it gave something else (a sentence about who it might
+    be: one mail's "company" was a Chinese sentence saying the mail names none, and nothing could match it)."""
+    c = " ".join(str(company or "").split())
+    return "" if len(c) > 80 or re.search("[，。；：！？]", c) else c      # (a name has no sentence marks: brackets it may have)
+
+
+# What else places a mail when its employer is not one the program knows by that name (an abbreviation - "ICAO" for
+# "International Civil Aviation Organization" -, the university's name for one of its centres, a recruiting agency's):
+# the posting's own number in it, or a title that is this posting's and no other's (2026-11-29: two mails with their
+# posting's exact title, one with its number in the subject, went to "which application is this?" - and one of them was
+# not even among its choices).
+TITLE_ALONE = 0.75       # the share of words a title must have in common to place a mail by itself
+TITLE_WORDS = 3          # ... of a title of at least this many words of its own (a "Software Intern" is every employer's)
+# Words every posting's title has: they say nothing about which posting (a mail about one employer's internship was
+# put on another's "Velocity Internship/Co-Op" - three of its four words were these).
+GENERIC = {"intern", "interns", "internship", "internships", "co", "op", "coop", "student", "students", "term", "winter", "summer", "fall", "spring",
+           "autumn", "month", "months", "position", "positions", "program", "programme", "the", "a", "an", "of", "and", "for", "in", "to", "at", "with",
+           "new", "grad", "graduate", "entry", "level", "junior", "jr", "i", "ii", "iii", "fy26", "fy27", "fy28", "2025", "2026", "2027", "2028", "4", "8", "12", "16"}
+
+
+def _words(title: str) -> set[str]:
+    """A title's own words: those that tell one posting from another."""
+    return set(_norm(title).split()) - GENERIC
+
+
+def _fit(a: Any, company: str, title: str, low: str) -> tuple[bool, bool, float]:
+    """How well an application fits a mail: (its posting's number is in the mail, the employer is the same, how much of
+    the posting's title the mail says - its words found among the mail's title's, or its subject's: "Your recent job
+    application for <the title> - 37817" says all of it)."""
+    named = any(re.search(r"(?<![a-z0-9])" + re.escape(n.lower()) + r"(?![a-z0-9])", low) for n in _numbers(a.job)) if low else False
+    same = _same_company(_norm(company), _norm(a.job.company)) if company else False
+    t, jt = _words(title), _words(a.job.title)
+    return named, same, (len(t & jt) / len(jt) if t and jt else 0.0)
+
+
+def ranked(company: str, title: str, text: str = "", ids: list[int] | None = None) -> list[tuple[int, float]]:
+    """The applications that were sent, the likeliest for this mail first: its posting's number, the same employer, the
+    title - then the latest. (The choices of a "which application is this?" card.)"""
+    low = (text or "").lower()
+    company = employer_said(company)
+    with db.session() as s:
+        q = s.query(Application).join(Job)
+        rows = []
+        for a in q.all():
+            if ids is not None and a.id not in ids:
+                continue
+            if ids is None and not (a.submitted_at is not None or RANK.get(a.status, 0) >= 1 or a.status == UNKNOWN):
+                continue
+            named, same, overlap = _fit(a, company, title, low)
+            score = (2.0 if named else 0.0) + (1.0 if same else 0.0) + overlap
+            rows.append((score, (a.submitted_at or a.created_at or datetime.min).isoformat(), a.id))
+    rows.sort(reverse=True)
+    return [(i, sc) for sc, _, i in rows]
 
 
 def match_application(company: str, title: str, received: datetime | None, text: str = "") -> int | None:
@@ -871,11 +990,12 @@ def match_application(company: str, title: str, received: datetime | None, text:
     - the title: more of its words in common is better; among equals, the one sent last before the mail.
     Several applications at the employer and nothing in the mail about which: the one that is furthest along, if
     exactly one is; otherwise None."""
+    company = employer_said(company)
     c = _norm(company)
-    if not c:
-        return None
     when = _utc(received)
     low = (text or "").lower()
+    if not c or not _known_employer(c):      # (the employer is not one the program knows by this name)
+        return _by_posting(title, when, low)
     with db.session() as s:
         cands = []
         for a in s.query(Application).join(Job).all():
