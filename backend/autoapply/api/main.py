@@ -88,6 +88,10 @@ def _start_up() -> None:
         _sites.queue_due()
     except Exception:  # noqa: BLE001 - never a reason not to start
         logging.getLogger("autoapply").exception("could not queue the distilling of the sites' notes")
+    try:      # mails on a "which application is this?" card: placed again, by their posting's number or title
+        mail.rematch_unplaced()
+    except Exception:  # noqa: BLE001 - never a reason not to start
+        logging.getLogger("autoapply").exception("could not place the unplaced mails again")
     try:      # every start: confirmations read while an application was taken for unsent; cards of applications that are sent
         from .. import lifecycle as _lifecycle
 
@@ -1273,14 +1277,18 @@ def list_todos(status: str = "open") -> list[dict[str, Any]]:
                     r["mail_when"] = {k: when[k] for k in ("start", "all_day", "end", "said")}
                     own = _own_from_mail(s) if own is None else own
                     r["on_calendar"] = own.get(me.message_id)
-                ids = mail.candidates(me.company_guess) if me is not None else []
-                near = bool(ids)
-                if not ids:      # the employer was not recognised: every application that was sent, the latest first
-                    ids = [a.id for a in s.query(Application).filter(Application.submitted_at.isnot(None)).order_by(Application.submitted_at.desc()).limit(60)]
+                near_ids = mail.candidates(me.company_guess) if me is not None else []
+                near = bool(near_ids)
+                # the likeliest first - the posting's number in the mail, the employer, the title -, then the latest; of
+                # the employer's applications when it is known, else of every application that was sent
+                text = f"{me.subject or ''}\n{me.summary or ''}" if me is not None else ""
+                order = mail.ranked(me.company_guess or "", me.subject or "", text, ids=near_ids or None) if me is not None else []
                 r["candidates"] = [{"id": a.id, "label": f"{a.job.company} · {a.job.title}", "status": a.status,
                                     "site_status": ((a.evidence or {}).get("site_status") or {}).get("text", "")}
-                                   for a in (s.get(Application, i) for i in ids[:60]) if a is not None]
+                                   for a in (s.get(Application, i) for i, _ in order[:60]) if a is not None]
                 r["candidates_near"] = near
+                # (the first is offered as chosen when the mail says something about it: its number, its title)
+                r["suggested"] = order[0][0] if order and order[0][1] >= 0.5 else None
             # cards made before "blocked" existed: a sign-in card whose reason is not about signing in
             m = re.match(r"^\w+: (\w+) required", r["body"] or "")
             if r["kind"] in ("takeover", "login") and m and m.group(1) not in ("login", "captcha", "mfa", "account", "verification", "register") and j is not None:
