@@ -161,8 +161,22 @@ const done = (t) => act(() => api.post(`/todos/${t.id}/done`, {}), T('todos.resu
 const feeling = ref({})
 const feelNote = ref({})
 const FEELINGS = [['good', 'todos.checkin.good'], ['ok', 'todos.checkin.ok'], ['bad', 'todos.checkin.bad']]
-const checkin = (t, yes) => act(() => api.post(`/todos/${t.id}/checkin`, { done: yes, feeling: yes ? feeling.value[t.id] || '' : '', note: feelNote.value[t.id] || '' }),
-  yes ? T('todos.checkin.noted') : T('todos.checkin.notedNot'))
+// Once it took place, the notice offers the debrief of that round (its preparation session - made from the calendar
+// item when there is none yet). The answer may name the session or the item; else the card's own item is used.
+async function checkin(t, yes) {
+  const item = (t.payload && t.payload.item_id) || null
+  const r = await runAction(() => api.post(`/todos/${t.id}/checkin`, { done: yes, feeling: yes ? feeling.value[t.id] || '' : '', note: feelNote.value[t.id] || '' }), '', load)
+  if (r === false) return
+  if (!yes) { toast(T('todos.checkin.notedNot')); return }
+  const sid = r && r.session_id, tid = (r && r.todo_id) || item
+  if (!sid && !tid) { toast(T('todos.checkin.noted')); return }
+  toast(T('todos.checkin.noted'), '', { link: T('todos.checkin.debrief'), act: () => debrief(sid, tid) })
+}
+async function debrief(sid, tid) {
+  let id = sid
+  if (!id) { const s = await runAction(() => api.post('/preparation/sessions', { todo_id: tid }), '', null); id = s && s.id }
+  if (id) router.push('/preparation/sessions/' + id + '/review')
+}
 const codes = ref({})        // what is being typed into each code card
 const giveCode = (t) => act(async () => {
   const r = await api.post(`/todos/${t.id}/code`, { code: codes.value[t.id] })

@@ -4,6 +4,7 @@
 // source's and is not moved here; a card's date and link are the applicant's to change; what happened is only shown.
 // Its reminders (alarms.py) are at the bottom. Nothing is shown that the item does not have.
 import { computed, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { api } from '../../api'
 import Icon from '../../components/Icon.vue'
 import { at, saidEnd, status } from '../../calendar'
@@ -17,6 +18,7 @@ import { companyOf, family, GLYPH, kindName, longDate, scoreOf, statusName, stat
 const props = defineProps({ item: { type: Object, required: true }, now: { type: Date, required: true }, back: { type: String, default: '' }, zone: { type: Object, default: null } })
 const emit = defineEmits(['close', 'back', 'changed'])
 const x = computed(() => props.item)
+const router = useRouter()
 const st = computed(() => status(x.value, props.now))
 const when = computed(() => {
   const d = at(x.value)
@@ -55,6 +57,19 @@ const saveLink = (link) => run(() => api.post(`/calendar/items/${x.value.about.t
 const startApplication = () => run(() => api.post(`/jobs/${x.value.about.job_id}/draft`, {}), t('calendar.started'), changed)
 const notApplying = () => run(() => api.patch(`/jobs/${x.value.about.job_id}`, { status: 'skipped' }), t('calendar.skipped'), changed)
 
+// --- preparing for it: an interview or an assessment has a preparation session (made the first time it is asked for)
+const prepFor = computed(() => (['interview', 'assessment'].includes(x.value.kind) && x.value.about.todo_id ? x.value.about.todo_id : null))
+const prep = ref(undefined)       // undefined: not known yet; null: none yet; else the session
+watch(prepFor, async (id) => {
+  prep.value = undefined
+  if (!id) return
+  try { const r = await api.get('/preparation/for-todo/' + id); if (id === prepFor.value) prep.value = r.session || null } catch { if (id === prepFor.value) prep.value = null }
+}, { immediate: true })
+async function prepare() {
+  if (prep.value) return router.push('/preparation/sessions/' + prep.value.id)
+  const s = await run(() => api.post('/preparation/sessions', { todo_id: prepFor.value }), '', null)
+  if (s && s.id) router.push('/preparation/sessions/' + s.id)
+}
 // --- its reminders: "this long before", as many as wanted -------------------------------------------------------------
 const itemKey = computed(() => (x.value.about.todo_id && x.value.id.startsWith('todo:') ? x.value.id : x.value.kind === 'deadline' ? x.value.id : ''))
 const alarms = ref(null)
@@ -121,6 +136,7 @@ const removeAlarm = (a) => run(async () => { await api.del(`/calendar/alarms/${a
       </template>
       <template v-else>
         <a v-if="x.link" :href="x.link" target="_blank" rel="noopener" class="btn primary"><Icon name="external" />{{ $t('calendar.openLink') }}</a>
+        <button v-if="prepFor && prep !== undefined" type="button" @click="prepare"><Icon name="book" />{{ prep ? $t('prep.cal.continue') : $t('prep.cal.start') }}</button>
         <template v-if="isCard">
           <button v-if="!x.done" type="button" @click="done"><Icon name="check" />{{ $t('calendar.done') }}</button>
           <button type="button" @click="dueEdit = x.start.slice(0, 16)"><Icon name="clock" />{{ $t('calendar.move') }}</button>

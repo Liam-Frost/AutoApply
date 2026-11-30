@@ -22,6 +22,7 @@ import { deadlineLabel, parseDeadline } from '../dates'
 import { renderMarkdown } from '../md'
 import { ask, fmtTime, run, toast } from '../ui'
 import ActivityTimeline from '../components/ActivityTimeline.vue'
+import AppPrepBlock from './prep/AppPrepBlock.vue'
 import { asDate, dateTimeOf, dayText, stampDay } from '../i18n/format'
 import { dirLabel } from '../directions'
 
@@ -280,6 +281,9 @@ onMounted(async () => { await load(); tab.value = firstTab() })
       </div>
       <div class="actions form-acts"><button class="primary" @click="saveFix">{{ $t('application.save') }}</button><button class="ghost" @click="panel = ''">{{ $t('application.cancel') }}</button></div>
     </div>
+
+    <!-- its hiring rounds being prepared for (the same sessions the calendar and the preparation page open) -->
+    <AppPrepBlock :key="a.id" :application-id="a.id" :offer="!!a.sent" />
 
     <Tabs class="app-tabs" :model-value="tab" :label="$t('application.tabsLabel')" :items="TABS.map((k) => ({ id: k, label: $t('application.tab.' + k), count: tabCount(k) || null }))" @update:model-value="openTab" />
 

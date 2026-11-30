@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from . import clock, db, lifecycle, notify
-from .models import RANK, Application, Todo, now
+from .models import EVENT_FOLLOWUPS, RANK, Application, Todo, now
 
 KIND = "checkin"
 AFTER = {"interview": timedelta(hours=1), "assessment": timedelta(0)}      # how long after its time the card comes
@@ -49,7 +49,9 @@ def ask_due(at: datetime | None = None) -> int:
 
 def answer(card_id: int, *, done: bool, feeling: str = "", note: str = "") -> dict[str, Any]:
     """The applicant's answer: kept with the calendar item; a done one is marked done there and moves its application
-    on to that stage; the card closes."""
+    on to that stage; the card closes. Returns {done, moved} - and, when the round took place, session_id (its
+    preparation session, null when it has none) and todo_id (the calendar item: "write a debrief" makes the session
+    from it when there is none)."""
     feeling = feeling if done and feeling in FEELINGS else ""      # (how it went: of what took place)
     with db.session() as s:
         card = s.get(Todo, card_id)
@@ -75,4 +77,13 @@ def answer(card_id: int, *, done: bool, feeling: str = "", note: str = "") -> di
             if a is not None and cat in RANK and RANK.get(a.status, 0) < RANK[cat]:
                 moved = lifecycle.move(a, cat, source="user")
         card.status, card.done_at = "done", now()
-    return {"done": bool(done), "moved": moved}
+        out: dict[str, Any] = {"done": bool(done), "moved": moved}
+        if done and cat in EVENT_FOLLOWUPS:
+            # (the round took place: the interface offers its debrief - in the round's preparation when there is one,
+            # else made on demand from the calendar item; nothing is made here)
+            from .models import PrepSession
+
+            prep = s.query(PrepSession.id).filter((PrepSession.todo_id == item.id) | (PrepSession.key == f"todo:{item.id}")).order_by(PrepSession.id).first()
+            out["session_id"] = prep[0] if prep is not None else None
+            out["todo_id"] = item.id
+    return out

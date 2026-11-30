@@ -86,6 +86,9 @@ def app_env(tmp_path, monkeypatch):
     monkeypatch.setattr(llm_sdk, "real_call", llm_sdk.call, raising=False)      # for the tests that are about the call itself (with the SDK replaced)
     monkeypatch.setattr(llm_sdk, "call", lambda *a, **k: (_ for _ in ()).throw(llm_sdk.SDKError("no model in tests", unavailable=True)))
     monkeypatch.setattr(llm, "_create", no_model)
+    if hasattr(llm_sdk, "research"):        # the research with web search starts the command line itself: never in a test
+        monkeypatch.setattr(llm_sdk, "real_research", llm_sdk.research, raising=False)
+        monkeypatch.setattr(llm_sdk, "research", lambda *a, **k: (_ for _ in ()).throw(llm_sdk.SDKError("no model in tests", unavailable=True)))
     monkeypatch.setitem(sys.modules, "openai_codex", None)  # the ChatGPT runtime may be installed and signed in on this machine
     # a record that waits for approval does not keep a window open in the tests (the one test about it sets it)
     db.set_setting("agent.keep_window_minutes", 0)

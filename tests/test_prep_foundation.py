@@ -1,5 +1,5 @@
 """Preparation for a hiring round - the foundation: the tables, the sessions and the hub, the guess of what a round is,
-the queue's preparation lane and every route of /api/preparation (the parts not written yet answer 501)."""
+the queue's preparation lane and every route of /api/preparation."""
 from __future__ import annotations
 
 from datetime import timedelta
@@ -147,7 +147,7 @@ def test_update_and_delete(app_env):
     got = sessions.update(sid, budget_minutes=90, notes="Revise Kafka", stage="system_design", components=["system_design", "sql"], level="mid",
                           plan=[{"title": "Read the brief", "minutes": 10, "done": True}, {"title": "Practise", "minutes": "20"}])
     assert got["budget_minutes"] == 90 and got["notes"] == "Revise Kafka" and got["stage"] == "system_design" and got["components"] == ["sql", "system_design"]
-    assert got["progress"] == {"done": 1, "total": 2} and got["plan"][1] == {"id": "t2", "title": "Practise", "why": "", "minutes": 20, "artifact_id": None, "done": False}
+    assert got["progress"] == {"done": 1, "total": 2} and got["plan"][1] == {"id": "t2", "title": "Practise", "why": "", "minutes": 20, "artifact_id": None, "done": False, "done_when": ""}
     assert got["prep_status"] == "in_progress"
     for bad in ({"stage": "lunch"}, {"budget_minutes": 1}, {"research": {}}, {"components": ["juggling"]}, {"due_at": "2030-01-01"}):
         with pytest.raises(ValueError):
@@ -203,7 +203,7 @@ def test_the_payload_of_a_session(app_env):
     assert set(got) == {"session", "claims", "sources", "artifacts", "attempts", "experiences", "search"}
     assert got["claims"][0]["source"]["url"] == "https://initech.example/careers" and got["claims"][0]["verified"] is True
     assert "answers" not in got["artifacts"][0] and got["artifacts"][0]["has_answers"] is True
-    assert got["experiences"] == [] and got["search"] == {"provider": "none", "ready": False}        # (not written yet: tolerated)
+    assert got["experiences"] == [] and {"provider", "ready"} <= set(got["search"])
     c = sessions.correct_claim(got["claims"][0]["id"], status="reported", reason="The recruiter said 45 minutes")
     assert c["status"] == "confirmed" and c["correction"]["status"] == "reported" and c["correction"]["statement"] == "30 minutes by phone"
     with pytest.raises(ValueError):
@@ -269,12 +269,12 @@ def test_a_research_that_fails_says_so_on_the_session(app_env):
     r = TestClient(app).post(f"/api/preparation/sessions/{sid}/research", json={"mode": "quick"})
     assert r.status_code == 202
     assert sessions.get(sid)["session"]["research"]["state"] == "queued" and sessions.get(sid)["session"]["prep_status"] == "researching"
-    assert tasks.drain() == 1               # (research.run is not written yet: the task fails, and the session says so)
+    assert tasks.drain() == 1               # (no model answers in the tests: the research fails, and the session says so)
     research = sessions.get(sid)["session"]["research"]
-    assert research["state"] == "failed" and "NotImplementedError" in research["error"] and research["task_id"] == r.json()["task_id"]
+    assert research["state"] == "failed" and research["error"] and research["task_id"] == r.json()["task_id"]
 
 
-def test_every_route_is_there_the_written_ones_work_and_the_rest_answer_501(app_env):
+def test_every_route_is_there_and_answers(app_env):
     from fastapi.testclient import TestClient
 
     from autoapply.api.main import app
@@ -334,16 +334,16 @@ def test_every_route_is_there_the_written_ones_work_and_the_rest_answer_501(app_
     assert c.post(f"/api/preparation/claims/{cid}/correct", json={"statement": "60 minutes"}).status_code == 400
     with db.session() as s:
         assert {t.kind for t in s.query(Task)} == {"prep_generate", "prep_evaluate"}
-    # the parts not written yet: 501
-    stubs = [("post", f"/api/preparation/sessions/{sid}/research/cancel", None), ("patch", f"/api/preparation/artifacts/{aid}", {"body": "x"}),
-             ("delete", f"/api/preparation/artifacts/{aid}", None), ("post", f"/api/preparation/artifacts/{aid}/reveal", None),
+    # the rest, each once
+    rest = [("post", f"/api/preparation/sessions/{sid}/research/cancel", None), ("post", f"/api/preparation/artifacts/{aid}/reveal", None),
+             ("patch", f"/api/preparation/artifacts/{aid}", {"body": "x"}),
              ("post", f"/api/preparation/sessions/{sid}/attempts", {"question": "Q", "answer": "A", "mode": "text"}), ("post", f"/api/preparation/attempts/{tid2}/self", {"summary": "ok"}),
              ("post", f"/api/preparation/sessions/{sid}/reflections", {"text": "It went fine", "mode": "quick"}), ("post", f"/api/preparation/experiences/{eid}/confirm", {"facts": "x"}),
-             ("get", "/api/preparation/experiences", None), ("patch", f"/api/preparation/experiences/{eid}", {"advice": "x"}), ("delete", f"/api/preparation/experiences/{eid}", None)]
-    for method, path, body in stubs:
+             ("get", "/api/preparation/experiences", None), ("patch", f"/api/preparation/experiences/{eid}", {"advice": "x"}), ("delete", f"/api/preparation/experiences/{eid}", None),
+             ("delete", f"/api/preparation/artifacts/{aid}", None)]
+    for method, path, body in rest:
         r = getattr(c, method)(path, **({"json": body} if body is not None else {}))
-        assert r.status_code == 501, (method, path, r.status_code)
-        assert "not implemented" in r.json()["detail"]
+        assert r.status_code < 300, (method, path, r.status_code, r.text[:200])
     # a session that is not there is a 404 before anything else
     assert c.post("/api/preparation/sessions/99999/attempts", json={"question": "Q", "answer": "A"}).status_code == 404
     assert c.delete(f"/api/preparation/sessions/{sid}").json() == {"deleted": True}

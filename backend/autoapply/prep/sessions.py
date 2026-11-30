@@ -544,7 +544,7 @@ def _plan(items: Any) -> list[dict[str, Any]]:
         except (TypeError, ValueError) as e:
             raise ValueError("minutes and artifact_id of a task are numbers") from e
         out.append({"id": str(p.get("id") or f"t{n + 1}")[:40], "title": str(p.get("title") or "")[:300], "why": str(p.get("why") or "")[:1000],
-                    "minutes": minutes, "artifact_id": art, "done": bool(p.get("done"))})
+                    "minutes": minutes, "artifact_id": art, "done": bool(p.get("done")), "done_when": str(p.get("done_when") or "")[:500]})
     return out
 
 

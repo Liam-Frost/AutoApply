@@ -42,7 +42,10 @@ function shape(e) {
   if (e.kind === 'run') {
     return { icon: 'bot', tone: '', strong: false, title: `${e.what} · ${e.ok ? T('application.runDone') : T('application.runNotDone')}`, sub: e.said || '', more: !!e.said, off: !e.ok }
   }
-  return { icon: 'dot', tone: '', strong: false, title: e.label || e.what || e.kind || '', sub: '', more: false }
+  if (e.kind === 'prep') {      // preparation for a round: quiet, a link to its session
+    return { icon: 'book', tone: '', strong: false, title: e.what === 'debrief' ? T('application.tl.prepDebrief') : T('application.tl.prepResearched'), sub: e.summary || e.label || '', more: false,
+      to: e.session_id ? '/preparation/sessions/' + e.session_id + (e.what === 'debrief' ? '/review' : '') : '' }
+  }  return { icon: 'dot', tone: '', strong: false, title: e.label || e.what || e.kind || '', sub: '', more: false }
 }
 
 // by the day they happened on (the applicant's), newest first
@@ -80,6 +83,10 @@ const toggle = (i) => { const s = new Set(open.value); s.has(i) ? s.delete(i) : 
               <span class="atl-title">{{ x.title }}</span>
               <span v-if="x.sub" class="atl-sub" data-notr>{{ x.sub }}</span>
             </button>
+            <router-link v-else-if="x.to" :to="x.to" class="atl-head atl-link">
+              <span class="atl-title">{{ x.title }}</span>
+              <span v-if="x.sub" class="atl-sub" data-notr>{{ x.sub }}</span>
+            </router-link>
             <div v-else class="atl-head">
               <span class="atl-title">{{ x.title }}</span>
               <span v-if="x.sub" class="atl-sub" data-notr>{{ x.sub }}</span>

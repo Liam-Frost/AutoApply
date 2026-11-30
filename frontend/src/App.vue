@@ -28,7 +28,7 @@ const link = reactive({ at: null, down: false })
 
 // --- the navigation on a narrow screen -------------------------------------------------------------------------------
 const route = useRoute()
-const NAMES = [['/home', T('app.overview')], ['/todos', T('app.needsYou')], ['/jobs/sources', T('app.sourcesAndWatchedEmployers')], ['/jobs', T('app.postings')], ['/applications', T('app.applications')], ['/profile', T('app.profile')],
+const NAMES = [['/home', T('app.overview')], ['/todos', T('app.needsYou')], ['/jobs/sources', T('app.sourcesAndWatchedEmployers')], ['/jobs', T('app.postings')], ['/applications', T('app.applications')], ['/preparation', T('app.preparation')], ['/profile', T('app.profile')],
   ['/files', T('app.files')], ['/contacts', T('app.contactsReferrals')], ['/accounts', T('app.siteAccounts')], ['/analytics', T('app.analytics')], ['/runs', T('app.activity')], ['/settings', T('app.settings')], ['/about', T('about.nav')], ['/welcome', T('app.setupGuide')], ['/remote', T('app.remoteWindow')]]
 const pageName = computed(() => (NAMES.find(([p]) => route.path === p || route.path.startsWith(p + '/')) || ['', ''])[1])
 const menu = ref(false)
@@ -90,6 +90,7 @@ onUnmounted(() => clearInterval(timer))
       <router-link to="/calendar" class="nav"><Icon name="clock" />{{ $t('calendar.nav') }}</router-link>
       <router-link to="/jobs" class="nav" active-class="" exact-active-class="router-link-active"><Icon name="briefcase" />{{ $t('app.postings') }}</router-link>
       <router-link to="/applications" class="nav"><Icon name="check" />{{ $t('app.applications') }} <span v-if="ov.apps_need_me" v-tip="$t('app.applicationsWaiting')" class="count">{{ ov.apps_need_me }}</span></router-link>
+      <router-link to="/preparation" class="nav"><Icon name="book" />{{ $t('app.preparation') }}</router-link>
 
       <div class="nav-label">{{ $t('app.myInfo') }}</div>
       <router-link to="/profile" class="nav"><Icon name="user" />{{ $t('app.profile') }}</router-link>

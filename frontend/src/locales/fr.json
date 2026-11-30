@@ -199,7 +199,8 @@
       "bad": "Pas bien",
       "notePlaceholder": "Un mot pour plus tard (facultatif)",
       "noted": "Noté : la candidature est à jour",
-      "notedNot": "Noté"
+      "notedNot": "Noté",
+      "debrief": "Rédiger un bilan"
     }
   },
   "language": {
@@ -1560,6 +1561,27 @@
       "overnight": "De {from} à {to} le lendemain",
       "sameDay": "De {from} à {to}",
       "same": "Le début et la fin sont identiques : rien n’est retenu"
+    },
+    "prep": {
+      "title": "Préparation",
+      "privacy": "La recherche envoie des requêtes faites de l’employeur, de l’intitulé du poste et du type d’étape - jamais votre nom, votre courriel, votre CV ni le texte de l’invitation.",
+      "provider": "Recherche Web",
+      "providerHelp": "Automatique : la recherche de l’IA si l’IA est votre abonnement Claude, sinon le navigateur du programme, sinon Brave ou SearXNG s’ils sont configurés. Sans rien, la préparation part de l’invitation et de l’annonce.",
+      "providers": {
+        "auto": "Automatique",
+        "model": "La recherche de l’IA",
+        "browser": "Le navigateur du programme",
+        "brave": "Brave Search",
+        "searxng": "SearXNG"
+      },
+      "engine": "Moteur du navigateur",
+      "engineHelp": "Le navigateur ouvre la page de résultats sans connexion enregistrée, quelques recherches par recherche, au rythme d’une personne. Une page de vérification l’arrête pour cette recherche.",
+      "searxng": "Adresse SearXNG",
+      "searxngHelp": "L’adresse d’une instance SearXNG de confiance ; les requêtes y sont envoyées.",
+      "brave": "Clé d’API Brave Search",
+      "braveHelp": "Conservée comme vos autres clés ; les requêtes sont envoyées à Brave.",
+      "auto": "Rechercher automatiquement les nouvelles invitations",
+      "autoHelp": "À l’arrivée d’une invitation à un entretien ou à une évaluation, une recherche rapide de l’étape démarre seule. Désactivé : vous la lancez."
     }
   },
   "files": {
@@ -2071,7 +2093,8 @@
     "draftsLimit": "La limite se règle dans {link}.",
     "releasePending": "Une mise à jour attend : version en cours → version à venir",
     "details": "Détails",
-    "noDetails": "Rien de plus n’a été consigné pour cette tâche."
+    "noDetails": "Rien de plus n’a été consigné pour cette tâche.",
+    "preparationLine": "ligne de préparation"
   },
   "accounts": {
     "signedIn": "Session enregistrée",
@@ -2389,7 +2412,8 @@
     "remoteWindow": "Fenêtre à distance",
     "applications": "Candidatures",
     "applicationsWaiting": "Candidatures à traiter",
-    "look": "Apparence et langue"
+    "look": "Apparence et langue",
+    "preparation": "Préparation"
   },
   "mail": {
     "reply": "Réponse",
@@ -2995,7 +3019,9 @@
       "interview": "l’entretien",
       "assessment": "l’évaluation",
       "checkedDone": "Fait : {what}",
-      "checkedNot": "N’a pas eu lieu : {what}"
+      "checkedNot": "N’a pas eu lieu : {what}",
+      "prepResearched": "Recherche sur l’étape faite",
+      "prepDebrief": "Bilan rédigé"
     }
   },
   "applications": {
@@ -3624,5 +3650,504 @@
       "_": "Autre"
     },
     "unsorted": "Pas encore classé"
+  },
+  "prep": {
+    "title": "Préparation",
+    "help": "Préparez vos entretiens et évaluations : ce que l’on sait de chaque étape, du matériel et des exercices, et un bilan après coup pour les étapes suivantes.",
+    "newOne": "Nouvelle préparation",
+    "tabsLabel": "Parties de la page Préparation",
+    "tab": {
+      "records": "Étapes",
+      "experiences": "Mes expériences",
+      "prepare": "Préparer",
+      "materials": "Matériel et entraînement",
+      "review": "Bilan"
+    },
+    "what": "les étapes à préparer",
+    "filters": "Filtres",
+    "search": "Entreprise ou intitulé du poste",
+    "stageFilter": "Type d’étape",
+    "allStages": "Tous les types d’étape",
+    "statusFilter": "État de la préparation",
+    "allStatuses": "Tous les états",
+    "count": "{n} étape | {n} étapes",
+    "col": {
+      "job": "Entreprise / poste",
+      "stage": "Étape",
+      "when": "Date",
+      "status": "Préparation",
+      "next": "Prochaine étape"
+    },
+    "statusWithProgress": "{status} · {done} sur {total}",
+    "act": {
+      "start": "Préparer",
+      "research": "Rechercher",
+      "continue": "Continuer",
+      "debrief": "Faire le bilan",
+      "open": "Ouvrir"
+    },
+    "row": {
+      "menu": "Plus d’actions",
+      "openCalendar": "Ouvrir l’agenda",
+      "openApplication": "Ouvrir la candidature",
+      "archive": "Archiver",
+      "unarchive": "Désarchiver",
+      "delete": "Supprimer la préparation"
+    },
+    "roundName": "{company} · {stage}",
+    "deleteAsk": "Supprimer la préparation de « {name} » ? Ses recherches, son matériel et vos réponses d’entraînement sont supprimés. Les bilans que vous avez confirmés sont conservés.",
+    "deleted": "Préparation supprimée",
+    "archived": "Archivée",
+    "unarchived": "Désarchivée",
+    "emptyTitle": "Aucune étape à préparer",
+    "emptyText": "Les entretiens et évaluations des courriels des employeurs apparaissent ici ; vous pouvez aussi en ajouter un vous-même.",
+    "noMatch": "Aucune étape ne correspond",
+    "clearFilters": "Effacer les filtres",
+    "stage": {
+      "oa": "Évaluation en ligne",
+      "va": "Évaluation vidéo enregistrée",
+      "screen": "Appel de présélection",
+      "manager": "Entretien avec le responsable",
+      "technical": "Entretien technique",
+      "behavioral": "Entretien comportemental",
+      "system_design": "Entretien de conception de systèmes",
+      "case": "Étude de cas",
+      "portfolio": "Revue de portfolio",
+      "final": "Dernier entretien",
+      "other": "Autre étape"
+    },
+    "status": {
+      "to_research": "Pas commencée",
+      "researching": "Recherche en cours",
+      "in_progress": "En cours",
+      "to_review": "Bilan à faire",
+      "done": "Terminée",
+      "archived": "Archivée"
+    },
+    "when": {
+      "today": "Aujourd’hui",
+      "tomorrow": "Demain",
+      "yesterday": "Hier",
+      "inDays": "Dans {n} jour | Dans {n} jours",
+      "daysAgo": "Il y a {n} jour | Il y a {n} jours",
+      "dayOnly": "Le jour seulement : aucune heure n’a été donnée",
+      "dayOnlyShort": "jour seulement",
+      "none": "Pas encore de date"
+    },
+    "family": {
+      "software": "Logiciel",
+      "data_engineering": "Ingénierie des données",
+      "data_science": "Science et analyse des données",
+      "ml_ai": "Apprentissage automatique et IA",
+      "devops_sre": "DevOps et fiabilité",
+      "embedded": "Embarqué et matériel",
+      "security": "Sécurité",
+      "product": "Gestion de produit",
+      "business_analysis": "Analyse d’affaires",
+      "finance": "Finance",
+      "healthcare": "Santé",
+      "general": "Général"
+    },
+    "component": {
+      "coding": "programmation",
+      "sql": "SQL",
+      "system_design": "conception de systèmes",
+      "tech_knowledge": "connaissances techniques",
+      "project_deep_dive": "vos projets en détail",
+      "behavioral": "questions comportementales",
+      "motivation": "motivation",
+      "situational": "jugement situationnel",
+      "case": "une étude de cas",
+      "domain": "connaissance du domaine",
+      "communication": "communication",
+      "other": "autre"
+    },
+    "new": {
+      "title": "Nouvelle préparation",
+      "how": "Partir de",
+      "fromApplication": "Une candidature",
+      "byHand": "À la main",
+      "appsFailed": "Impossible de lire les candidatures ({error}) ; saisissez l’étape à la main.",
+      "application": "Candidature",
+      "pickApplication": "Choisir une candidature",
+      "appOption": "{company} · {title}",
+      "stage": "Type d’étape",
+      "calendarUsed": "Si l’agenda contient l’entretien ou l’évaluation de cette candidature, sa date et son invitation sont utilisées.",
+      "company": "Entreprise",
+      "role": "Intitulé du poste",
+      "day": "Date (facultatif)",
+      "time": "Heure (facultatif)",
+      "dayHint": "Laissez l’heure vide si l’invitation ne donne qu’un jour.",
+      "create": "Créer",
+      "made": "Préparation créée"
+    },
+    "back": "Préparation",
+    "session": {
+      "what": "cette préparation",
+      "menu": "Plus d’actions",
+      "itemLink": "Lien",
+      "tabsLabel": "Parties de cette préparation",
+      "tests": "Évalue : {what}"
+    },
+    "progress": "Plan : {done} sur {total} faites",
+    "budget": {
+      "line": "{n} minute pour préparer | {n} minutes pour préparer",
+      "edit": "Modifier le temps disponible",
+      "label": "Minutes pour préparer",
+      "unit": "minutes",
+      "saved": "Temps enregistré"
+    },
+    "main": {
+      "research": "Rechercher cette étape",
+      "plan": "Établir un plan",
+      "practise": "Continuer l’entraînement",
+      "debrief": "Rédiger un bilan"
+    },
+    "menu": {
+      "round": "Modifier l’étape",
+      "done": "Marquer comme terminée",
+      "reopen": "Rouvrir"
+    },
+    "statusSaved": {
+      "done": "Marquée comme terminée",
+      "archive": "Archivée",
+      "active": "Rouverte"
+    },
+    "round": {
+      "saved": "Étape mise à jour",
+      "dateOnCalendar": "Sa date est celle de l’élément de l’agenda : déplacez-le dans l’agenda."
+    },
+    "wait": {
+      "long": "{what} : cela prend plus de temps que d’habitude. Le résultat s’affichera ici.",
+      "plan": "Rédaction du plan…",
+      "material": "Rédaction du matériel : {kind}…",
+      "regenerate": "Nouvelle version de « {title} » en cours…",
+      "evaluation": "Rédaction du retour sur votre réponse…"
+    },
+    "known": {
+      "title": "Ce que l’on sait de cette étape",
+      "help": "Confirmé : dit par l’employeur ou la plateforme d’évaluation (l’invitation compte). Rapporté : dit par d’anciens candidats. Déduit : établi à partir d’autre chose, qui est indiqué. Inconnu : cherché sans être trouvé.",
+      "sources": "{n} source | {n} sources",
+      "none": "Rien de plus que l’invitation n’est connu pour l’instant. Recherchez cette étape, ou planifiez à partir de l’invitation et de l’annonce.",
+      "noneYetBusy": "La recherche est en cours ; ce qu’elle trouve apparaît ici.",
+      "noneFound": "La recherche n’a rien trouvé de public sur cette étape. C’est fréquent ; le plan peut se faire à partir de l’invitation et de l’annonce.",
+      "differ": "Les témoignages divergent",
+      "unknown": "Encore inconnu",
+      "unknownHint": "Demandez au recruteur si cela compte pour vous ; le plan ne s’appuie pas dessus."
+    },
+    "claimStatus": {
+      "confirmed": "Confirmé",
+      "reported": "Rapporté",
+      "inferred": "Déduit",
+      "unknown": "Inconnu"
+    },
+    "ev": {
+      "verified": "Vérifié dans la source",
+      "searchOnly": "Vu seulement dans les résultats de recherche",
+      "unreadable": "La page n’a pas pu être lue",
+      "quoteMissing": "Citation introuvable sur la page",
+      "invitation": "D’après l’invitation"
+    },
+    "claim": {
+      "yourCorrection": "Votre correction : {reason}",
+      "original": "À l’origine ({status}) :",
+      "scope": "S’applique à : {scope}",
+      "saidOn": "Dit le {day}",
+      "correct": "Corriger",
+      "statement": "Ce qui est exact",
+      "status": "Degré de certitude",
+      "reason": "Pourquoi",
+      "reasonHint": "Par exemple : la nouvelle invitation le dit",
+      "saveCorrection": "Enregistrer la correction",
+      "corrected": "Correction enregistrée ; l’original est conservé"
+    },
+    "src": {
+      "title": "Sources",
+      "sub": "{n} page trouvée par la recherche | {n} pages trouvées par la recherche",
+      "published": "Datée du {day}",
+      "fetched": "Lue {when}",
+      "used": "{n} affirmation | {n} affirmations",
+      "excerpt": "Ce qui a été lu",
+      "noText": "La page n’avait pas de texte lisible.",
+      "openYourself": "Ouvrez le lien pour le lire vous-même."
+    },
+    "srcKind": {
+      "employer": "Employeur",
+      "platform": "Plateforme d’évaluation",
+      "candidate": "Témoignage de candidat",
+      "guide": "Guide",
+      "other": "Autre"
+    },
+    "read": {
+      "ok": "Lue",
+      "blocked": "Refusée par le site",
+      "search_only": "Résultat de recherche seulement",
+      "error": "Illisible",
+      "blockedTip": "Le site a affiché une vérification ou une page de connexion. Le programme ne les contourne pas : ouvrez le lien vous-même.",
+      "searchOnlyTip": "Seul l’extrait affiché par le moteur de recherche est connu ; la page elle-même n’a pas été lue."
+    },
+    "research": {
+      "title": "Recherche",
+      "help": "Le programme cherche sur le Web ce que l’employeur, la plateforme d’évaluation et d’anciens candidats disent de cette étape, lit les pages qu’il peut lire et vérifie chaque citation dans sa page. Les requêtes contiennent l’employeur, l’intitulé du poste et le type d’étape - jamais votre nom, votre courriel ni vos documents.",
+      "using": "Recherche avec : {provider}.",
+      "settings": "Réglages de recherche",
+      "noSearch": "La recherche Web n’est pas disponible. La préparation fonctionne quand même à partir de l’invitation, de l’annonce et de vos propres documents.",
+      "noSearchWhy": "La recherche Web n’est pas disponible ({why}). La préparation fonctionne quand même à partir de l’invitation, de l’annonce et de vos propres documents.",
+      "waiting": "En file d’attente…",
+      "starting": "Démarrage…",
+      "cancel": "Annuler la recherche",
+      "cancelled": "Recherche annulée",
+      "notYet": "Pas encore recherchée.",
+      "done": "Dernière recherche : {when} ({mode}).",
+      "cancelledAt": "Annulée {when}.",
+      "cancelledPlain": "Annulée.",
+      "failed": "La recherche n’a pas abouti",
+      "noReason": "Aucune raison n’a été donnée.",
+      "failedStill": "Ce qui était connu est conservé ; vous pouvez réessayer ou planifier sans.",
+      "steps": "{n} étape | {n} étapes",
+      "quick": "Recherche rapide",
+      "againQuick": "Rechercher à nouveau",
+      "tryAgain": "Réessayer",
+      "standard": "Recherche standard",
+      "modes": "Rapide : environ 2 recherches et 3 pages, une minute environ. Standard : environ 4 recherches et 8 pages, jusqu’à trois minutes.",
+      "again": "Rechercher à nouveau",
+      "againAsk": "Rechercher à nouveau cette étape ? Les résultats précédents sont remplacés ; vos corrections sont conservées.",
+      "queued": "Recherche en file d’attente"
+    },
+    "mode": {
+      "quick": "Rapide",
+      "standard": "Standard",
+      "text": "Texte",
+      "timed": "Chronométré",
+      "va": "Façon vidéo"
+    },
+    "provider": {
+      "model": "la recherche Web de l’IA",
+      "browser": "le navigateur du programme",
+      "brave": "Brave Search",
+      "searxng": "votre SearXNG",
+      "none": "aucune"
+    },
+    "plan": {
+      "title": "Plan",
+      "minutes": "{planned} sur {budget} min planifiées",
+      "make": "Établir un plan",
+      "again": "Refaire le plan",
+      "againAsk": "Refaire le plan ? Les tâches ci-dessous sont remplacées par le nouveau plan.",
+      "queued": "Le plan est en cours de rédaction",
+      "none": "Pas encore de plan. Un plan fait tenir les tâches dans la {n} minute dont vous disposez. | Pas encore de plan. Un plan fait tenir les tâches dans les {n} minutes dont vous disposez.",
+      "over": "{n} minute de plus que le temps disponible | {n} minutes de plus que le temps disponible",
+      "tick": "Fait : {title}",
+      "min": "{n} min",
+      "material": "Matériel : {title}"
+    },
+    "mat": {
+      "title": "Matériel",
+      "new": "Nouveau matériel",
+      "kind": "Type",
+      "objective": "À quoi il sert (facultatif)",
+      "objectiveHint": "Par exemple : fonctions de fenêtrage, avec deux exercices",
+      "write": "Rédiger",
+      "queued": "Le matériel est en cours de rédaction",
+      "none": "Pas encore de matériel. Établissez un plan, ou demandez un élément d’un type donné.",
+      "meta": "Version {v} · {by}",
+      "metaAnswers": "Version {v} · {by} · avec réponses",
+      "byModel": "par l’IA",
+      "byYou": "modifié par vous",
+      "open": "Ouvrir",
+      "menu": "Plus d’actions : {title}",
+      "practise": "S’entraîner",
+      "regenerate": "Rédiger à nouveau",
+      "regenerateAsk": "Rédiger à nouveau « {title} » ? Une nouvelle version est rédigée ; celle-ci reste lisible comme version précédente.",
+      "regenerating": "Une nouvelle version est en cours",
+      "delete": "Supprimer le matériel",
+      "deleteAsk": "Supprimer « {title} » et toutes ses versions ? Les réponses d’entraînement faites à partir de lui sont conservées.",
+      "deleted": "Matériel supprimé",
+      "editing": "Matériel",
+      "savedVersion": "Enregistré comme nouvelle version"
+    },
+    "kind": {
+      "brief": "Fiche de l’étape",
+      "review": "Notes de révision",
+      "questions": "Questions d’entraînement",
+      "deep_dive": "Projet en détail",
+      "va_guide": "Guide de l’évaluation vidéo",
+      "ask_back": "Questions à poser",
+      "checklist": "Liste de vérification"
+    },
+    "art": {
+      "subModel": "{kind} · version {v} par l’IA · {when}",
+      "subUser": "{kind} · version {v} modifiée par vous · {when}",
+      "objective": "Pour :",
+      "answers": "Réponses et erreurs fréquentes",
+      "answersHidden": "Masquées jusqu’à ce que vous les demandiez, pour essayer d’abord.",
+      "answersSeen": "Vous les avez consultées {when}. Elles restent masquées jusqu’à une nouvelle demande.",
+      "showAnswers": "Afficher les réponses",
+      "noAnswers": "Cet élément n’a pas de réponses.",
+      "edit": "Modifier",
+      "titleLabel": "Titre",
+      "body": "Texte (Markdown)",
+      "editHint": "Enregistrer conserve cette version et ajoute la vôtre comme suivante.",
+      "saveVersion": "Enregistrer comme nouvelle version"
+    },
+    "practice": {
+      "title": "Entraînement",
+      "help": "Répondez comme lors de l’étape. L’IA cite ensuite vos propres mots pour chaque point qu’elle juge, et dit ce qu’elle n’a pas pu juger.",
+      "from": "D’après : {title}",
+      "freely": "S’entraîner librement",
+      "question": "Question",
+      "questionHint": "Écrivez ou collez la question",
+      "questionFromHint": "Copiez ici une question de l’élément",
+      "mode": "Mode de réponse",
+      "minutes": "Minutes",
+      "prepSeconds": "Secondes de préparation",
+      "answerSeconds": "Secondes de réponse",
+      "vaHint": "Reprenez les durées de l’invitation ; sinon, choisissez les vôtres. Répondez ici par écrit, ou enregistrez-vous ailleurs et notez-le ici.",
+      "answer": "Votre réponse",
+      "answerHint": "Répondez comme lors de l’étape",
+      "answerVaHint": "Écrivez ce que vous avez dit, ou un résumé de votre enregistrement",
+      "keptHint": "Votre réponse est enregistrée même si le retour ne peut pas être rédigé maintenant.",
+      "submit": "Envoyer la réponse",
+      "saved": "Réponse enregistrée ; le retour est en cours"
+    },
+    "clock": {
+      "start": "Démarrer le chrono",
+      "again": "Recommencer",
+      "over": "Le temps est écoulé. Vous pouvez encore terminer et envoyer.",
+      "preparing": "de préparation",
+      "answering": "pour répondre",
+      "skipPrep": "Répondre maintenant",
+      "stop": "Arrêter le chrono"
+    },
+    "say": {
+      "start": "Réponse commencée : {t}",
+      "prep_start": "Préparation commencée : {t}",
+      "prep_minute": "Une minute de préparation",
+      "prep_ten": "Dix secondes de préparation",
+      "prep_end": "Fin de la préparation",
+      "minute": "Plus qu’une minute",
+      "ten": "Plus que dix secondes",
+      "end": "Temps écoulé"
+    },
+    "att": {
+      "title": "Vos réponses",
+      "none": "Pas encore de réponses.",
+      "time": "{t}",
+      "timeOf": "{used} sur {allowed}",
+      "byModel": "Retour de l’IA",
+      "bySelf": "Votre propre évaluation",
+      "noFeedback": "Pas de retour",
+      "waiting": "Retour en cours",
+      "waitingLong": "Le retour est en cours de rédaction ; il apparaîtra ici.",
+      "noFeedbackLong": "Pas encore de retour. Votre réponse est enregistrée ; redemandez un retour quand l’IA est joignable.",
+      "notShown": "Non montré",
+      "modelLimits": "C’est le jugement de l’IA sur votre texte seulement.",
+      "selfLimits": "Votre propre note.",
+      "earlier": "{n} évaluation précédente | {n} évaluations précédentes",
+      "again": "Réévaluer",
+      "evaluating": "Le retour est en cours",
+      "note": "Votre propre évaluation",
+      "noteHint": "Votre propre évaluation (facultatif)",
+      "saveNote": "Enregistrer",
+      "noteSaved": "Évaluation enregistrée"
+    },
+    "notes": {
+      "title": "Notes avant l’étape",
+      "help": "Vos propres notes : quoi dire, quoi demander, quoi retenir le jour J. Vous seul les voyez.",
+      "hint": "Ce que vous voulez retenir",
+      "unsaved": "Non enregistré",
+      "saved": "Notes enregistrées"
+    },
+    "earlier": {
+      "title": "Des étapes précédentes",
+      "help": "Seulement les bilans que vous avez confirmés et autorisés pour la suite : la même entreprise d’abord, puis le même type d’étape ou de poste.",
+      "none": "Aucune pour l’instant. Elles apparaissent quand vous confirmez un bilan après une étape.",
+      "from": "De votre dernière étape « {stage} » chez {company}",
+      "whyCompany": "Même entreprise",
+      "whyStage": "Même type d’étape",
+      "whyFamily": "Même type de poste",
+      "open": "Ouvrir"
+    },
+    "debrief": {
+      "title": "Bilan",
+      "help": "Écrivez ce qui s’est passé en une ligne ou en détail. L’IA rédige quatre parties - ce qui s’est passé, votre ressenti, ce qu’a dit l’employeur, des conseils pour la prochaine fois - que vous modifiez et confirmez. Rien ici ne change l’étape de la candidature.",
+      "what": "le bilan",
+      "after": "Après l’étape, notez ici ce qui s’est passé.",
+      "writeNow": "L’écrire maintenant",
+      "how": "Longueur",
+      "quick": "Rapide",
+      "deep": "Détaillé",
+      "line": "En une ligne",
+      "lineHint": "Par exemple : deux questions SQL, la seconde sur les fonctions de fenêtrage ; manqué de temps",
+      "text": "Ce qui s’est passé",
+      "textHint": "Les questions, les relances, ce qui était difficile, ce qu’a dit l’intervieweur",
+      "addDetails": "Ajouter des détails",
+      "platform": "Plateforme (facultatif)",
+      "difficulty": "Difficulté (facultatif)",
+      "helped": "Ce qui a aidé (facultatif)",
+      "surprised": "Ce qui vous a surpris (facultatif)",
+      "private": "Conservé sur cet ordinateur ; l’IA que vous avez configurée le rédige à partir de ce que vous écrivez.",
+      "send": "Rédiger mon bilan",
+      "queued": "Enregistré ; le brouillon est en cours",
+      "drafting": "L’IA rédige votre bilan…",
+      "draftFailed": "Le brouillon n’a pas pu être rédigé. Remplissez les parties vous-même.",
+      "checkDraft": "Le brouillon de l’IA : vérifiez chaque partie, corrigez ce qui ne va pas, puis confirmez.",
+      "confirm": "Confirmer le bilan",
+      "confirmed": "Bilan confirmé",
+      "isReused": "Confirmé ; les étapes suivantes peuvent l’utiliser.",
+      "notReused": "Confirmé ; gardé pour vous seulement, non utilisé pour la suite.",
+      "openIt": "Ouvrir le bilan"
+    },
+    "part": {
+      "facts": "Ce qui s’est passé",
+      "feelings": "Votre ressenti",
+      "employer_said": "Ce qu’a dit l’employeur",
+      "advice": "Conseils pour la prochaine fois"
+    },
+    "exp": {
+      "what": "vos expériences",
+      "title": "Expérience",
+      "search": "Mots dans vos expériences",
+      "companyFilter": "Entreprise",
+      "allCompanies": "Toutes les entreprises",
+      "count": "{n} expérience | {n} expériences",
+      "col": {
+        "round": "Entreprise / étape",
+        "topics": "Sujets",
+        "reuse": "Étapes suivantes",
+        "confirmed": "Confirmé le"
+      },
+      "reused": "Utilisé pour la suite",
+      "notReused": "Non utilisé",
+      "emptyTitle": "Pas encore d’expériences",
+      "emptyText": "Elles apparaissent quand vous confirmez un bilan après une étape.",
+      "noMatch": "Aucune expérience ne correspond",
+      "reuse": "Réutiliser pour les étapes suivantes",
+      "reuseHint": "Activé, les étapes suivantes chez cette entreprise ou du même type l’affichent et l’IA peut l’utiliser.",
+      "notConfirmed": "Pas encore confirmé : confirmez-le dans l’onglet Bilan de son étape.",
+      "reuseOn": "Les étapes suivantes peuvent l’utiliser",
+      "reuseOff": "N’est plus utilisé pour la suite",
+      "topics": "Sujets",
+      "topicsHint": "Séparés par des virgules",
+      "edit": "Modifier",
+      "saved": "Expérience enregistrée",
+      "menu": "Plus d’actions",
+      "delete": "Supprimer l’expérience",
+      "deleteAsk": "Supprimer cette expérience chez {company} ? Elle est retirée tout de suite de toutes les étapes suivantes.",
+      "deleted": "Expérience supprimée",
+      "confirmedOn": "confirmée le {day}",
+      "openSession": "Ouvrir son étape"
+    },
+    "app": {
+      "title": "Préparation",
+      "prepare": "Préparer une étape",
+      "start": "Commencer à préparer",
+      "none": "Aucune étape préparée pour l’instant.",
+      "failed": "Impossible de lire la préparation ({error})."
+    },
+    "cal": {
+      "start": "Commencer à préparer",
+      "continue": "Continuer la préparation"
+    }
   }
 }

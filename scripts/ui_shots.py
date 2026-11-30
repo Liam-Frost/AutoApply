@@ -38,13 +38,18 @@ LANGS = ["zh", "en"]
 LAB_WIDTHS = [1440, 640]
 
 # name -> address: every page with each of its views and groups (the same walk as tests/test_ui_pages.py routes()).
-# ({application} is the first application the instance has.)
+# ({application} is the first application the instance has; {prep_session} a round being prepared for.)
 PAGES = {
     "home": "/home",
     "todos": "/todos",
     "calendar": "/calendar",
     "calendar-week": "/calendar?view=week",
     "calendar-day": "/calendar?view=day",
+    "preparation": "/preparation",
+    "preparation-experiences": "/preparation/experiences",
+    "prep-session": "/preparation/sessions/{prep_session}",
+    "prep-session-materials": "/preparation/sessions/{prep_session}/materials",
+    "prep-session-review": "/preparation/sessions/{prep_session}/review",
     "jobs": "/jobs",
     "jobs-started": "/jobs?group=started",
     "jobs-skip": "/jobs?group=skip",
@@ -109,6 +114,11 @@ def take(a: argparse.Namespace) -> list[Path]:
         except Exception as e:  # noqa: BLE001
             sys.exit(f"{base} does not answer like AutoApply ({e}). Start a demo copy first: uv run python scripts/demo.py --serve 8022")
         first = apps[0]["id"] if apps else None
+        try:      # (a round being prepared for: the one with the most to show - material - else the first)
+            rows = [r for r in probe.request.get(base + "/api/preparation/hub").json().get("rows") or [] if r.get("session_id")]
+        except Exception:  # noqa: BLE001 (a copy from before the preparation: those pages are left out)
+            rows = []
+        prep = next((r["session_id"] for r in rows if r.get("stage") == "va"), rows[0]["session_id"] if rows else None)
         page = probe.new_page()
         page.goto("/ui-lab", wait_until="networkidle")
         sections = page.evaluate("() => [...document.querySelectorAll('[data-lab]')].map((s) => s.dataset.lab)")
@@ -122,6 +132,10 @@ def take(a: argparse.Namespace) -> list[Path]:
                 if first is None:
                     continue
                 path = path.format(application=first)
+            if "{prep_session}" in path:
+                if prep is None:
+                    continue
+                path = path.format(prep_session=prep)
             jobs += [(name, path, w) for w in a.widths]
         if not a.no_lab:
             for s in sections:

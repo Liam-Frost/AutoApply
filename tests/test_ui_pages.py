@@ -100,7 +100,11 @@ def routes(site: Site) -> list[str]:
     PAGES in scripts/ui_shots.py - docs/ui-quality-assurance.md.)"""
     absurd = site.app_id(ui_data.CJK_COMPANY, "interview")
     long_one = site.app_id(ui_data.LONG_COMPANY, "draft_ready")
+    # the preparation of a round: the demo's researched online assessment and its video assessment with material (scripts/demo.py seed_prep)
+    prep = {r["company"]: r["session_id"] for r in site.api("/api/preparation/hub")["rows"] if r["session_id"]}
+    sessions = [prep[c] for c in ("Harbor Bank", "Aurora Robotics") if c in prep]
     return ["/home", "/todos", "/calendar?view=month", "/calendar?view=week", "/calendar?view=day",
+            "/preparation", "/preparation/experiences", *[f"/preparation/sessions/{i}{tab}" for i in sessions for tab in ("", "/materials", "/review")],
             "/jobs", "/jobs?group=started", "/jobs?group=skip", "/jobs?group=closed", "/jobs/sources",
             *[f"/applications?group={g}" for g in ("me", "agent", "sent", "progress", "ended", "archived")],
             f"/applications/{absurd}", f"/applications/{long_one}",
