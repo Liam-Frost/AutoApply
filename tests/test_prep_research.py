@@ -521,3 +521,27 @@ def test_the_research_entry_point_reaches_no_model_in_the_tests(app_env):
 
     with pytest.raises(llm_sdk.SDKError):
         llm_sdk.research("Research the round.")
+
+
+def test_a_model_that_runs_out_of_time_does_not_lose_the_pages_it_opened(app_env, monkeypatch):
+    """What happened on real rounds: the model searched, opened pages and was stopped by the clock before it answered -
+    and nothing was kept. The pages it opened are read by the program, and the claims taken out of them."""
+    from autoapply import llm, llm_sdk
+    from autoapply.prep import research, search, sessions
+
+    sid = _session()
+    monkeypatch.setattr(search, "state", _state("model"))
+    url = "https://careers.acme.example/assessment"
+    monkeypatch.setattr(llm_sdk, "research", lambda prompt, **kw: llm_sdk.ResearchResult(text="", searches=2, fetches=1, queries=["Acme Robotics online assessment"],
+                                                                                         urls=[url], stopped="timeout"))
+    monkeypatch.setattr(search, "read", lambda u: search.Page(final_url=u, title="The assessment", text="The assessment takes 90 minutes and has three tasks.",
+                                                              read="ok", why="", extra={}))
+    monkeypatch.setattr(llm, "json", lambda prompt, schema, **kw: {"claims": [{"topic": "duration", "statement": "It takes 90 minutes", "status": "confirmed", "url": url,
+                                                                              "quote": "The assessment takes 90 minutes", "source_kind": "employer"}], "unknown": []})
+    out = research.run(sid, "quick")
+    assert out["state"] == "done"
+    got = sessions.get(sid)
+    web = [c for c in got["claims"] if c["source"] and c["source"]["url"] == url]
+    assert [c["statement"] for c in web] == ["It takes 90 minutes"] and web[0]["verified"]
+    assert not any("time limit" in u for u in got["session"]["research"]["unknown"])
+    assert research.LIMITS["quick"]["seconds"] * research.MODEL_SHARE >= 180        # (a real research of one round took up to 3 minutes)

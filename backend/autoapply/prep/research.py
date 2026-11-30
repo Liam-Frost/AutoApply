@@ -56,10 +56,12 @@ log = logging.getLogger("autoapply.prep")
 # How much one research may do. "seconds" is the wall clock of the whole run; the model's own research gets most of it
 # and the program's check of the quotes the rest. "checks": how many pages the program reads to check quotes.
 LIMITS: dict[str, dict[str, int]] = {
-    "quick": {"searches": 2, "pages": 3, "checks": 6, "seconds": 90, "turns": 12},
-    "standard": {"searches": 4, "pages": 8, "checks": 12, "seconds": 240, "turns": 30},
+    "quick": {"searches": 2, "pages": 3, "checks": 6, "seconds": 360, "turns": 14},
+    "standard": {"searches": 4, "pages": 8, "checks": 12, "seconds": 840, "turns": 30},
 }
-MODEL_SHARE = 0.75          # of the wall clock, for the model's own research
+# (Measured on real rounds: the model's own search of one round took 30 s to over 3 minutes. A limit under that lost
+# everything it had found - so the limit leaves room, and what is left of it is for reading the pages again.)
+MODEL_SHARE = 0.6           # of the wall clock, for the model's own research
 EXCERPT = 4000
 STAGE_WORDS = {"oa": "online assessment", "va": "recorded video assessment", "screen": "screening call", "manager": "hiring manager interview",
                "technical": "technical interview", "behavioral": "behavioral interview", "system_design": "system design interview", "case": "case interview",
@@ -115,7 +117,8 @@ What the invitation already says (the program has recorded this; do not repeat i
 Find what is publicly known about THIS round: the platform, the duration, the number and kind of questions or tasks, the topics,
 how it is scored or reviewed, what candidates report, and what helps to prepare. Still open: {open}.
 Prefer the employer's own pages, then the assessment platform's own pages, then candidates' first-hand reports, then guides.
-Search with the company, the role, the stage and topic words only. Use at most {searches} web searches and open at most {pages} pages.
+Search with the company, the role, the stage and topic words only. Use at most {searches} web searches and open at most {pages} pages,
+then answer at once with what you have - an answer that comes late is lost.
 
 Answer ONLY with JSON (no prose around it):
 {shape}
@@ -519,10 +522,34 @@ def _by_model(r: _Run, facts: dict[str, Any], known: str, inv_claims: list[dict[
     r.unknown += _strings(data.get("unknown"), 60, 500)
     if res.stopped == "timeout":
         r.step("time_limit")
-        r.unknown.append("The research reached its time limit before the model answered; what it searched for is listed, nothing it found could be kept.")
-    elif not data:
-        r.unknown.append("The model's answer could not be read as a list of claims.")
-    return _claims_of(data), ""
+    claims = _claims_of(data)
+    if not claims and res.stopped != "end_turn" or not data:
+        # no answer to keep (out of time, out of steps, or not a list of claims): the pages it opened are not lost -
+        # the program reads them itself and has the claims taken out of them
+        claims = _from_pages(r, facts, known, _strings(res.urls, 20, 2000)[:r.lim["pages"]])
+        if not claims:
+            r.unknown.append("The research reached its time limit before the model answered; what it searched for is listed, nothing it found could be kept."
+                             if res.stopped == "timeout" else "The model's answer could not be read as a list of claims.")
+    return claims, ""
+
+
+def _from_pages(r: _Run, facts: dict[str, Any], known: str, urls: list[str]) -> list[dict[str, Any]]:
+    """The pages the model opened before it ran out of time, read by the program and given to the model once more -
+    this time only to take the claims out of them."""
+    material: list[str] = []
+    prints: set[str] = set()
+    for i, url in enumerate(urls):
+        if r.cancelled() or r.late():
+            break
+        r.step("reading", f"{i + 1}/{len(urls)} {_site(url)}")
+        page = r.read(url)
+        fp = fingerprint(page.text)
+        if page.read == "ok" and fp not in prints:
+            prints.add(fp)
+            material.append(f"=== PAGE (read by the program) {page.final_url or url}\nTitle: {page.title}\n{page.text[:8000]}")
+    if not material or r.cancelled():
+        return []
+    return _extract(r, facts, known, material)
 
 
 # --- the program researches ---------------------------------------------------------------------------------------------
@@ -604,6 +631,13 @@ def _by_program(r: _Run, facts: dict[str, Any], known: str) -> list[dict[str, An
         if not results:
             r.unknown.append("The searches found nothing about this round.")
         return []
+    return _extract(r, facts, known, material)
+
+
+def _extract(r: _Run, facts: dict[str, Any], known: str, material: list[str]) -> list[dict[str, Any]]:
+    """The claims in what the program read, taken out by the configured model (any service)."""
+    from .. import llm
+
     r.step("extracting", len(material))
     schema = llm.obj({"claims": {"type": "array", "items": llm.obj({"topic": {"type": "string"}, "statement": {"type": "string"},
                                                                     "status": {"type": "string", "enum": list(CLAIM_STATUSES)}, "url": {"type": "string"},

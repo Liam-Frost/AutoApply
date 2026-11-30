@@ -3719,7 +3719,7 @@
     "status": {
       "to_research": "Pas commencée",
       "researching": "Recherche en cours",
-      "in_progress": "En cours",
+      "in_progress": "Commencée",
       "to_review": "Bilan à faire",
       "done": "Terminée",
       "archived": "Archivée"
@@ -3910,7 +3910,7 @@
       "againQuick": "Rechercher à nouveau",
       "tryAgain": "Réessayer",
       "standard": "Recherche standard",
-      "modes": "Rapide : environ 2 recherches et 3 pages, une minute environ. Standard : environ 4 recherches et 8 pages, jusqu’à trois minutes.",
+      "modes": "Rapide : environ 2 recherches et 3 pages, en général une à trois minutes, six au plus. Standard : environ 4 recherches et 8 pages, jusqu’à quatorze minutes environ. La recherche se fait en arrière-plan ; vous pouvez quitter la page.",
       "again": "Rechercher à nouveau",
       "againAsk": "Rechercher à nouveau cette étape ? Les résultats précédents sont remplacés ; vos corrections sont conservées.",
       "queued": "Recherche en file d’attente"

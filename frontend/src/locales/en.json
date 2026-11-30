@@ -3719,7 +3719,7 @@
     "status": {
       "to_research": "Not started",
       "researching": "Researching",
-      "in_progress": "In progress",
+      "in_progress": "Started",
       "to_review": "Debrief due",
       "done": "Done",
       "archived": "Archived"
@@ -3910,7 +3910,7 @@
       "againQuick": "Research again",
       "tryAgain": "Try again",
       "standard": "Standard research",
-      "modes": "Quick: about 2 searches and 3 pages, a minute or so. Standard: about 4 searches and 8 pages, up to three minutes.",
+      "modes": "Quick: about 2 searches and 3 pages, usually one to three minutes, six at most. Standard: about 4 searches and 8 pages, up to about fourteen minutes. It runs in the background; you can leave the page.",
       "again": "Research again",
       "againAsk": "Research this round again? What the last research found is replaced; your corrections are kept.",
       "queued": "Research queued"
