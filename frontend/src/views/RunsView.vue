@@ -54,7 +54,7 @@ const every = (m) => (m >= 1440 && m % 1440 === 0 ? T('runs.days', { n: m / 1440
 // ── the plan as five lists of one shape: what the task is, a word on where it stands, one action and a menu
 const CANCEL = { id: 'cancel', label: T('runs.cancelThisTask'), icon: 'x', danger: true }
 const HOLD = { id: 'hold', label: T('runs.setAside2'), icon: 'pause' }
-const lane = (t) => (t.held_by_pause ? T('runs.notStartedWhileAutomatic') : t.by_hand ? T('runs.startedByYou') : t.lane === 'background' ? T('runs.backgroundLine') : t.lane === 'desk' ? T('runs.profileLine') : T('runs.formsLine'))
+const lane = (t) => (t.held_by_pause ? T('runs.notStartedWhileAutomatic') : t.by_hand ? T('runs.startedByYou') : t.lane === 'background' ? T('runs.backgroundLine') : t.lane === 'desk' ? T('runs.profileLine') : t.lane === 'preparation' ? T('runs.preparationLine') : T('runs.formsLine'))
 const groups = computed(() => {
   const p = plan.value
   if (!p) return []

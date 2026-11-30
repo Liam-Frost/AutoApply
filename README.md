@@ -46,6 +46,7 @@
 | **Sends it the way you chose** | By itself when nothing is open (the default); only after you have approved the record; or it stops at the last step and gives you the window. Per company if you like. |
 | **Tracks the result** | Reads your mailbox (read-only) for confirmations, rejections and interview invitations and updates each application. |
 | **Keeps the calendar** | Deadlines, interviews, assessments and what an employer asked for, on one calendar - times an employer gives on its own clock converted to yours, dates from the periods mails state, reminders you choose, and a feed for your calendar app. An interview for an application you made elsewhere goes there too, from its email. |
+| **Prepares you for the rounds** | Each interview or assessment you are invited to gets a preparation page: what is publicly known about that round, each statement with its source and whether it is confirmed, reported by candidates, inferred or unknown (the program checks quotes against the pages it read; sites that show a bot check or need a sign-in are listed as blocked, never worked around); a plan that fits your time; material and practice with the AI's feedback on your own words; and afterwards a debrief you confirm, offered at your next similar round. |
 | **Reaches you on your phone** | Cards on Telegram or Discord carry the buttons that deal with them; a reply to a card, or a few words to the bot, does the rest. |
 
 It adapts to who you are: a first-run guide asks your career stage (internship, new graduate, experienced), field and target roles, and sets up filters, scoring rules and the interface accordingly. Not only for software jobs.
@@ -183,6 +184,7 @@ The Claude and ChatGPT subscriptions are the services used for real, and the age
 - Everything is on your computer: a SQLite database, your files, and a few Markdown documents you can read and edit (your profile, the scoring rules, notes about sites).
 - Passwords and API keys are in the system keyring - on a server, which has none, in an encrypted file. Saved sign-ins are encrypted.
 - Nothing is sent anywhere except to the AI service you chose and to the job sites themselves - and, once a day unless you switch it off, a look at GitHub's list of releases, which sends nothing about you. There is no telemetry and no account.
+- Researching an interview or assessment (*Preparation*) sends search queries made of the employer, the job title and the kind of round - never your name, email, résumé or the invitation's text - to the search you chose under *Settings → Files → Preparation* (the AI's own web search, the program's browser on Bing or Google, Brave Search or your SearXNG), and fetches the public pages found.
 - The page asks for a login - one account, whose name and password you choose the first time you open it on the computer it runs on. Only a salted hash of the password is kept.
 - The server listens on `127.0.0.1` unless you change that under *Settings → System and data → Remote access (inbound)*, and answers only its own pages: requests from other websites open in your browser are refused. It does not do HTTPS itself; for access from outside your own network, put a reverse proxy that does in front of it.
 - *Settings → System and data → Backup and updates → Export all data* writes one zip; `uv run autoapply restore <file.zip>` brings it back on another computer.
@@ -226,6 +228,7 @@ Honest status, kept in [docs/STATUS.md](docs/STATUS.md). In short:
 | macOS and Linux packages | built, installed and started by CI on every release; not used day to day by the author |
 | The ChatGPT subscription | used for real beside the Claude subscription: of the 34 runs that sent an application, 8 used Claude, 6 ChatGPT and 20 both |
 | Other AI services | interface tested; application quality not compared |
+| Preparation for interviews and assessments (research with sources, plan, material, practice, debrief) | new in 2.2.0: unit-tested with stand-ins for the AI and the web, and looked at on the demo copy; not yet used for a real round. The AI's feedback and the material are the AI's judgement, and say so |
 | English and French interface | written with an AI's help, not proof-read by a native speaker |
 
 ## Development

@@ -31,7 +31,7 @@ import { t } from '../i18n/catalog'
 
 const s = ref(null)
 const info = ref({ secrets: {}, gmail: {} })
-const blankSecrets = () => ({ anthropic_api_key: '', telegram_bot_token: '', claude_oauth_token: '', proxy_password: '', discord_bot_token: '', discord_webhook: '' })
+const blankSecrets = () => ({ anthropic_api_key: '', telegram_bot_token: '', claude_oauth_token: '', proxy_password: '', discord_bot_token: '', discord_webhook: '', prep_brave_key: '' })
 const sec = ref(blankSecrets())
 const netPanel = ref(null)
 const route = useRoute()
@@ -63,7 +63,7 @@ const GROUPS = [
   ['overview', T('settings.page.overview'), []],
   ['goals', T('settings.page.searchGoalsAndMatching'), [['profile', T('settings.page.yourSearchProfile')], ['filters', T('settings.page.hardConditionsBeforeIntake')], ['search', T('settings.page.whatToSearchFor')], ['sources', T('settings.page.sourcesAndWatchedEmployers')]]],
   ['automation', T('settings.page.automationAndWorkPlan'), [['prepare', T('settings.page.startingApplicationsByItself')], ['submit', T('settings.page.howItIsSent')], ['limits', T('settings.page.howTheAgentWorks')], ['schedule', T('settings.page.plan')]]],
-  ['materials', T('settings.page.files2'), [['resume', T('settings.page.rSum')], ['cover', T('settings.page.coverLetter')]]],
+  ['materials', T('settings.page.files2'), [['resume', T('settings.page.rSum')], ['cover', T('settings.page.coverLetter')], ['preparation', T('settings.prep.title')]]],
   ['accounts', T('settings.page.accountsAndConnections'), [['logins', T('settings.page.signInsToCareer')], ['mailbox', T('settings.page.mailbox')], ['ai', T('settings.page.aiService')]]],
   // (notifications first - where they go, which, when not - then answering them from the phone, then the calendar's
   // clock and reminders; the addresses of before still lead to the same things: events, reminders)
@@ -507,6 +507,33 @@ onMounted(() => { load(); loadDiscord() })
             <textarea id="f-links" class="plain" rows="2" :value="pairs('cover_letter.links', 'text', 'url')" :placeholder="$t('settings.page.onePerLineThe')" @change="setPairs('cover_letter.links', 'text', 'url', $event.target.value)"></textarea></div>
           <div class="field last"><label for="f-repl">{{ $t('settings.page.fixedTextOfThe') }}</label>
             <textarea id="f-repl" class="plain" rows="2" :value="pairs('cover_letter.replace', 'find', 'with')" :placeholder="$t('settings.page.onePerLineThe2')" @change="setPairs('cover_letter.replace', 'find', 'with', $event.target.value)"></textarea></div>
+        </div>
+      </SetSection>
+
+      <!-- preparation for a round: how the web is searched for what is known about it (prep/search.py) -->
+      <SetSection id="preparation" :title="$t('settings.prep.title')">
+        <div class="card">
+          <p class="callout"><Icon name="shield" /><span>{{ $t('settings.prep.privacy') }}</span></p>
+          <div class="kv">
+            <label for="f-prep-provider">{{ $t('settings.prep.provider') }}<HelpPop :text="$t('settings.prep.providerHelp')" :label="$t('settings.prep.provider')" /></label>
+            <AaSelect id="f-prep-provider" v-model="s['prep.search.provider']">
+              <option v-for="k in ['auto', 'model', 'browser', 'brave', 'searxng']" :key="k" :value="k">{{ $t('settings.prep.providers.' + k) }}</option>
+            </AaSelect>
+            <template v-if="['auto', 'browser'].includes(s['prep.search.provider'])">
+              <label for="f-prep-engine">{{ $t('settings.prep.engine') }}<HelpPop :text="$t('settings.prep.engineHelp')" :label="$t('settings.prep.engine')" /></label>
+              <AaSelect id="f-prep-engine" v-model="s['prep.search.engine']"><option value="bing">Bing</option><option value="google">Google</option></AaSelect>
+            </template>
+            <template v-if="['auto', 'searxng'].includes(s['prep.search.provider'])">
+              <label for="f-prep-searx">{{ $t('settings.prep.searxng') }}<HelpPop :text="$t('settings.prep.searxngHelp')" :label="$t('settings.prep.searxng')" /></label>
+              <input id="f-prep-searx" v-model.trim="s['prep.search.searxng_url']" type="url" autocomplete="off" placeholder="https://searx.example.org" />
+            </template>
+            <template v-if="['auto', 'brave'].includes(s['prep.search.provider'])">
+              <label for="f-prep-brave">{{ $t('settings.prep.brave') }}<HelpPop :text="$t('settings.prep.braveHelp')" :label="$t('settings.prep.brave')" /></label>
+              <input id="f-prep-brave" v-model="sec.prep_brave_key" type="password" autocomplete="off" :placeholder="info.secrets.prep_brave_key ? $t('settings.page.savedToChangeIt') : ''" />
+            </template>
+            <label for="f-prep-auto">{{ $t('settings.prep.auto') }}<HelpPop :text="$t('settings.prep.autoHelp')" :label="$t('settings.prep.auto')" /></label>
+            <div class="set-val"><ToggleSwitch id="f-prep-auto" v-model="s['prep.auto_research']" :aria-label="$t('settings.prep.auto')" /></div>
+          </div>
         </div>
       </SetSection>
     </template>

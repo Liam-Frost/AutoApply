@@ -58,6 +58,16 @@ Last updated for 2.1.2 (2026-11-25), with figures read from the author's own ins
 | Updates from inside the program | Looking for a release: used for real (the author's copy checks GitHub). Downloading, checking, preparing and switching to a GitHub release: unit-tested and covered by CI; the author's copy switches to builds staged on it through the same tray restart, used for real. 2.1.0 is the first release such a copy can fetch |
 | Change fragments, release manifests, the generated changelog and release notes | Used for real: 2.1.0 was prepared, validated by CI, tagged and published by the release workflow with notes generated from its fragments (2026-11-23) |
 
+## Preparation for interviews and assessments (2.2.0)
+
+| Part | Status |
+|---|---|
+| Sessions: one per round, from a calendar item, an application and its kind of round, or typed in by hand; the hub; the guess of what a round is and tests (no model) | Unit-tested (the same session for the same round, the date of a moved round, what is offered and what is not, every route); looked at on the demo copy. Not yet used for a real round |
+| The research: the invitation's own facts first, then the AI's own web search or the program's own search (the browser on Bing or Google, Brave Search, SearXNG); statements with their status and source; quotes checked against the pages the program read; blocked pages and pages seen in search results only listed as such; quick / standard with a wall clock, cancellable; the program's own search when the AI's cannot be used | Unit-tested with stand-ins for the AI, the search and the pages (nothing reaches the web in the tests): the claims and their check, conflicting reports, a second run keeping a correction, cancelling, the time limit, no way of searching, the fallback. During development the program's browser searched Bing and Google and read pages for real: Bing answered without a check; DuckDuckGo, and some candidates' forums, showed a bot check - those become blocked sources, never worked around. A whole research with the AI's own web search has not been checked against a real invitation in the tests of this release |
+| Plan, material (answers kept apart until asked for), practice with the AI's feedback quoting the applicant's own answer, the debrief drafted by the AI and confirmed by the applicant, earlier debriefs offered to a later similar round | Unit-tested with the model replaced (the budget, a piece that could not be written, a quote not in the answer emptied, a re-evaluation kept beside the first, a debrief confirmed and withdrawn). Not yet run with a real model on a real round; the feedback and the material are the AI's judgement and say so |
+| Starting a round's research by itself when its invitation arrives (`prep.auto_research`, off by default) | Unit-tested (off, on, once, not for a session typed in by hand) |
+| The four kinds of preparation work in a queue lane of their own (`preparation`): never a form's slot | Unit-tested |
+
 ## The server
 
 | Part | Status |

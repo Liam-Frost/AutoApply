@@ -48,7 +48,7 @@ def test_after_its_time_a_card_asks_and_the_answer_moves_the_application_on_and_
     # it took place, it went well: the application moves on to that stage; the item is done on the calendar
     card = next(t for t in cards() if t["payload"]["item_id"] == iv)
     r = c.post(f"/api/todos/{card['id']}/checkin", json={"done": True, "feeling": "good", "note": "Asked about Kafka"}).json()
-    assert r == {"done": True, "moved": True}
+    assert r == {"done": True, "moved": True, "session_id": None, "todo_id": iv}
     with db.session() as s:
         assert s.get(Application, interview_app).status == "interview"
         item = s.get(Todo, iv)

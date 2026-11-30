@@ -156,6 +156,7 @@ def test_server_code_writes_no_text_for_people_but_by_key():
         "mail.py": "a word looked for in a card's text",
         "mailbox.py": "words looked for in mails",
         "messages.py": "patterns of error text, a word looked for in a reason",
+        "prep/search.py": "what sites' check pages write (a bot check is recognised, never answered)",
         "rules.py": "a heading of the applicant's scoring rules, looked for",
         "scoring.py": "headings the model is asked to write (in the applicant's language, by prompts.py)",
         "tailor.py": "section headings of résumés, looked for",

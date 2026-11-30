@@ -199,7 +199,8 @@
       "bad": "不太理想",
       "notePlaceholder": "留几句备注（可选）",
       "noted": "已记下，申请状态已更新",
-      "notedNot": "已记下"
+      "notedNot": "已记下",
+      "debrief": "记录复盘"
     }
   },
   "language": {
@@ -1560,6 +1561,27 @@
       "overnight": "{from} 至次日 {to}",
       "sameDay": "{from} 至 {to}",
       "same": "开始与结束时间相同：不会暂缓任何通知"
+    },
+    "prep": {
+      "title": "求职准备",
+      "privacy": "研究时发送的搜索词只由雇主、岗位名称和环节类型组成，绝不包含你的姓名、邮箱、简历或邀请邮件的内容。",
+      "provider": "网络搜索",
+      "providerHelp": "自动：AI 为你的 Claude 订阅时用 AI 自带的搜索，否则用程序的浏览器，再否则用已设置的 Brave 或 SearXNG。都没有时，准备会基于邀请和岗位说明进行。",
+      "providers": {
+        "auto": "自动",
+        "model": "AI 自带的搜索",
+        "browser": "程序的浏览器",
+        "brave": "Brave Search",
+        "searxng": "SearXNG"
+      },
+      "engine": "浏览器使用的搜索引擎",
+      "engineHelp": "浏览器在没有任何已保存登录的环境中打开搜索结果页，每次研究只搜索几次，并像人一样放慢节奏。遇到人机验证页就停止本次研究的搜索。",
+      "searxng": "SearXNG 地址",
+      "searxngHelp": "你信任的 SearXNG 实例地址；搜索词会发送到这里。",
+      "brave": "Brave Search API 密钥",
+      "braveHelp": "与其他密钥一样保存；搜索词会发送给 Brave。",
+      "auto": "自动研究新邀请",
+      "autoHelp": "收到面试或测评邀请时，自动开始对这一轮做快速研究。关闭时由你手动开始。"
     }
   },
   "files": {
@@ -2071,7 +2093,8 @@
     "draftsLimit": "上限可在{link}中修改。",
     "releasePending": "有更新待切换：当前版本 → 待切换的版本",
     "details": "详情",
-    "noDetails": "这个任务没有更多记录。"
+    "noDetails": "这个任务没有更多记录。",
+    "preparationLine": "求职准备线"
   },
   "accounts": {
     "signedIn": "会话已保存",
@@ -2389,7 +2412,8 @@
     "remoteWindow": "远程窗口",
     "applications": "申请",
     "applicationsWaiting": "待处理的申请",
-    "look": "外观与语言"
+    "look": "外观与语言",
+    "preparation": "求职准备"
   },
   "mail": {
     "reply": "回复邮件",
@@ -2995,7 +3019,9 @@
       "interview": "面试",
       "assessment": "在线测评",
       "checkedDone": "已完成{what}",
-      "checkedNot": "{what}没有进行"
+      "checkedNot": "{what}没有进行",
+      "prepResearched": "已研究这一轮",
+      "prepDebrief": "已记录复盘"
     }
   },
   "applications": {
@@ -3624,5 +3650,576 @@
       "_": "其他"
     },
     "unsorted": "尚未归类"
+  },
+  "prep": {
+    "title": "求职准备",
+    "help": "为面试和测评做准备：每一轮已知的情况、准备材料与练习，以及结束后可供之后各轮参考的复盘。",
+    "newOne": "新建准备",
+    "tabsLabel": "求职准备页的分区",
+    "tab": {
+      "records": "准备记录",
+      "experiences": "我的经验",
+      "prepare": "准备",
+      "materials": "材料与练习",
+      "review": "复盘"
+    },
+    "what": "准备记录",
+    "filters": "筛选",
+    "search": "公司或岗位",
+    "stageFilter": "招聘环节",
+    "allStages": "全部环节",
+    "statusFilter": "准备状态",
+    "allStatuses": "全部状态",
+    "count": "{n} 轮",
+    "col": {
+      "job": "公司 / 岗位",
+      "stage": "环节",
+      "when": "日期",
+      "status": "准备状态",
+      "next": "下一步"
+    },
+    "statusWithProgress": "{status} · 已完成 {done}/{total}",
+    "act": {
+      "start": "开始准备",
+      "research": "研究本轮",
+      "continue": "继续准备",
+      "debrief": "记录复盘",
+      "open": "打开"
+    },
+    "row": {
+      "menu": "更多操作",
+      "openCalendar": "打开日程",
+      "openApplication": "打开申请",
+      "archive": "归档",
+      "unarchive": "取消归档",
+      "delete": "删除准备"
+    },
+    "roundName": "{company} · {stage}",
+    "deleteAsk": "删除“{name}”的准备？其中的研究结果、材料和练习作答都会删除；你已确认的复盘会保留。",
+    "deleted": "已删除准备",
+    "archived": "已归档",
+    "unarchived": "已取消归档",
+    "emptyTitle": "暂无需要准备的环节",
+    "emptyText": "雇主邮件里的面试和测评会出现在这里；你也可以自己添加。",
+    "noMatch": "没有符合条件的环节",
+    "clearFilters": "清除筛选",
+    "stage": {
+      "oa": "在线测评",
+      "va": "录播视频测评",
+      "screen": "初筛沟通",
+      "manager": "用人经理面试",
+      "technical": "技术面试",
+      "behavioral": "行为面试",
+      "system_design": "系统设计面试",
+      "case": "案例面试",
+      "portfolio": "作品集评审",
+      "final": "终面",
+      "other": "其他环节"
+    },
+    "status": {
+      "to_research": "待研究",
+      "researching": "研究中",
+      "in_progress": "准备中",
+      "to_review": "待复盘",
+      "done": "已完成",
+      "archived": "已归档"
+    },
+    "when": {
+      "today": "今天",
+      "tomorrow": "明天",
+      "yesterday": "昨天",
+      "inDays": "{n} 天后",
+      "daysAgo": "{n} 天前",
+      "dayOnly": "只知道日期，未给出具体时间",
+      "dayOnlyShort": "未定具体时间",
+      "none": "尚无日期"
+    },
+    "family": {
+      "software": "软件开发",
+      "data_engineering": "数据工程",
+      "data_science": "数据科学与分析",
+      "ml_ai": "机器学习与 AI",
+      "devops_sre": "运维与可靠性",
+      "embedded": "嵌入式与硬件",
+      "security": "安全",
+      "product": "产品管理",
+      "business_analysis": "业务分析",
+      "finance": "金融财务",
+      "healthcare": "医疗健康",
+      "general": "通用"
+    },
+    "component": {
+      "coding": "编程",
+      "sql": "SQL",
+      "system_design": "系统设计",
+      "tech_knowledge": "技术知识",
+      "project_deep_dive": "项目深挖",
+      "behavioral": "行为问题",
+      "motivation": "求职动机",
+      "situational": "情景判断",
+      "case": "案例分析",
+      "domain": "行业知识",
+      "communication": "沟通表达",
+      "other": "其他"
+    },
+    "new": {
+      "title": "新建准备",
+      "how": "建立方式",
+      "fromApplication": "已有申请",
+      "byHand": "手动输入",
+      "appsFailed": "无法读取申请列表（{error}），请手动输入。",
+      "application": "申请",
+      "pickApplication": "选择申请",
+      "appOption": "{company} · {title}",
+      "stage": "招聘环节",
+      "calendarUsed": "如果日程里有这份申请对应的面试或测评，会使用它的日期和邀请。",
+      "company": "公司",
+      "role": "岗位名称",
+      "day": "日期（可选）",
+      "time": "时间（可选）",
+      "dayHint": "邀请只给了日期时，时间留空即可。",
+      "create": "建立",
+      "made": "已建立准备"
+    },
+    "back": "求职准备",
+    "session": {
+      "what": "这份准备",
+      "menu": "更多操作",
+      "itemLink": "链接",
+      "tabsLabel": "这份准备的分区",
+      "tests": "考查：{what}"
+    },
+    "progress": "计划：已完成 {done}/{total}",
+    "budget": {
+      "line": "可用 {n} 分钟",
+      "edit": "调整可用时间",
+      "label": "可用分钟数",
+      "unit": "分钟",
+      "saved": "已保存可用时间"
+    },
+    "main": {
+      "research": "研究本轮",
+      "plan": "制定计划",
+      "practise": "继续练习",
+      "debrief": "记录复盘"
+    },
+    "menu": {
+      "round": "修改环节信息",
+      "done": "标为已完成",
+      "reopen": "重新打开"
+    },
+    "statusSaved": {
+      "done": "已标为完成",
+      "archive": "已归档",
+      "active": "已重新打开"
+    },
+    "round": {
+      "saved": "已更新环节信息",
+      "dateOnCalendar": "日期跟随日程中的条目，请在日程中修改。"
+    },
+    "wait": {
+      "long": "{what}：比平时久，完成后会显示在这里。",
+      "plan": "正在制定计划…",
+      "material": "正在编写材料：{kind}…",
+      "regenerate": "正在重写“{title}”…",
+      "evaluation": "正在给你的作答写反馈…"
+    },
+    "known": {
+      "title": "本轮已知情况",
+      "help": "已确认：雇主或测评平台的说法（包括邀请邮件）。候选人报告：以往候选人的说法。推测：由其他信息推断，会说明依据。未知：查找过但没有找到。",
+      "sources": "{n} 个来源",
+      "none": "除邀请外暂无更多信息。可以研究本轮，或直接根据邀请和岗位说明制定计划。",
+      "noneYetBusy": "研究进行中，找到的内容会显示在这里。",
+      "noneFound": "研究没有找到关于这一轮的公开信息。这很常见，仍可以根据邀请和岗位说明制定计划。",
+      "differ": "报告不一致",
+      "unknown": "仍未知",
+      "unknownHint": "如果对你重要，可以向招聘方询问；计划不会依赖这些内容。"
+    },
+    "claimStatus": {
+      "confirmed": "已确认",
+      "reported": "候选人报告",
+      "inferred": "推测",
+      "unknown": "未知"
+    },
+    "ev": {
+      "verified": "已在来源中核实",
+      "searchOnly": "仅见于搜索结果",
+      "unreadable": "无法读取该页面",
+      "quoteMissing": "页面中未找到这段引文",
+      "invitation": "来自邀请邮件"
+    },
+    "claim": {
+      "yourCorrection": "你的更正：{reason}",
+      "original": "原内容（{status}）：",
+      "scope": "适用范围：{scope}",
+      "saidOn": "发表于 {day}",
+      "correct": "更正",
+      "statement": "正确的说法",
+      "status": "可靠程度",
+      "reason": "更正理由",
+      "reasonHint": "例如：新邀请邮件里写明了",
+      "saveCorrection": "保存更正",
+      "corrected": "已保存更正，原内容保留"
+    },
+    "src": {
+      "title": "来源",
+      "sub": "研究找到 {n} 个页面",
+      "published": "日期：{day}",
+      "fetched": "读取于 {when}",
+      "used": "{n} 条结论",
+      "excerpt": "读取到的内容",
+      "noText": "该页面没有可读取的文字。",
+      "openYourself": "请打开链接自行查看。",
+      "invitation": "邀请（雇主的邮件，按程序读取的内容）"
+    },
+    "srcKind": {
+      "employer": "雇主",
+      "platform": "测评平台",
+      "candidate": "候选人分享",
+      "guide": "指南",
+      "other": "其他"
+    },
+    "read": {
+      "ok": "已读取",
+      "blocked": "网站拒绝访问",
+      "search_only": "仅有搜索结果",
+      "error": "无法读取",
+      "blockedTip": "该网站显示了人机验证或登录页。程序不会绕过它们，请自己打开链接查看。",
+      "searchOnlyTip": "只知道搜索引擎显示的摘要，页面本身没有读取。"
+    },
+    "research": {
+      "title": "研究",
+      "help": "程序会在网上查找雇主、测评平台和以往候选人对这一轮的说法，读取允许读取的页面，并逐条把引文与原页面核对。搜索词只包含雇主、岗位名称和环节类型，绝不包含你的姓名、邮箱或任何材料。",
+      "using": "搜索方式：{provider}。",
+      "settings": "搜索设置",
+      "noSearch": "当前无法进行网络搜索。准备仍可根据邀请、岗位说明和你自己的资料进行。",
+      "noSearchWhy": "当前无法进行网络搜索（{why}）。准备仍可根据邀请、岗位说明和你自己的资料进行。",
+      "waiting": "排队中…",
+      "starting": "正在开始…",
+      "cancel": "取消研究",
+      "cancelled": "已取消研究",
+      "notYet": "尚未研究。",
+      "done": "上次研究：{when}（{mode}）。",
+      "cancelledAt": "已于 {when} 取消。",
+      "cancelledPlain": "已取消。",
+      "failed": "研究未能完成",
+      "noReason": "没有给出原因。",
+      "failedStill": "之前已知的内容仍保留；可以重试，也可以不依赖研究直接制定计划。",
+      "steps": "{n} 个步骤",
+      "quick": "快速研究",
+      "againQuick": "重新研究",
+      "tryAgain": "重试",
+      "standard": "标准研究",
+      "modes": "快速：约 2 次搜索、3 个页面，约一分钟。标准：约 4 次搜索、8 个页面，最多约三分钟。",
+      "again": "重新研究",
+      "againAsk": "重新研究这一轮？上次研究的结果会被替换，你的更正会保留。",
+      "queued": "已加入研究队列"
+    },
+    "mode": {
+      "quick": "快速",
+      "standard": "标准",
+      "text": "文字作答",
+      "timed": "限时作答",
+      "va": "视频式"
+    },
+    "provider": {
+      "model": "AI 自带的网络搜索",
+      "browser": "程序的浏览器",
+      "brave": "Brave Search",
+      "searxng": "你的 SearXNG",
+      "none": "无"
+    },
+    "plan": {
+      "title": "准备计划",
+      "minutes": "已排 {planned} / 可用 {budget} 分钟",
+      "make": "制定计划",
+      "again": "重新制定",
+      "againAsk": "重新制定计划？下面的任务会被新计划替换。",
+      "queued": "正在制定计划",
+      "none": "尚无计划。计划会把任务安排进你可用的 {n} 分钟。",
+      "over": "超出可用时间 {n} 分钟",
+      "tick": "已完成：{title}",
+      "min": "{n} 分钟",
+      "material": "材料：{title}",
+      "doneWhen": "完成标准：{what}"
+    },
+    "mat": {
+      "title": "准备材料",
+      "new": "新建材料",
+      "kind": "类型",
+      "objective": "用途（可选）",
+      "objectiveHint": "例如：窗口函数，附两道练习",
+      "write": "开始编写",
+      "queued": "正在编写材料",
+      "none": "暂无材料。可以先制定计划，或直接新建某类材料。",
+      "meta": "第 {v} 版 · {by}",
+      "metaAnswers": "第 {v} 版 · {by} · 含答案",
+      "byModel": "AI 编写",
+      "byYou": "你编辑的",
+      "open": "打开",
+      "menu": "更多操作：{title}",
+      "practise": "练习",
+      "regenerate": "重新编写",
+      "regenerateAsk": "重新编写“{title}”？会生成新版本，当前版本作为旧版本保留，仍可查看。",
+      "regenerating": "正在编写新版本",
+      "delete": "删除材料",
+      "deleteAsk": "删除“{title}”及其所有版本？据此做过的练习作答会保留。",
+      "deleted": "已删除材料",
+      "editing": "准备材料",
+      "savedVersion": "已保存为新版本"
+    },
+    "kind": {
+      "brief": "本轮概览",
+      "review": "复习资料",
+      "questions": "练习题",
+      "deep_dive": "项目深挖",
+      "va_guide": "视频测评指南",
+      "ask_back": "反问清单",
+      "checklist": "准备清单"
+    },
+    "art": {
+      "subModel": "{kind} · 第 {v} 版，AI 编写 · {when}",
+      "subUser": "{kind} · 第 {v} 版，你编辑的 · {when}",
+      "objective": "用途：",
+      "answers": "答案与常见错误",
+      "answersHidden": "在你主动查看前保持隐藏，方便你先自己尝试。",
+      "answersSeen": "你在 {when} 看过答案；再次查看前仍保持隐藏。",
+      "showAnswers": "显示答案",
+      "noAnswers": "这份材料没有答案。",
+      "edit": "编辑",
+      "titleLabel": "标题",
+      "body": "正文（Markdown）",
+      "editHint": "保存时会保留当前版本，并把你的修改存为下一版。",
+      "saveVersion": "保存为新版本"
+    },
+    "practice": {
+      "title": "练习",
+      "help": "像正式环节一样回答问题。之后 AI 会针对每个评判点引用你自己的原话，并说明它无法判断的部分。",
+      "from": "来自：{title}",
+      "freely": "自由练习",
+      "question": "题目",
+      "questionHint": "输入或粘贴要回答的题目",
+      "questionFromHint": "从材料中复制一道题到这里",
+      "mode": "作答方式",
+      "minutes": "分钟",
+      "prepSeconds": "准备秒数",
+      "answerSeconds": "作答秒数",
+      "vaHint": "按邀请里给出的时间设置；没给的话自己定。可以在这里写下回答，也可以在别处录下自己并在这里记录。",
+      "answer": "你的回答",
+      "answerHint": "像正式环节那样作答",
+      "answerVaHint": "写下你说的内容，或录音的要点",
+      "keptHint": "即使暂时无法生成反馈，你的回答也会保存。",
+      "submit": "提交回答",
+      "saved": "已保存回答，正在生成反馈"
+    },
+    "clock": {
+      "start": "开始计时",
+      "again": "重新计时",
+      "over": "时间到了，你仍可以写完并提交。",
+      "preparing": "准备时间",
+      "answering": "作答时间",
+      "skipPrep": "直接作答",
+      "stop": "停止计时"
+    },
+    "say": {
+      "start": "作答时间开始：{t}",
+      "prep_start": "准备时间开始：{t}",
+      "prep_minute": "准备时间还剩一分钟",
+      "prep_ten": "准备时间还剩十秒",
+      "prep_end": "准备时间结束",
+      "minute": "还剩一分钟",
+      "ten": "还剩十秒",
+      "end": "时间到"
+    },
+    "att": {
+      "title": "作答记录",
+      "none": "暂无作答。",
+      "time": "{t}",
+      "timeOf": "用时 {used}/{allowed}",
+      "byModel": "AI 反馈",
+      "bySelf": "你的自评",
+      "noFeedback": "暂无反馈",
+      "waiting": "反馈生成中",
+      "waitingLong": "正在生成反馈，完成后显示在这里。",
+      "noFeedbackLong": "暂无反馈。你的回答已保存，AI 可用时可以重新请求反馈。",
+      "notShown": "未体现",
+      "modelLimits": "这只是 AI 对你文字回答的判断。",
+      "selfLimits": "这是你自己的记录。",
+      "earlier": "之前的 {n} 次评价",
+      "again": "重新评价",
+      "evaluating": "正在生成反馈",
+      "note": "你的自评",
+      "noteHint": "写下你的自评（可选）",
+      "saveNote": "保存",
+      "noteSaved": "已保存自评",
+      "rubric": "评价角度：{rubric}",
+      "recorded": "已在别处作答（录制）：没有可供 AI 评价的文字。请在下方写下你的自评。"
+    },
+    "notes": {
+      "title": "面试前笔记",
+      "help": "你自己的笔记：要说什么、要问什么、当天要记住什么。只有你能看到。",
+      "hint": "想记下的内容",
+      "unsaved": "未保存",
+      "saved": "已保存笔记"
+    },
+    "earlier": {
+      "title": "以往经验",
+      "help": "只显示你已确认并允许复用的复盘：先是同一家公司，其次是同类环节或岗位。",
+      "none": "暂无。在某一轮结束后确认复盘，它们就会出现在这里。",
+      "from": "来自你上次在 {company} 的{stage}",
+      "whyCompany": "同一家公司",
+      "whyStage": "同类环节",
+      "whyFamily": "同类岗位",
+      "open": "查看"
+    },
+    "debrief": {
+      "title": "复盘",
+      "help": "用一句话或详细写下经过。AI 会整理成四部分草稿——经过、感受、雇主的说法、下次的建议——由你修改并确认。这里的内容不会改变申请的招聘阶段。",
+      "what": "复盘",
+      "after": "这一轮结束后，在这里记录经过。",
+      "writeNow": "现在记录",
+      "how": "记录方式",
+      "quick": "快速记录",
+      "deep": "详细记录",
+      "line": "一句话",
+      "lineHint": "例如：两道 SQL 题，第二道考窗口函数；时间不够用",
+      "text": "经过",
+      "textHint": "题目、追问、难点、面试官说了什么",
+      "addDetails": "补充细节",
+      "platform": "平台（可选）",
+      "difficulty": "难度（可选）",
+      "helped": "有帮助的准备（可选）",
+      "surprised": "出乎意料的地方（可选）",
+      "private": "保存在这台电脑上；由你设置的 AI 根据你写的内容整理。",
+      "send": "整理复盘",
+      "queued": "已保存，正在整理草稿",
+      "drafting": "AI 正在整理你的复盘…",
+      "draftFailed": "无法生成草稿，请自己填写各部分。",
+      "checkDraft": "这是 AI 的草稿：逐项检查，修改不准确的地方，然后确认。",
+      "confirm": "确认复盘",
+      "confirmed": "已确认复盘",
+      "isReused": "已确认，之后的环节可以参考。",
+      "notReused": "已确认，仅供你自己查看，不用于之后的环节。",
+      "openIt": "查看复盘"
+    },
+    "part": {
+      "facts": "实际经过",
+      "feelings": "个人感受",
+      "employer_said": "雇主的反馈",
+      "advice": "下次的建议"
+    },
+    "exp": {
+      "what": "你的经验",
+      "title": "经验记录",
+      "search": "搜索经验内容",
+      "companyFilter": "公司",
+      "allCompanies": "全部公司",
+      "count": "{n} 条经验",
+      "col": {
+        "round": "公司 / 环节",
+        "topics": "主题",
+        "reuse": "后续复用",
+        "confirmed": "确认日期"
+      },
+      "reused": "用于后续环节",
+      "notReused": "不复用",
+      "emptyTitle": "暂无经验",
+      "emptyText": "在某一轮结束后确认复盘，就会出现在这里。",
+      "noMatch": "没有符合条件的经验",
+      "reuse": "允许后续环节复用",
+      "reuseHint": "开启后，这家公司或同类环节的后续准备会显示它，AI 也可以参考。",
+      "notConfirmed": "尚未确认：请在对应环节的复盘页确认。",
+      "reuseOn": "后续环节可以复用",
+      "reuseOff": "不再用于后续环节",
+      "topics": "主题",
+      "topicsHint": "用逗号分隔",
+      "edit": "编辑",
+      "saved": "已保存经验",
+      "menu": "更多操作",
+      "delete": "删除经验",
+      "deleteAsk": "删除在 {company} 的这条经验？它会立即从所有后续环节中移除。",
+      "deleted": "已删除经验",
+      "confirmedOn": "确认于 {day}",
+      "openSession": "打开对应环节"
+    },
+    "app": {
+      "title": "求职准备",
+      "prepare": "准备一轮",
+      "start": "开始准备",
+      "none": "尚未准备任何环节。",
+      "failed": "无法读取准备记录（{error}）。"
+    },
+    "cal": {
+      "start": "开始准备",
+      "continue": "继续准备"
+    },
+    "step": {
+      "started": "已开始：{mode}，{provider}",
+      "invitation": "从邀请中取得 {n} 条信息",
+      "asking_model": "正在请 AI 搜索网络",
+      "model_done": "AI 搜索 {searches} 次，打开 {pages} 个页面",
+      "model_failed": "无法使用 AI：{detail}",
+      "fallback": "改用{provider}搜索",
+      "queries": "已写出 {n} 个搜索词",
+      "searching": "正在搜索（{i}/{n}）",
+      "blocked": "搜索引擎显示了验证页面，本次研究不再使用它（{detail}）",
+      "search_failed": "一次搜索失败：{detail}",
+      "reading": "正在读取第 {i}/{n} 个页面：{host}",
+      "extracting": "正在从 {n} 个页面和搜索结果中整理信息",
+      "stored": "保存了 {n} 条说法",
+      "checking": "正在核对 {n} 个页面上的引文",
+      "checked": "{n} 条引文在原页面中找到",
+      "time_limit": "已到时间上限",
+      "no_search": "无法进行网络搜索：{why}",
+      "cancel_asked": "已请求取消",
+      "cancelled": "已取消",
+      "done": "完成",
+      "startedNoSearch": "已开始：{mode}，无网络搜索"
+    },
+    "why": {
+      "ai_not_claude_subscription": "你设置的 AI 服务没有自带网络搜索，只有 Claude 订阅才有",
+      "claude_cli_missing": "未安装 Claude 命令行工具",
+      "no_browser": "这台电脑上没有可用的浏览器",
+      "brave_key_missing": "尚未设置 Brave Search 密钥",
+      "searxng_url_missing": "尚未设置 SearXNG 地址",
+      "none": "没有设置任何搜索方式"
+    },
+    "note": {
+      "no_search": "本次研究无法进行网络搜索（{why}），已知信息只来自邀请。",
+      "time_limit": "AI 回答之前研究已到时间上限，找到的内容无法保留。",
+      "unreadable": "无法把 AI 的回答读成一条条说法。",
+      "nothing_found": "搜索没有找到关于这一轮的任何内容。",
+      "not_read": "找到了页面，但无法连接 AI 来阅读它们；这些页面已列为来源。"
+    },
+    "fail": {
+      "plan": "未能制定计划",
+      "material": "未能编写材料：{kind}",
+      "regenerate": "未能重写“{title}”",
+      "evaluate": "未能为一次作答生成反馈",
+      "other": "准备工作未能完成",
+      "retry": "重试",
+      "hide": "隐藏",
+      "label": "未完成的工作"
+    },
+    "rubric": {
+      "technical": "技术题（概念、边界情况、反例）",
+      "behavioural": "行为面试题（你本人的行动、取舍、清晰度）",
+      "deep_dive": "项目深挖（你本人的行动、取舍、替代方案）",
+      "design_case": "设计/案例题（假设、约束、方案、决定、风险）",
+      "va": "视频式作答（结构、时间利用）"
+    },
+    "topic": {
+      "platform": "平台",
+      "duration": "时长",
+      "format": "形式",
+      "questions": "题目",
+      "topics": "考查内容",
+      "scoring": "评分",
+      "process": "流程",
+      "preparation": "准备建议",
+      "deadline": "截止时间",
+      "date": "时间",
+      "what_to_do": "需要做什么"
+    }
   }
 }

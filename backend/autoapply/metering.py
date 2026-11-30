@@ -54,10 +54,15 @@ CALLERS: dict[tuple[str, str], str] = {
     ("scoring", ""): "scoring", ("agent.run", ""): "apply", ("agent.scan", ""): "scan", ("sitestatus", ""): "site_status", ("mail", ""): "mail_triage",
     ("materials", ""): "cover_letter", ("tailor", ""): "tailor_resume", ("persona", ""): "intake_rules", ("profile_init", ""): "profile_setup",
     ("sources.watch", ""): "careers_page", ("api.main", ""): "connection_test", ("chat", ""): "assistant",
+    ("prep.research", ""): "prep_research", ("prep.search", ""): "prep_research", ("prep.materials", ""): "prep_materials", ("prep.practice", ""): "prep_practice",
+    ("prep.experience", ""): "prep_debrief",
 }
 FEATURES: dict[str, str] = {
     "scoring": T("server.metering.scoreJobs"), "apply": T("server.metering.workingAnApplication"), "scan": T("server.metering.readingASourceOf"), "site_status": T("server.metering.checkApplicationStatusOn"), "mail_triage": T("server.metering.mailTriage"), "cover_letter": T("server.metering.writeCoverLetter"),
     "tailor_resume": T("server.metering.tailorRSum"), "intake_rules": T("server.metering.intakeRules"), "profile_setup": T("server.metering.profileSetUp"), "careers_page": T("server.metering.readingCareersPages"), "connection_test": T("server.metering.connectionTest"), "assistant": T("server.metering.chatInTelegramDiscord"), "": T("server.metering.noFeatureRecorded"),
+    # preparation for a hiring round (prep/)
+    "prep_research": T("server.metering.prepResearch"), "prep_materials": T("server.metering.prepMaterials"), "prep_practice": T("server.metering.prepPractice"),
+    "prep_debrief": T("server.metering.prepDebrief"),
     # (what earlier versions asked the model for: in the history)
     "answers": T("server.metering.answeringFormQuestions"), "explore_form": T("server.metering.exploringAForm"), "sign_in": T("server.metering.signingInOrRegistering"), "take_over": T("server.metering.aiTakeOverOf"), "navigate": T("server.metering.movingBetweenFormSteps"), "revise_draft": T("server.metering.reviseDraftsOnRequest"),
 }
@@ -65,6 +70,8 @@ WORKFLOWS: dict[str, str] = {
     "discover": T("server.metering.scanForNewJobs"), "score": T("server.metering.scoreJobs"), "apply": T("server.metering.workingAnApplication"), "site_status": T("server.metering.checkApplicationStatusOn"), "profile_init": T("server.metering.createProfileFromR"),
     "recon": T("server.metering.readApplicationFormsCreate"), "tailor": T("server.metering.tailorRSumTo"), "revise": T("server.metering.reviseDraftsOnRequest"),
     "reanswer": T("server.metering.reAnswerQuestions"), "scout": T("server.metering.readTheLaterSteps"), "execute": T("server.metering.fillApplicationForms"), "mail": T("server.metering.checkMail"), "canary": T("server.metering.driverCheck"), "": T("server.metering.outsideATask"),
+    "prep_research": T("server.humanize.prepResearch"), "prep_generate": T("server.humanize.prepGenerate"), "prep_evaluate": T("server.humanize.prepEvaluate"),
+    "prep_reflect": T("server.humanize.prepReflect"),
 }
 SUBSCRIPTIONS = ("claude_subscription", "chatgpt")
 

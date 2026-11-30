@@ -18,6 +18,7 @@ import concurrent.futures as cf
 import json as _json
 import os
 import queue
+import re
 import shutil
 import subprocess
 import tempfile
@@ -355,3 +356,170 @@ def call(content: Any, *, system: str | None, model: str, effort: str | None = N
     except ClaudeSDKError as e:
         low = str(e).lower()
         raise failed(SDKError(str(e)[:400], unavailable="login" in low or "authenticat" in low or "not logged in" in low)) from e
+
+
+# --- research: the model's own web search (prep/research.py) ----------------------------------------------------------
+# Everything above uses the command line as a model endpoint with no built-in tool at all. The research of a hiring
+# round is the one use that needs the web: here the command line runs with ONLY its WebSearch and WebFetch tools - no
+# shell, no files, no MCP server, no user settings - and the answer is the model's text. A separate entry point, so that
+# the tool-less one stays exactly as it is.
+#
+# It is started as a plain process rather than through the SDK: the SDK hands the command line this process's whole
+# environment, and a variable that names another account or another endpoint (ANTHROPIC_BASE_URL, a CLAUDE_CODE_* of a
+# session this program happens to be started from) made the command line answer as that one (the research spike,
+# 2026-11-29). The command line gets the environment without them, plus the program's own (_env: the login, the proxy).
+
+RESEARCH_TOOLS = ("WebSearch", "WebFetch")
+
+
+@dataclass
+class ResearchResult:
+    """What a research query did: the model's final ``text``, how many web searches and page fetches it made (and
+    what it searched for / opened), its turns, tokens and cost as the command line reported them, and how it ended
+    (``stopped``: "end_turn" | "max_steps" | "timeout" | "cancelled")."""
+
+    text: str = ""
+    searches: int = 0
+    fetches: int = 0
+    queries: list[str] = field(default_factory=list)
+    urls: list[str] = field(default_factory=list)
+    turns: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    usage: dict[str, Any] | None = None
+    cost_usd: float | None = None
+    stopped: str = "end_turn"
+    session_id: str = ""
+    seconds: float = 0.0
+
+
+def _research_env(token: str | None) -> dict[str, str]:
+    """The command line's environment for research: this process's, without any ANTHROPIC* / CLAUDE* variable it
+    inherited (they could name another account or endpoint), with the program's own login and proxy (_env)."""
+    base = {k: v for k, v in os.environ.items() if not k.upper().startswith(("ANTHROPIC", "CLAUDE"))}
+    return {**base, **{k: v for k, v in _env(token).items() if v != "" or not k.upper().startswith("ANTHROPIC")}}
+
+
+def _research_line(line: str, res: ResearchResult) -> dict[str, Any] | None:
+    """One line of the command line's stream-json output: counts the tool uses; returns the final result message."""
+    try:
+        msg = _json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(msg, dict):
+        return None
+    if msg.get("type") == "assistant":
+        for b in ((msg.get("message") or {}).get("content") or []):
+            if not isinstance(b, dict) or b.get("type") not in ("tool_use", "server_tool_use"):
+                continue
+            name, args = str(b.get("name") or ""), b.get("input") or {}
+            if name in ("WebSearch", "web_search"):
+                res.searches += 1
+                if args.get("query"):
+                    res.queries.append(str(args["query"])[:300])
+            elif name in ("WebFetch", "web_fetch"):
+                res.fetches += 1
+                if args.get("url"):
+                    res.urls.append(str(args["url"])[:2000])
+        return None
+    return msg if msg.get("type") == "result" else None
+
+
+def research(prompt: str, *, model: str | None = None, max_turns: int = 20, timeout: float = 300, token: str | None = None,
+             should_stop: Callable[[], bool] | None = None) -> ResearchResult:
+    """Ask the model to research on the web: the bundled command line with only WebSearch and WebFetch, ``max_turns``
+    model turns, ``timeout`` seconds of wall clock; ``should_stop`` (asked every second) ends it early - a cancelled
+    research. Returns what it found (ResearchResult; ``stopped`` says how it ended - a run cut off by the time limit or
+    the cancel has no text, but its searches and pages are counted). The request is recorded through metering (feature
+    prep_research) and counted on the task's usage. SDKError when the command line is missing, the login is not usable
+    or it ended with an error.
+
+    ``model``: default the configured main model; ``token``: default the saved long-lived login (secrets)."""
+    from . import db, metering, secrets
+
+    exe = cli_path()
+    if not exe:
+        raise SDKError("Claude Code CLI not found (uv sync installs it with claude-agent-sdk)", unavailable=True)
+    model = model or str(db.get_setting("llm.model") or "")
+    token = token if token is not None else secrets.get(secrets.CLAUDE_OAUTH_TOKEN)
+    tools = ",".join(RESEARCH_TOOLS)
+    cmd = [exe, "-p", prompt, "--output-format", "stream-json", "--verbose", "--tools", tools, "--allowedTools", tools, "--max-turns", str(max(1, int(max_turns))),
+           "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence"]
+    if model:
+        cmd += ["--model", model]
+    res = ResearchResult()
+    t0 = time.time()
+    with metering.call("research", "prep_research"):
+        try:
+            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                                    env=_research_env(token), cwd=tempfile.gettempdir())
+        except OSError as e:
+            err = SDKError(f"the Claude command line could not be started ({e})", unavailable=True)
+            metering.record(provider="claude_subscription", model=model, started=t0, status="unavailable", error=str(err), error_type="SDKError")
+            raise err from e
+        lines: "queue.Queue[str | None]" = queue.Queue()
+        errors: list[str] = []
+
+        def pump(stream: Any, into: Callable[[str], None]) -> None:
+            try:
+                for ln in stream:
+                    into(ln)
+            finally:
+                if stream is proc.stdout:
+                    lines.put(None)
+
+        threading.Thread(target=pump, args=(proc.stdout, lines.put), daemon=True, name="claude-research-out").start()
+        threading.Thread(target=pump, args=(proc.stderr, lambda s: errors.append(s) if len(errors) < 200 else None), daemon=True, name="claude-research-err").start()
+        final: dict[str, Any] | None = None
+        ended = False
+        while not ended:
+            try:
+                ln = lines.get(timeout=1)
+            except queue.Empty:
+                ln = ""
+            if ln is None:
+                break
+            if ln:
+                got = _research_line(ln, res)
+                final = got or final
+            if time.time() - t0 > timeout:
+                res.stopped, ended = "timeout", True
+            elif should_stop is not None and should_stop():
+                res.stopped, ended = "cancelled", True
+        if ended:
+            proc.kill()
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        res.seconds = round(time.time() - t0, 1)
+        if final is not None:
+            u = final.get("usage") or {}
+            res.turns = int(final.get("num_turns") or 0)
+            res.input_tokens = int(u.get("input_tokens", 0) or 0) + int(u.get("cache_read_input_tokens", 0) or 0) + int(u.get("cache_creation_input_tokens", 0) or 0)
+            res.output_tokens = int(u.get("output_tokens", 0) or 0)
+            res.usage, res.cost_usd, res.session_id = (dict(u) if u else None), final.get("total_cost_usd"), str(final.get("session_id") or "")
+            res.text = str(final.get("result") or "")
+            if final.get("subtype") == "error_max_turns" or final.get("terminal_reason") == "max_turns":
+                res.stopped = "max_steps"
+        raw = {"usage": res.usage, "searches": res.searches, "fetches": res.fetches, "session": res.session_id, "stopped": res.stopped}
+        failed = final is not None and bool(final.get("is_error")) and res.stopped != "max_steps"
+        if final is None and not ended:
+            detail = ("".join(errors) or f"the command line ended without an answer (exit {proc.returncode})").strip()[-400:]
+        elif failed:
+            detail = str(final.get("result") or "; ".join(final.get("errors") or []) or final.get("subtype") or "error")[:400]
+        else:
+            detail = ""
+        status = "ok" if not detail else "unavailable" if re.search(r"login|authenticat|not logged in", detail, re.I) else "rate_limited" if re.search(r"limit|\b429\b", detail) else "error"
+        metering.record(provider="claude_subscription", model=model, started=t0, tokens=metering.anthropic_usage(res.usage), raw=raw, reported_cost_usd=res.cost_usd,
+                        turns=max(1, res.turns), provider_request_id=res.session_id, status=status if detail else ("timeout" if res.stopped == "timeout" else "ok"),
+                        error=detail, error_type="SDKError" if detail else "")
+    try:
+        from . import llm
+
+        llm.usage().count(max(1, res.turns), res.input_tokens, res.output_tokens)
+    except Exception:  # noqa: BLE001 - bookkeeping must never fail the call
+        pass
+    if detail:
+        raise SDKError(detail, status=429 if status == "rate_limited" else None, unavailable=status in ("unavailable", "rate_limited"))
+    return res

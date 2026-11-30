@@ -12,6 +12,7 @@ import './styles/analysis-settings.css'
 import './styles/controls.css'
 import './styles/about.css'
 import './styles/changelog.css'
+import './styles/prep.css'
 import { tip } from './tip'
 import { loadPersona, persona, session } from './ui'
 import { followServerLang, initI18n } from './i18n'
@@ -38,6 +39,8 @@ import SettingsView from './views/SettingsView.vue'
 import SourcesView from './views/SourcesView.vue'
 import RemoteView from './views/RemoteView.vue'
 import CalendarView from './views/CalendarView.vue'
+import PreparationView from './views/PreparationView.vue'
+import PrepSession from './views/PrepSession.vue'
 
 // Back and Forward return to where the page was scrolled to - once the page has what it shows (a list that is still
 // being read is too short to scroll to the place). Going to another page starts at its top; a change of the query
@@ -70,6 +73,9 @@ const router = createRouter({
     } },
     { path: '/todos', component: TodosView },
     { path: '/calendar', component: CalendarView },
+    // preparation for a hiring round: the hub and its two tabs, and one round's page with its three (the tab is in the path)
+    { path: '/preparation/sessions/:id/:tab(materials|review)?', component: PrepSession, props: (r) => ({ id: String(r.params.id) }), meta: { tabs: true } },
+    { path: '/preparation/:tab(experiences)?', component: PreparationView, meta: { tabs: true } },
     { path: '/mail/:id', component: MailOut, props: true },
     { path: '/accounts', component: AccountsView },
     { path: '/profile', component: ProfileView },

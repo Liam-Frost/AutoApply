@@ -169,6 +169,10 @@ def from_mail(application_id: int, title: str, category: str, event: str, summar
         alarms.announce(f"todo:{tid}", due.isoformat(timespec="minutes"))
     if existing:
         return tid
+    if category in EVENT_FOLLOWUPS:      # a new round: its preparation starts by itself when the applicant asked for that
+        from .prep import sessions as prep_sessions
+
+        prep_sessions.on_new_round(tid)
     if category == "info_request" and message_id:      # something to answer by mail: the answer is written while the applicant reads the card
         from . import tasks
 

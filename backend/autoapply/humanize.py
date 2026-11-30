@@ -27,6 +27,9 @@ TASK = {
     "execute": T("server.humanize.fillInAndSubmit"), "mail": T("server.humanize.checkYourEmail"), "canary": T("server.humanize.selfCheck"), "site_status": T("server.humanize.checkApplicationStatusOn"), "profile_init": T("server.humanize.createProfileFromR"), "mail_reply": T("server.humanize.writeAReply"), "cover_letter": T("server.humanize.writeCoverLetter"),
     "directions": T("server.humanize.sortPostingsIntoFields"),
     "notes": T("server.humanize.distillSiteNotes"),
+    # preparation for a hiring round (prep/)
+    "prep_research": T("server.humanize.prepResearch"), "prep_generate": T("server.humanize.prepGenerate"), "prep_evaluate": T("server.humanize.prepEvaluate"),
+    "prep_reflect": T("server.humanize.prepReflect"),
 }
 TASK_STATUS = {"queued": (T("server.humanize.queued"), ""), "running": (T("server.humanize.inProgress"), "info"), "done": (T("server.humanize.done"), "ok"), "failed": (T("server.humanize.unfinished"), "bad"), "waiting_human": (T("server.humanize.needsYou"), "warn"),
                "held": (T("server.humanize.setAside"), ""), "cancelled": (T("server.humanize.cancelled"), "")}
@@ -190,6 +193,8 @@ def subject(ref: str) -> str:
         return T("server.humanize.settings")
     if not ident.isdigit():
         return ""
+    if kind in ("prep", "prep_artifact", "prep_attempt", "prep_experience"):
+        return _prep_subject(kind, int(ident))
     with db.session() as s:
         job = None
         if kind == "job":
@@ -201,6 +206,27 @@ def subject(ref: str) -> str:
             d = s.get(Draft, int(ident))
             job = d.application.job if d else None
         return f"{job.company} · {job.title}" if job else ""
+
+
+def _prep_subject(kind: str, ident: int) -> str:
+    """The round a preparation task is for ("Acme · Analyst"), from what it is filed under (prep.ref_*)."""
+    from .models import PrepArtifact, PrepAttempt, PrepExperience, PrepSession
+
+    with db.session() as s:
+        if kind == "prep_experience":
+            e = s.get(PrepExperience, ident)
+            if e is None:
+                return ""
+            if e.session_id is None:
+                return e.company or ""
+            ident = e.session_id
+        elif kind in ("prep_artifact", "prep_attempt"):
+            row = s.get(PrepArtifact if kind == "prep_artifact" else PrepAttempt, ident)
+            if row is None:
+                return ""
+            ident = row.session_id
+        p = s.get(PrepSession, ident)
+        return " · ".join(x for x in (p.company, p.role) if x) if p is not None else ""
 
 
 def result_summary(kind: str, status: str, result: dict[str, Any] | None) -> str:

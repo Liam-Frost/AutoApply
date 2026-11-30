@@ -457,6 +457,19 @@ def detail(application_id: int) -> dict[str, Any] | None:
             for c in p.get("checkins") or ([p["checkin"]] if p.get("checkin") else []):      # (every time it was to take place)
                 line.append({"at": str(c.get("at") or ""), "kind": "checkin", "category": str(p.get("category") or ""), "done": bool(c.get("done")),
                              "feeling": str(c.get("feeling") or ""), "note": str(c.get("note") or "")})
+        # its preparation (prep/): the moments that mean something - a round researched, a debrief confirmed. (Read
+        # from the sessions as they are: reading starts nothing.)
+        from .models import PrepExperience, PrepSession
+
+        preps = s.query(PrepSession).filter_by(application_id=a.id).order_by(PrepSession.id).all()
+        for p in preps:
+            r = p.research or {}
+            if r.get("state") == "done" and r.get("finished_at"):
+                line.append({"at": str(r["finished_at"]), "kind": "prep", "what": "researched", "session_id": p.id, "stage": p.stage})
+        ids = [p.id for p in preps]
+        mine = (PrepExperience.application_id == a.id) | PrepExperience.session_id.in_(ids) if ids else PrepExperience.application_id == a.id
+        for e in s.query(PrepExperience).filter(PrepExperience.confirmed_at.isnot(None), mine):
+            line.append({"at": _iso(e.confirmed_at), "kind": "prep", "what": "debrief", "session_id": e.session_id, "experience_id": e.id, "stage": e.stage})
         for m in mails:
             line.append({"at": _iso(m.received_at), "kind": "mail", "label": messages.mail_label(m.category, m.event or "new")[1], "subject": m.subject, "message_id": m.message_id,
                          "category": m.category or "other", "event": m.event or "new", "summary": m.summary or "", "sender": m.sender or ""})

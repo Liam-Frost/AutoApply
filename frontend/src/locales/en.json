@@ -199,7 +199,8 @@
       "bad": "Not well",
       "notePlaceholder": "A word for later (optional)",
       "noted": "Noted - the application is up to date",
-      "notedNot": "Noted"
+      "notedNot": "Noted",
+      "debrief": "Write a debrief"
     }
   },
   "language": {
@@ -1560,6 +1561,27 @@
       "overnight": "{from} – {to} the next day",
       "sameDay": "{from} – {to}",
       "same": "Start and end are the same: nothing is held back"
+    },
+    "prep": {
+      "title": "Preparation",
+      "privacy": "Research sends search queries made of the employer, the job title and the kind of round - never your name, email, résumé or the invitation’s text.",
+      "provider": "Web search",
+      "providerHelp": "Automatic: the AI’s own search when the AI is your Claude subscription, else the program’s browser, else Brave or SearXNG when set up. With none, preparation works from the invitation and the posting.",
+      "providers": {
+        "auto": "Automatic",
+        "model": "The AI’s own search",
+        "browser": "The program’s browser",
+        "brave": "Brave Search",
+        "searxng": "SearXNG"
+      },
+      "engine": "Engine for the browser",
+      "engineHelp": "The browser opens the engine’s results page with no saved sign-ins, a few searches per research, paced like a person. A check page stops it for that research.",
+      "searxng": "SearXNG address",
+      "searxngHelp": "The address of a SearXNG instance you trust; the queries go there.",
+      "brave": "Brave Search API key",
+      "braveHelp": "Stored like your other keys; the queries go to Brave.",
+      "auto": "Research new invitations automatically",
+      "autoHelp": "When an invitation to an interview or assessment arrives, a quick research of that round starts by itself. Off: you start it."
     }
   },
   "files": {
@@ -2071,7 +2093,8 @@
     "draftsLimit": "Change the limit under {link}.",
     "releasePending": "An update is waiting: running version → version to switch to",
     "details": "Details",
-    "noDetails": "Nothing more was recorded for this task."
+    "noDetails": "Nothing more was recorded for this task.",
+    "preparationLine": "preparation line"
   },
   "accounts": {
     "signedIn": "Session saved",
@@ -2389,7 +2412,8 @@
     "remoteWindow": "Remote window",
     "applications": "Applications",
     "applicationsWaiting": "Applications needing action",
-    "look": "Appearance and language"
+    "look": "Appearance and language",
+    "preparation": "Preparation"
   },
   "mail": {
     "reply": "Reply",
@@ -2995,7 +3019,9 @@
       "interview": "the interview",
       "assessment": "the assessment",
       "checkedDone": "Done: {what}",
-      "checkedNot": "Did not happen: {what}"
+      "checkedNot": "Did not happen: {what}",
+      "prepResearched": "Round researched",
+      "prepDebrief": "Debrief written"
     }
   },
   "applications": {
@@ -3624,5 +3650,576 @@
       "_": "Other"
     },
     "unsorted": "Not sorted yet"
+  },
+  "prep": {
+    "title": "Preparation",
+    "help": "Get ready for interviews and assessments: what is known about each round, material and practice, and a debrief afterwards that later rounds can use.",
+    "newOne": "New preparation",
+    "tabsLabel": "Parts of the preparation page",
+    "tab": {
+      "records": "Rounds",
+      "experiences": "My experiences",
+      "prepare": "Prepare",
+      "materials": "Materials & practice",
+      "review": "Review"
+    },
+    "what": "the rounds to prepare for",
+    "filters": "Filters",
+    "search": "Company or job title",
+    "stageFilter": "Kind of round",
+    "allStages": "All kinds of round",
+    "statusFilter": "Preparation status",
+    "allStatuses": "All statuses",
+    "count": "{n} round | {n} rounds",
+    "col": {
+      "job": "Company / job title",
+      "stage": "Round",
+      "when": "Date",
+      "status": "Preparation",
+      "next": "Next step"
+    },
+    "statusWithProgress": "{status} · {done} of {total}",
+    "act": {
+      "start": "Prepare",
+      "research": "Research",
+      "continue": "Continue",
+      "debrief": "Debrief",
+      "open": "Open"
+    },
+    "row": {
+      "menu": "More actions",
+      "openCalendar": "Open the calendar",
+      "openApplication": "Open the application",
+      "archive": "Archive",
+      "unarchive": "Unarchive",
+      "delete": "Delete preparation"
+    },
+    "roundName": "{company} · {stage}",
+    "deleteAsk": "Delete the preparation for {name}? Its research, material and practice answers are deleted. Debriefs you confirmed are kept.",
+    "deleted": "Preparation deleted",
+    "archived": "Archived",
+    "unarchived": "Unarchived",
+    "emptyTitle": "No rounds to prepare for",
+    "emptyText": "Interviews and assessments from employers’ emails appear here; you can also add one yourself.",
+    "noMatch": "No round matches",
+    "clearFilters": "Clear filters",
+    "stage": {
+      "oa": "Online assessment",
+      "va": "Recorded video assessment",
+      "screen": "Screening call",
+      "manager": "Hiring manager interview",
+      "technical": "Technical interview",
+      "behavioral": "Behavioural interview",
+      "system_design": "System design interview",
+      "case": "Case interview",
+      "portfolio": "Portfolio review",
+      "final": "Final round",
+      "other": "Other round"
+    },
+    "status": {
+      "to_research": "Not started",
+      "researching": "Researching",
+      "in_progress": "In progress",
+      "to_review": "Debrief due",
+      "done": "Done",
+      "archived": "Archived"
+    },
+    "when": {
+      "today": "Today",
+      "tomorrow": "Tomorrow",
+      "yesterday": "Yesterday",
+      "inDays": "In {n} day | In {n} days",
+      "daysAgo": "{n} day ago | {n} days ago",
+      "dayOnly": "The day only: no time was given",
+      "dayOnlyShort": "day only",
+      "none": "No date yet"
+    },
+    "family": {
+      "software": "Software",
+      "data_engineering": "Data engineering",
+      "data_science": "Data science and analytics",
+      "ml_ai": "Machine learning and AI",
+      "devops_sre": "DevOps and reliability",
+      "embedded": "Embedded and hardware",
+      "security": "Security",
+      "product": "Product management",
+      "business_analysis": "Business analysis",
+      "finance": "Finance",
+      "healthcare": "Healthcare",
+      "general": "General"
+    },
+    "component": {
+      "coding": "coding",
+      "sql": "SQL",
+      "system_design": "system design",
+      "tech_knowledge": "technical knowledge",
+      "project_deep_dive": "your projects in depth",
+      "behavioral": "behavioural questions",
+      "motivation": "motivation",
+      "situational": "situational judgement",
+      "case": "a case",
+      "domain": "knowledge of the field",
+      "communication": "communication",
+      "other": "other"
+    },
+    "new": {
+      "title": "New preparation",
+      "how": "Start from",
+      "fromApplication": "An application",
+      "byHand": "By hand",
+      "appsFailed": "The applications could not be read ({error}); enter the round by hand.",
+      "application": "Application",
+      "pickApplication": "Choose an application",
+      "appOption": "{company} · {title}",
+      "stage": "Kind of round",
+      "calendarUsed": "If the calendar has this application’s interview or assessment, its date and invitation are used.",
+      "company": "Company",
+      "role": "Job title",
+      "day": "Date (optional)",
+      "time": "Time (optional)",
+      "dayHint": "Leave the time empty when the invitation gives only a day.",
+      "create": "Create",
+      "made": "Preparation created"
+    },
+    "back": "Preparation",
+    "session": {
+      "what": "this preparation",
+      "menu": "More actions",
+      "itemLink": "Link",
+      "tabsLabel": "Parts of this preparation",
+      "tests": "Tests: {what}"
+    },
+    "progress": "Plan: {done} of {total} done",
+    "budget": {
+      "line": "{n} minute to prepare | {n} minutes to prepare",
+      "edit": "Change the time you have",
+      "label": "Minutes to prepare",
+      "unit": "minutes",
+      "saved": "Time saved"
+    },
+    "main": {
+      "research": "Research this round",
+      "plan": "Make a plan",
+      "practise": "Continue practising",
+      "debrief": "Write a debrief"
+    },
+    "menu": {
+      "round": "Change the round",
+      "done": "Mark as done",
+      "reopen": "Reopen"
+    },
+    "statusSaved": {
+      "done": "Marked as done",
+      "archive": "Archived",
+      "active": "Reopened"
+    },
+    "round": {
+      "saved": "Round updated",
+      "dateOnCalendar": "Its date is the calendar item’s: move it on the calendar."
+    },
+    "wait": {
+      "long": "{what}: this is taking longer than usual. It will show here when it is done.",
+      "plan": "Writing the plan…",
+      "material": "Writing material: {kind}…",
+      "regenerate": "Writing a new version of “{title}”…",
+      "evaluation": "Writing feedback on your answer…"
+    },
+    "known": {
+      "title": "What is known about this round",
+      "help": "Confirmed: said by the employer or the assessment platform (the invitation counts). Reported: said by earlier candidates. Inferred: worked out, it says from what. Unknown: looked for and not found.",
+      "sources": "{n} source | {n} sources",
+      "none": "Nothing is known yet beyond the invitation. Research this round, or plan from the invitation and the posting.",
+      "noneYetBusy": "The research is under way; what it finds appears here.",
+      "noneFound": "The research found nothing public about this round. That is common; the plan can still be made from the invitation and the posting.",
+      "differ": "Reports differ",
+      "unknown": "Still unknown",
+      "unknownHint": "Ask the recruiter if it matters to you; the plan does not count on it."
+    },
+    "claimStatus": {
+      "confirmed": "Confirmed",
+      "reported": "Reported",
+      "inferred": "Inferred",
+      "unknown": "Unknown"
+    },
+    "ev": {
+      "verified": "Verified in the source",
+      "searchOnly": "Seen in search results only",
+      "unreadable": "The page could not be read",
+      "quoteMissing": "Quote not found on the page",
+      "invitation": "From the invitation"
+    },
+    "claim": {
+      "yourCorrection": "Your correction: {reason}",
+      "original": "Originally ({status}):",
+      "scope": "Applies to: {scope}",
+      "saidOn": "Said on {day}",
+      "correct": "Correct this",
+      "statement": "What is right",
+      "status": "How sure",
+      "reason": "Why",
+      "reasonHint": "For example: the new invitation says so",
+      "saveCorrection": "Save correction",
+      "corrected": "Correction saved; the original is kept"
+    },
+    "src": {
+      "title": "Sources",
+      "sub": "{n} page found by the research | {n} pages found by the research",
+      "published": "Dated {day}",
+      "fetched": "Read {when}",
+      "used": "{n} claim | {n} claims",
+      "excerpt": "What was read",
+      "noText": "The page had no readable text.",
+      "openYourself": "Open the link to read it yourself.",
+      "invitation": "The invitation (the employer’s email, as the program read it)"
+    },
+    "srcKind": {
+      "employer": "Employer",
+      "platform": "Assessment platform",
+      "candidate": "Candidate report",
+      "guide": "Guide",
+      "other": "Other"
+    },
+    "read": {
+      "ok": "Read",
+      "blocked": "Refused by the site",
+      "search_only": "Search result only",
+      "error": "Could not be read",
+      "blockedTip": "The site showed a check or a sign-in page. The program does not get around those: open the link yourself.",
+      "searchOnlyTip": "Only the snippet the search engine showed is known; the page itself was not read."
+    },
+    "research": {
+      "title": "Research",
+      "help": "The program searches the web for what the employer, the assessment platform and earlier candidates say about this round, reads the pages it may read, and checks every quote against the page. Search queries contain the employer, the job title and the kind of round - never your name, email or documents.",
+      "using": "Searching with: {provider}.",
+      "settings": "Search settings",
+      "noSearch": "Web search is not available. Preparation still works from the invitation, the posting and your own material.",
+      "noSearchWhy": "Web search is not available ({why}). Preparation still works from the invitation, the posting and your own material.",
+      "waiting": "Waiting in the queue…",
+      "starting": "Starting…",
+      "cancel": "Cancel research",
+      "cancelled": "Research cancelled",
+      "notYet": "Not researched yet.",
+      "done": "Last researched {when} ({mode}).",
+      "cancelledAt": "Cancelled {when}.",
+      "cancelledPlain": "Cancelled.",
+      "failed": "The research did not finish",
+      "noReason": "No reason was given.",
+      "failedStill": "What was known before is kept; you can try again or plan without it.",
+      "steps": "{n} step | {n} steps",
+      "quick": "Quick research",
+      "againQuick": "Research again",
+      "tryAgain": "Try again",
+      "standard": "Standard research",
+      "modes": "Quick: about 2 searches and 3 pages, a minute or so. Standard: about 4 searches and 8 pages, up to three minutes.",
+      "again": "Research again",
+      "againAsk": "Research this round again? What the last research found is replaced; your corrections are kept.",
+      "queued": "Research queued"
+    },
+    "mode": {
+      "quick": "Quick",
+      "standard": "Standard",
+      "text": "Text",
+      "timed": "Timed",
+      "va": "Video-style"
+    },
+    "provider": {
+      "model": "the AI’s own web search",
+      "browser": "the program’s browser",
+      "brave": "Brave Search",
+      "searxng": "your SearXNG",
+      "none": "none"
+    },
+    "plan": {
+      "title": "Plan",
+      "minutes": "{planned} of {budget} min planned",
+      "make": "Make a plan",
+      "again": "Plan again",
+      "againAsk": "Write the plan again? The tasks below are replaced by the new plan.",
+      "queued": "The plan is being written",
+      "none": "No plan yet. A plan fits the tasks into the {n} minute you have. | No plan yet. A plan fits the tasks into the {n} minutes you have.",
+      "over": "{n} minute over the time you have | {n} minutes over the time you have",
+      "tick": "Done: {title}",
+      "min": "{n} min",
+      "material": "Material: {title}",
+      "doneWhen": "Done when: {what}"
+    },
+    "mat": {
+      "title": "Material",
+      "new": "New material",
+      "kind": "Kind",
+      "objective": "What it is for (optional)",
+      "objectiveHint": "For example: window functions, with two exercises",
+      "write": "Write it",
+      "queued": "The material is being written",
+      "none": "No material yet. Make a plan, or ask for a piece of a kind.",
+      "meta": "Version {v} · {by}",
+      "metaAnswers": "Version {v} · {by} · with answers",
+      "byModel": "by the AI",
+      "byYou": "edited by you",
+      "open": "Open",
+      "menu": "More actions: {title}",
+      "practise": "Practise",
+      "regenerate": "Write again",
+      "regenerateAsk": "Write “{title}” again? A new version is written; this one stays readable as the version before.",
+      "regenerating": "A new version is being written",
+      "delete": "Delete material",
+      "deleteAsk": "Delete “{title}” with all its versions? Practice answers made from it are kept.",
+      "deleted": "Material deleted",
+      "editing": "Material",
+      "savedVersion": "Saved as a new version"
+    },
+    "kind": {
+      "brief": "Round brief",
+      "review": "Review notes",
+      "questions": "Practice questions",
+      "deep_dive": "Project deep dive",
+      "va_guide": "Video assessment guide",
+      "ask_back": "Questions to ask",
+      "checklist": "Checklist"
+    },
+    "art": {
+      "subModel": "{kind} · version {v} by the AI · {when}",
+      "subUser": "{kind} · version {v} edited by you · {when}",
+      "objective": "For:",
+      "answers": "Answers and common mistakes",
+      "answersHidden": "Hidden until you ask for them, so you can try first.",
+      "answersSeen": "You looked at them {when}. They stay hidden until you ask again.",
+      "showAnswers": "Show answers",
+      "noAnswers": "This piece has no answers.",
+      "edit": "Edit",
+      "titleLabel": "Title",
+      "body": "Text (Markdown)",
+      "editHint": "Saving keeps this version and adds yours as the next one.",
+      "saveVersion": "Save as new version"
+    },
+    "practice": {
+      "title": "Practice",
+      "help": "Answer a question as you would in the round. The AI then quotes your own words for each point it judges, and says what it could not judge.",
+      "from": "From: {title}",
+      "freely": "Practise freely",
+      "question": "Question",
+      "questionHint": "Write or paste the question to answer",
+      "questionFromHint": "Copy one of the piece’s questions here",
+      "mode": "How to answer",
+      "minutes": "Minutes",
+      "prepSeconds": "Seconds to prepare",
+      "answerSeconds": "Seconds to answer",
+      "vaHint": "Use the times the invitation gives; if it gives none, choose your own. You can answer here in writing or record yourself elsewhere and note it here.",
+      "answer": "Your answer",
+      "answerHint": "Answer as you would in the round",
+      "answerVaHint": "Write what you said, or a summary of your recording",
+      "keptHint": "Your answer is saved even if feedback cannot be written now.",
+      "submit": "Submit answer",
+      "saved": "Answer saved; feedback is being written"
+    },
+    "clock": {
+      "start": "Start the clock",
+      "again": "Start again",
+      "over": "Time is up. You can still finish and submit.",
+      "preparing": "to prepare",
+      "answering": "to answer",
+      "skipPrep": "Answer now",
+      "stop": "Stop the clock"
+    },
+    "say": {
+      "start": "Answer time started: {t}",
+      "prep_start": "Preparation time started: {t}",
+      "prep_minute": "One minute to prepare",
+      "prep_ten": "Ten seconds to prepare",
+      "prep_end": "Preparation time is over",
+      "minute": "One minute left",
+      "ten": "Ten seconds left",
+      "end": "Time is up"
+    },
+    "att": {
+      "title": "Your answers",
+      "none": "No answers yet.",
+      "time": "{t}",
+      "timeOf": "{used} of {allowed}",
+      "byModel": "AI feedback",
+      "bySelf": "Your own assessment",
+      "noFeedback": "No feedback",
+      "waiting": "Feedback coming",
+      "waitingLong": "The feedback is being written; it appears here.",
+      "noFeedbackLong": "No feedback yet. Your answer is saved; ask for feedback again when the AI is reachable.",
+      "notShown": "Not shown",
+      "modelLimits": "This is the AI’s judgement of your text only.",
+      "selfLimits": "Your own note.",
+      "earlier": "{n} earlier assessment | {n} earlier assessments",
+      "again": "Evaluate again",
+      "evaluating": "Feedback is being written",
+      "note": "Your own assessment",
+      "noteHint": "Your own assessment (optional)",
+      "saveNote": "Save",
+      "noteSaved": "Assessment saved",
+      "rubric": "Judged as: {rubric}",
+      "recorded": "Answered elsewhere (recorded): there is no text for the AI to give feedback on. Add your own assessment below."
+    },
+    "notes": {
+      "title": "Notes before the round",
+      "help": "Your own notes: what to say, what to ask, what to remember on the day. Only you see them.",
+      "hint": "What you want to remember",
+      "unsaved": "Not saved",
+      "saved": "Notes saved"
+    },
+    "earlier": {
+      "title": "From earlier rounds",
+      "help": "Only debriefs you confirmed and allowed for later rounds: the same company first, then the same kind of round or job.",
+      "none": "None yet. They appear once you confirm a debrief after a round.",
+      "from": "From your last {stage} at {company}",
+      "whyCompany": "Same company",
+      "whyStage": "Same kind of round",
+      "whyFamily": "Same kind of job",
+      "open": "Open"
+    },
+    "debrief": {
+      "title": "Debrief",
+      "help": "Write what happened in a line or at length. The AI drafts four parts - what happened, how it felt, what the employer said, advice for next time - and you edit and confirm them. Nothing here changes the application’s stage.",
+      "what": "the debrief",
+      "after": "After the round, write what happened here.",
+      "writeNow": "Write it now",
+      "how": "How much to write",
+      "quick": "Quick",
+      "deep": "Detailed",
+      "line": "In one line",
+      "lineHint": "For example: two SQL questions, the second on window functions; ran out of time",
+      "text": "What happened",
+      "textHint": "The questions, the follow-ups, what was hard, what the interviewer said",
+      "addDetails": "Add details",
+      "platform": "Platform (optional)",
+      "difficulty": "Difficulty (optional)",
+      "helped": "What helped (optional)",
+      "surprised": "What surprised you (optional)",
+      "private": "Kept on this computer; the AI you set up drafts it from what you write.",
+      "send": "Draft my debrief",
+      "queued": "Saved; the draft is being written",
+      "drafting": "The AI is drafting your debrief…",
+      "draftFailed": "The draft could not be written. Fill in the parts yourself.",
+      "checkDraft": "The AI’s draft: check every part, change what is not right, then confirm.",
+      "confirm": "Confirm debrief",
+      "confirmed": "Debrief confirmed",
+      "isReused": "Confirmed; later rounds can use it.",
+      "notReused": "Confirmed; kept for you only, not used for later rounds.",
+      "openIt": "Open debrief"
+    },
+    "part": {
+      "facts": "What happened",
+      "feelings": "How it felt",
+      "employer_said": "What the employer said",
+      "advice": "Advice for next time"
+    },
+    "exp": {
+      "what": "your experiences",
+      "title": "Experience",
+      "search": "Words in your experiences",
+      "companyFilter": "Company",
+      "allCompanies": "All companies",
+      "count": "{n} experience | {n} experiences",
+      "col": {
+        "round": "Company / round",
+        "topics": "Topics",
+        "reuse": "Later rounds",
+        "confirmed": "Confirmed on"
+      },
+      "reused": "Used for later rounds",
+      "notReused": "Not used",
+      "emptyTitle": "No experiences yet",
+      "emptyText": "They appear once you confirm a debrief after a round.",
+      "noMatch": "No experience matches",
+      "reuse": "Reuse for later rounds",
+      "reuseHint": "When on, later rounds at this company, or of the same kind, show it and the AI may use it.",
+      "notConfirmed": "Not confirmed yet: confirm it on its round’s Review tab.",
+      "reuseOn": "Later rounds can use it",
+      "reuseOff": "No longer used for later rounds",
+      "topics": "Topics",
+      "topicsHint": "Separated by commas",
+      "edit": "Edit",
+      "saved": "Experience saved",
+      "menu": "More actions",
+      "delete": "Delete experience",
+      "deleteAsk": "Delete this experience at {company}? It is taken out of every later round at once.",
+      "deleted": "Experience deleted",
+      "confirmedOn": "confirmed {day}",
+      "openSession": "Open its round"
+    },
+    "app": {
+      "title": "Preparation",
+      "prepare": "Prepare for a round",
+      "start": "Start preparing",
+      "none": "No round prepared for yet.",
+      "failed": "The preparation could not be read ({error})."
+    },
+    "cal": {
+      "start": "Start preparing",
+      "continue": "Continue preparing"
+    },
+    "step": {
+      "started": "Started: {mode}, {provider}",
+      "invitation": "{n} fact taken from the invitation | {n} facts taken from the invitation",
+      "asking_model": "Asking the AI to search the web",
+      "model_done": "The AI’s searches: {searches}; pages it opened: {pages}",
+      "model_failed": "The AI could not be used: {detail}",
+      "fallback": "Searching with {provider} instead",
+      "queries": "{n} search query written | {n} search queries written",
+      "searching": "Searching ({i} of {n})",
+      "blocked": "The search engine showed a check page; it is not used again in this research ({detail})",
+      "search_failed": "A search failed: {detail}",
+      "reading": "Reading page {i} of {n}: {host}",
+      "extracting": "Taking out what {n} page or result says | Taking out what {n} pages and results say",
+      "stored": "{n} statement kept | {n} statements kept",
+      "checking": "Checking the quotes on {n} page | Checking the quotes on {n} pages",
+      "checked": "{n} quote found on its page | {n} quotes found on their pages",
+      "time_limit": "Time limit reached",
+      "no_search": "No web search: {why}",
+      "cancel_asked": "Cancel asked",
+      "cancelled": "Cancelled",
+      "done": "Done",
+      "startedNoSearch": "Started: {mode}, without web search"
+    },
+    "why": {
+      "ai_not_claude_subscription": "the AI service you set up has no web search of its own - only the Claude subscription has",
+      "claude_cli_missing": "the Claude command line is not installed",
+      "no_browser": "no browser can be used on this computer",
+      "brave_key_missing": "the Brave Search key is not set",
+      "searxng_url_missing": "the SearXNG address is not set",
+      "none": "no way of searching is set up"
+    },
+    "note": {
+      "no_search": "Web search was not available for this research ({why}); what is known comes from the invitation only.",
+      "time_limit": "The research reached its time limit before the AI answered; nothing it found could be kept.",
+      "unreadable": "The AI’s answer could not be read as a list of statements.",
+      "nothing_found": "The searches found nothing about this round.",
+      "not_read": "Pages were found, but the AI could not be reached to read them; they are listed as sources."
+    },
+    "fail": {
+      "plan": "The plan could not be written",
+      "material": "Material could not be written: {kind}",
+      "regenerate": "A new version of “{title}” could not be written",
+      "evaluate": "Feedback on an answer could not be written",
+      "other": "Preparation work could not be finished",
+      "retry": "Try again",
+      "hide": "Hide",
+      "label": "Work that did not finish"
+    },
+    "rubric": {
+      "technical": "a technical answer (concept, edge cases, where it breaks)",
+      "behavioural": "a behavioural answer (your own actions, trade-offs, clarity)",
+      "deep_dive": "a project deep dive (your own actions, trade-offs, alternatives)",
+      "design_case": "a design or case answer (assumptions, constraints, options, decision, risks)",
+      "va": "a video-style answer (structure, use of the time)"
+    },
+    "topic": {
+      "platform": "Platform",
+      "duration": "Duration",
+      "format": "Format",
+      "questions": "Questions",
+      "topics": "Topics",
+      "scoring": "Scoring",
+      "process": "Process",
+      "preparation": "Preparation",
+      "deadline": "Deadline",
+      "date": "Date",
+      "what_to_do": "What to do"
+    }
   }
 }

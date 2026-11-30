@@ -124,6 +124,14 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "calendar.reminders": {"interview": [1440, 30], "assessment": [1440, 120], "offer": [1440], "info_request": [1440], "contact": [0], "own": [0], "deadline": []},
     "calendar.allday_at": "09:00",
     "calendar.reminders_quiet": False,     # True: a reminder that falls in the quiet hours waits for them to end
+    # preparation for a hiring round (prep/): how the web is searched for what is known about a round - auto (the
+    # model's own search with the Claude subscription, else the program's browser, else Brave / SearXNG when set up) |
+    # model | browser | brave | searxng; the browser's engine; a SearXNG instance; research by itself when a round
+    # appears (off: the applicant starts it). The Brave key is a secret (prep_brave_key).
+    "prep.search.provider": "auto",
+    "prep.search.engine": "bing",
+    "prep.search.searxng_url": "",
+    "prep.auto_research": False,
     # the applicant's time zone (IANA name, "Asia/Shanghai"); "": the computer's. Times an employer's mail gives in its
     # own zone are turned into this one (clock.py).
     "time.zone": "",

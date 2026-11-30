@@ -249,7 +249,153 @@ def seed(lang: str) -> None:
             apps[company].last_event = f"{cat}: {t['mail'][k]}"
             s.add(MailEvent(message_id=f"demo-mail-{k}", sender=f"careers@{company.split()[0].lower()}.example", subject=subj, received_at=now - timedelta(hours=5 + 20 * k), category=cat,
                             application_id=apps[company].id, company_guess=company, summary=t["mail"][k]))
+        s.flush()
+        seed_prep(s, now, apps)
         seed_history(s, now, lang)
+
+
+def seed_prep(s, now: datetime, apps: dict) -> None:  # noqa: ANN001
+    """The preparation pages' made-up rounds, so that every state has something to show: an interview on the calendar
+    with no preparation yet; an online assessment researched (conflicting reports, an unverified claim, a corrected one,
+    sources read, refused, seen in search results only and failed, what is still unknown); a recorded video assessment
+    with a plan, two pieces of material (one with answers kept apart) and a practice answer with feedback; a round that
+    is over and waits for its debrief; a past round with a confirmed, reusable debrief; one with a very long name and
+    no date. ``now`` is UTC (as the program stores times); dates of rounds are local wall-clock (as Todo.due_at)."""
+    from autoapply.models import PrepArtifact, PrepAttempt, PrepClaim, PrepExperience, PrepSession, PrepSource, Task, Todo
+
+    local = datetime.now().replace(second=0, microsecond=0)
+    day = lambda n: (local + timedelta(days=n)).replace(hour=0, minute=0)  # noqa: E731
+    at = lambda minutes: (now - timedelta(minutes=minutes)).isoformat(timespec="seconds")  # noqa: E731
+    research_none = {"state": "none", "mode": "", "provider": "", "started_at": None, "finished_at": None, "error": "", "steps": [], "queries": [], "unknown": [], "task_id": None}
+
+    # an interview on the calendar, no preparation yet (the hub's "Start preparing")
+    kestrel = apps["Kestrel Systems"]
+    s.add(Todo(kind="followup", ref="mail:demo-mail-1", title="Kestrel Systems · Business Intelligence Analyst I：Interview", body="45-minute video interview with the BI team lead.",
+               due_at=(local + timedelta(days=3)).replace(hour=10, minute=0),
+               payload={"category": "interview", "application_id": kestrel.id, "message_id": "demo-mail-1", "link": "https://meet.kestrel.example/bi-interview", "due_text": "20 November at 10:00"}))
+
+    # an online assessment, researched
+    harbor = apps["Harbor Bank"]
+    oa = PrepSession(key=f"application:{harbor.id}:oa", application_id=harbor.id, company="Harbor Bank", role="Junior Data Analyst", stage="oa", components=["sql", "tech_knowledge"],
+                     role_family="data_science", level="entry", due_at=day(5), date_only=True, budget_minutes=90, plan=[],
+                     notes="Ask whether the assessment allows a second attempt.",
+                     research={**research_none, "state": "done", "mode": "quick", "provider": "browser", "started_at": at(130), "finished_at": at(128),
+                               # (the steps as research.py writes them - "<code>" or "<code>: <detail>" - worded by the page)
+                               "steps": [{"at": at(130), "text": t} for t in ("started: quick browser", "invitation: 1", "queries: 2", "searching: 1/2", "searching: 2/2",
+                                                                               "reading: 1/3 careers.harbor.example", "reading: 2/3 support.assess.example",
+                                                                               "reading: 3/3 forum.candidates.example")]
+                                        + [{"at": at(128), "text": t} for t in ("extracting: 6", "stored: 6 claims", "checking: 3", "checked: 2 verified", "done")],
+                               "queries": ["Harbor Bank Junior Data Analyst online assessment", "Harbor Bank data analyst SQL assessment questions"],
+                               "unknown": ["How many attempts are allowed", "Whether the webcam is on during the assessment"]})
+    s.add(oa)
+    s.flush()
+    src = {}
+    for key, url, title, kind, read, published, excerpt in [
+        ("employer", "https://careers.harbor.example/students/assessments", "Assessments at Harbor Bank - what to expect", "employer", "ok", "2026-09-14",
+         "Our online assessment for analyst roles takes about 75 minutes. You will work through SQL tasks and a short set of questions on data handling. You can pause between sections but not within one."),
+        ("platform", "https://support.assess.example/candidates/sql-tasks", "SQL tasks - candidate guide", "platform", "ok", "",
+         "SQL tasks run against a sample database. You can run your query as often as you like before you submit. Standard SQL; window functions are supported."),
+        ("forum", "https://forum.candidates.example/t/harbor-bank-analyst-oa-2026", "Harbor Bank analyst OA (2026) - my experience", "candidate", "blocked", "", ""),
+        ("blog", "https://blog.example.net/harbor-bank-oa-notes", "Harbor Bank OA notes", "candidate", "search_only", "2026-03-02", ""),
+        ("guide", "https://guides.example.org/very/long/path/to/an/article/about/online/assessments/for/data/analysts/in/banking/and/insurance/2026?ref=search&utm_source=demo",
+         "A guide to data analyst assessments in banking and insurance, with practice tasks and a long title that does not fit", "guide", "error", "", ""),
+    ]:
+        x = PrepSource(session_id=oa.id, url=url, final_url=url, title=title, kind=kind, read=read, published=published, excerpt=excerpt,
+                       fetched_at=now - timedelta(minutes=129) if read in ("ok", "blocked", "error") else None)
+        s.add(x)
+        s.flush()
+        src[key] = x.id
+    for topic, statement, status, key, quote, verified, scope, said_on, correction in [
+        ("format", "About 75 minutes, in sections; you can pause between sections but not within one.", "confirmed", "employer",
+         "Our online assessment for analyst roles takes about 75 minutes.", True, "Analyst roles", "2026-09-14", None),
+        ("format", "Taken on the assessment platform within five days of the invitation.", "confirmed", None, "", False, "", "", None),
+        ("questions", "Three SQL tasks, the last one with window functions.", "reported", "forum", "three SQL questions, the last needed a window function", False, "2026", "", None),
+        ("questions", "Two SQL tasks and ten multiple-choice questions on statistics.", "reported", "blog", "", False, "2026", "2026-03-02", None),
+        ("sql", "Queries can be run against a sample database before submitting.", "confirmed", "platform", "You can run your query as often as you like before you submit.", True, "", "", None),
+        ("sql", "Window functions such as RANK are expected.", "inferred", "platform", "window functions are always required", False, "", "",
+         {"statement": "Window functions are supported; whether they are needed is not known.", "status": "inferred", "reason": "The platform's page only says they are supported.", "at": at(60)}),
+        ("time", "Most candidates ran short of time in the last section.", "reported", "guide", "", False, "", "", None),
+    ]:
+        s.add(PrepClaim(session_id=oa.id, topic=topic, statement=statement, status=status, source_id=src.get(key) if key else None, quote=quote, verified=verified, scope=scope,
+                        said_on=said_on, correction=correction))
+
+    # a recorded video assessment entered by hand: a plan, material, practice
+    va = PrepSession(key="manual:demo-video-assessment", company="Aurora Robotics", role="Operations Analyst", stage="va", components=["behavioral", "motivation", "communication"],
+                     role_family="business_analysis", level="entry", due_at=(local + timedelta(days=2)).replace(hour=23, minute=59), date_only=False, budget_minutes=45,
+                     notes="Camera at eye level; keep answers under two minutes.",
+                     research={**research_none, "state": "failed", "mode": "quick", "provider": "browser", "started_at": at(300), "finished_at": at(299),
+                               "error": "The search engine showed a check page, so nothing was read. Try again later or choose another search in Settings.",
+                               "steps": [{"at": at(300), "text": t} for t in ("started: quick browser", "invitation: 0", "queries: 2", "searching: 1/2")]
+                                        + [{"at": at(299), "text": "blocked: every search engine showed a check page in this run"}]})
+    s.add(va)
+    s.flush()
+    guide = PrepArtifact(session_id=va.id, kind="va_guide", title="How this video assessment works", objective="Know the format and practise the timing", by="model", version=1,
+                         body=("## What to expect\n\nThe invitation says each question gives you **30 seconds to prepare** and **2 minutes to answer**; you cannot record again.\n\n"
+                               "## A shape for each answer\n\n1. The situation, in one sentence\n2. What *you* did\n3. What came of it - add a figure you can stand behind\n\n"
+                               "| Part | Time |\n| --- | --- |\n| Situation | 15 s |\n| Action | 60 s |\n| Result | 30 s |\n| Close | 15 s |\n\n"
+                               "## Original practice, based on the reported topic \"working with operations data\"\n\n- Tell us about a time you found a problem in a process using data.\n"
+                               "- Why operations analysis at Aurora Robotics?\n\n```\nSituation -> Action -> Result\n```\n"),
+                         answers="### Common mistakes\n\n- Spending the 30 seconds writing a script: note three words instead.\n- Ending without a result.\n\n### A model answer to the first question\n\nAt Harbour Grocers the weekly report showed ...",
+                         basis={"claims": [], "materials": ["profile", "stories"]})
+    s.add(guide)
+    s.flush()
+    q1 = PrepArtifact(session_id=va.id, kind="questions", title="Behavioural questions for an operations analyst", by="model", version=1, current=False,
+                      body="1. Tell us about a time you improved a process.\n2. Describe a disagreement with a colleague.")
+    s.add(q1)
+    s.flush()
+    q2 = PrepArtifact(session_id=va.id, kind="questions", title="Behavioural questions for an operations analyst", by="user", version=2, replaces_id=q1.id,
+                      body="Original practice questions - not the real ones.\n\n1. Tell us about a time you improved a process.\n2. Describe a disagreement with a colleague and how it ended.\n3. What would you look at first in a warehouse's pick times?")
+    s.add(q2)
+    s.flush()
+    va.plan = [{"id": "t1", "title": "Read how the video assessment works", "why": "The invitation gives 30 s to prepare and 2 min to answer; done when you can say the shape of an answer.", "minutes": 10,
+                "artifact_id": guide.id, "done": True},
+               {"id": "t2", "title": "Practise three answers against the clock", "why": "The posting asks for clear communication; done when each answer fits in 2 minutes.", "minutes": 25,
+                "artifact_id": q2.id, "done": False},
+               {"id": "t3", "title": "Prepare why Aurora Robotics", "why": "Motivation is reported in most video assessments; done when you have two reasons from the posting.", "minutes": 10,
+                "artifact_id": None, "done": False}]
+    first = {"by": "model", "at": at(200), "summary": "A clear situation and action; the result has no figure.", "limits": "The AI's judgement of your text only - not of how it would sound or look.",
+             "items": [{"point": "Situation in one sentence", "quote": "The weekly pick report was always two days late.", "feedback": "Clear and short."},
+                       {"point": "What you did", "quote": "I rebuilt the report as a query that ran every morning.", "feedback": "Says what you did yourself - keep it."},
+                       {"point": "Result with a figure", "quote": "", "feedback": "Not shown: add a figure you can stand behind (how much earlier, for how many people)."}]}
+    s.add(PrepAttempt(session_id=va.id, artifact_id=q2.id, question="Tell us about a time you improved a process.", mode="va", seconds_allowed=120, seconds_used=134,
+                      answer="The weekly pick report was always two days late. I rebuilt the report as a query that ran every morning, and showed the managers how to read it.",
+                      started_at=now - timedelta(minutes=210), submitted_at=now - timedelta(minutes=205), evaluation=first,
+                      evaluations=[{**first, "at": at(204), "summary": "Too short to judge the result.", "items": []}, first]))
+
+    # a round that is over and waits for its debrief
+    cobalt = apps["Cobalt Insurance"]
+    s.add(PrepSession(key=f"application:{cobalt.id}:oa", application_id=cobalt.id, company="Cobalt Insurance", role="Reporting Analyst", stage="oa", components=["sql"],
+                      role_family="data_science", level="entry", due_at=(local - timedelta(days=2)).replace(hour=14, minute=0), date_only=False, budget_minutes=60, plan=[],
+                      research={**research_none, "state": "cancelled", "mode": "standard", "provider": "browser", "started_at": at(4000), "finished_at": at(3998)}))
+
+    # a past round with its confirmed, reusable debrief - and an earlier one kept for the applicant only
+    pine = apps["Pinecrest Labs"]
+    past = PrepSession(key=f"application:{pine.id}:screen", application_id=pine.id, company="Pinecrest Labs", role="Associate Analyst, Finance", stage="screen", components=["motivation"],
+                       role_family="finance", level="entry", due_at=(local - timedelta(days=20)).replace(hour=14, minute=30), status="done", budget_minutes=30, plan=[],
+                       research=dict(research_none))
+    s.add(past)
+    s.flush()
+    s.add(PrepExperience(session_id=past.id, application_id=pine.id, company="Pinecrest Labs", role_family="finance", stage="screen", topics=["motivation", "salary expectations", "start date"],
+                         facts="A 20-minute call with a recruiter: why finance, the start date, salary expectations. No technical questions.",
+                         feelings="Relaxed; the salary question came earlier than expected.", employer_said="The recruiter said the next step would be a case study with the team.",
+                         advice="Have a salary range ready before the first call.", reusable=True, confirmed_at=now - timedelta(days=19), created_at=now - timedelta(days=19)))
+    s.add(PrepExperience(company="Meridian Foods", role_family="business_analysis", stage="oa", topics=["Excel", "logic puzzles"], facts="Excel tasks and a timed logic section.",
+                         feelings="The logic section was hard to pace.", employer_said="", advice="Practise timed logic puzzles.", reusable=False,
+                         confirmed_at=now - timedelta(days=40), created_at=now - timedelta(days=40)))
+
+    # a round typed in by hand, with a very long name and no date yet
+    # (researched when no way of searching was set up: what is known is the invitation's, and the page says why)
+    s.add(PrepSession(key="manual:demo-long-name", company="Tidewater Energy Commercial Analytics and Trading Operations Division of North America",
+                      role="Senior Business Analyst, Commercial Contracts, Pricing and Customer Lifetime Value Modelling", stage="case", components=["case"],
+                      role_family="business_analysis", level="senior", budget_minutes=120, plan=[],
+                      research={**research_none, "state": "done", "mode": "quick", "provider": "none", "started_at": at(900), "finished_at": at(900),
+                                "steps": [{"at": at(900), "text": t} for t in ("started: quick none", "invitation: 0", "no_search: brave_key_missing", "done")],
+                                "unknown": ["Web search was not available for this research (brave_key_missing); what is known comes from the invitation only."]}))
+    # work that failed: a piece of material the AI could not write (the page says why and offers to try again)
+    s.add(Task(kind="prep_generate", ref=f"prep:{va.id}:artifact:checklist", status="failed", attempts=1, priority=50,
+               payload={"what": "artifact", "session_id": va.id, "kind": "checklist", "objective": "What to check before recording"},
+               error="LLMUnavailable: the AI service could not be reached", created_at=now - timedelta(minutes=95), started_at=now - timedelta(minutes=95),
+               finished_at=now - timedelta(minutes=94)))
 
 
 SERVE = """
