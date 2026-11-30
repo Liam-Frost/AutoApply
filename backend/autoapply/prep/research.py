@@ -296,7 +296,9 @@ def quote_in(quote: str, text: str) -> bool:
     if not q or not t:
         return False
     parts = [x.strip(" '") for x in re.split(r"\.\.\.|…|\[\.\.\.\]", q)]
-    parts = [x for x in parts if len(x) >= 12] or ([q] if len(q) >= 4 else [])
+    parts = [x for x in parts if x]
+    if not parts or sum(len(x) for x in parts) < 4:
+        return False
     at = 0
     for x in parts:
         i = t.find(x, at)

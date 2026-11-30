@@ -33,7 +33,7 @@ async function saveNotes() {
   savedNotes = notes.value
   return true
 }
-useUnsaved({ id: 'prep-notes', label: T('prep.notes.title'), dirty: notesDirty, save: saveNotes, discard: () => { notes.value = savedNotes }, scope: '/preparation/sessions/' + ctx.id })
+useUnsaved({ id: 'prep-notes', label: T('prep.notes.title'), dirty: notesDirty, save: saveNotes, discard: () => { notes.value = savedNotes }, scope: '/preparation/sessions/' + ctx.id + '/review' })
 
 // --- earlier rounds ---------------------------------------------------------------------------------------------------------
 const earlier = computed(() => ctx.data.experiences || [])
@@ -62,7 +62,7 @@ async function send() {
   const r = await run(() => api.post(`/preparation/sessions/${ctx.id}/reflections`, body), T('prep.debrief.queued'), load, { form: 'prep-debrief' })
   if (r) form.value = { text: '', platform: '', topics: '', difficulty: '', helped: '', surprised: '' }
 }
-useUnsaved({ id: 'prep-debrief', label: T('prep.debrief.title'), dirty: () => !!form.value.text.trim(), discard: () => { form.value.text = '' }, scope: '/preparation/sessions/' + ctx.id })
+useUnsaved({ id: 'prep-debrief', label: T('prep.debrief.title'), dirty: () => !!form.value.text.trim(), discard: () => { form.value.text = '' }, scope: '/preparation/sessions/' + ctx.id + '/review' })
 
 // the draft, being edited before it is confirmed
 const PARTS = ['facts', 'feelings', 'employer_said', 'advice']
@@ -77,7 +77,7 @@ async function confirm() {
   const body = { ...Object.fromEntries(PARTS.map((k) => [k, e[k]])), topics: topicsOf(e.topics), reusable: !!e.reusable }
   if ((await run(() => api.post(`/preparation/experiences/${mine.value.id}/confirm`, body), T('prep.debrief.confirmed'), async () => { await load(); await ctx.load() }, { form: 'prep-confirm' })) !== false) edit.value = null
 }
-useUnsaved({ id: 'prep-draft', label: T('prep.debrief.title'), dirty: () => !!edit.value && !!mine.value && !mine.value.confirmed, save: async () => (await confirm(), !edit.value), discard: () => {}, scope: '/preparation/sessions/' + ctx.id })
+useUnsaved({ id: 'prep-draft', label: T('prep.debrief.title'), dirty: () => !!edit.value && !!mine.value && !mine.value.confirmed, save: async () => (await confirm(), !edit.value), discard: () => {}, scope: '/preparation/sessions/' + ctx.id + '/review' })
 </script>
 
 <template>

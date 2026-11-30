@@ -441,3 +441,35 @@ def test_queued_work_that_failed_is_on_the_session_until_it_is_done_again(app_en
     ev = [x for x in sessions.get(sid)["failures"] if x["what"] == "evaluate"]
     assert ev and ev[0]["attempt_id"] == r["attempt"]["id"] and ev[0]["task_id"] == r["task_id"]
     assert c.get(f"/api/preparation/sessions/{sid}").json()["failures"][0]["what"] == "evaluate"     # (newest first)
+
+
+def test_what_the_review_found(app_env):
+    from autoapply import tasks
+    from autoapply.models import PrepClaim, Todo
+    from autoapply.prep import research, sessions
+
+    db.set_setting("time.zone", "UTC")
+    # a research cancelled from the work plan: the round is not "being researched" for ever
+    sid = sessions.create(manual={"company": "Initech", "role": "QA Analyst"})["id"]
+    tid = sessions.queue_research(sid)
+    tasks.cancel(tid)
+    assert sessions.get(sid)["session"]["research"]["state"] == "cancelled"
+    # a second correction keeps what the first one changed
+    with db.session() as s:
+        c = PrepClaim(session_id=sid, topic="duration", statement="90 minutes", status="reported")
+        s.add(c)
+        s.flush()
+        cid = c.id
+    sessions.correct_claim(cid, statement="60 minutes", reason="The invitation says 60")
+    got = sessions.correct_claim(cid, status="confirmed", reason="The recruiter confirmed it")["correction"]
+    assert got["statement"] == "60 minutes" and got["status"] == "confirmed"
+    # every part of a shortened quote is looked for, however short
+    page = "You have 30 minutes. Complete the assessment online."
+    assert not research.quote_in("90 minutes ... Complete the assessment online", page)
+    assert research.quote_in("30 minutes ... Complete the assessment online", page)
+    # an application's round: a newer note about an offer is not taken for its interview
+    aid = _application()
+    iv = _round(aid, "interview", "Technical interview")
+    with db.session() as s:
+        s.add(Todo(kind="followup", title="An offer", payload={"application_id": aid, "category": "offer"}))
+    assert sessions.create(application_id=aid, stage="technical")["todo_id"] == iv

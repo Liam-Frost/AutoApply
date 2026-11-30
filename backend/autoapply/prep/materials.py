@@ -325,6 +325,11 @@ def plan(session_id: int) -> dict[str, Any]:
             pieces[key] = have
         it["artifact_id"] = pieces[key]
     items = [{k: v for k, v in it.items() if not k.startswith("_")} for it in items]
+    with db.session() as s:        # (writing the pieces takes minutes: what the applicant ticked meanwhile is theirs)
+        row = s.get(PrepSession, int(session_id))
+        now_done = {str(p.get("id")): bool(p.get("done")) for p in ((row.plan if row is not None else None) or []) if isinstance(p, dict)}
+    for it in items:
+        it["done"] = now_done.get(it["id"], it["done"])
     _save_plan(session_id, items)
     return {"session_id": int(session_id), "plan": items, "artifact_ids": sorted({i for i in pieces.values() if i is not None}), "failed": failed}
 

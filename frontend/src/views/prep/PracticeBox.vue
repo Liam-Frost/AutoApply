@@ -78,7 +78,7 @@ async function submit() {
   answerFrom = startedAt = null
   return true
 }
-useUnsaved({ id: 'prep-practice', label: T('prep.practice.title'), dirty, save: submit, discard: () => { answer.value = '' }, scope: '/preparation/sessions/' + ctx.id })
+useUnsaved({ id: 'prep-practice', label: T('prep.practice.title'), dirty, save: submit, discard: () => { answer.value = '' }, scope: '/preparation/sessions/' + ctx.id + '/materials' })
 </script>
 
 <template>

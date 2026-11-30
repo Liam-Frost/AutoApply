@@ -427,7 +427,7 @@ def _create(todo_id: Any, application_id: Any, stage: Any, manual: Any, message_
                 raise KeyError(application_id)
             item = next((t for t in s.query(Todo).filter(Todo.kind == "followup", Todo.status != "dismissed").order_by(Todo.id.desc())
                          if str((t.payload or {}).get("application_id") or "") == str(a.id) and not (t.payload or {}).get("cancelled")
-                         and _matches(str((t.payload or {}).get("category") or ""), str(stage))), None)
+                         and str((t.payload or {}).get("category") or "") in EVENT_FOLLOWUPS and _matches(str((t.payload or {}).get("category") or ""), str(stage))), None)
             if item is not None:
                 return _from_todo(s, item, stage=str(stage))
             key = f"application:{a.id}:{stage}"
@@ -736,7 +736,9 @@ def correct_claim(claim_id: int, *, statement: str | None = None, status: str | 
         if c is None:
             raise KeyError(claim_id)
         new_statement = str(statement).strip()[:2000] if statement not in (None, "") else None
-        c.correction = {"statement": new_statement if new_statement is not None else c.statement, "status": status or c.status, "reason": reason[:1000],
+        was = c.correction if isinstance(c.correction, dict) else {}       # (a second correction keeps what the first one changed)
+        c.correction = {"statement": new_statement if new_statement is not None else str(was.get("statement") or c.statement),
+                        "status": status or str(was.get("status") or c.status), "reason": reason[:1000],
                         "at": now().isoformat(timespec="seconds")}
         src = s.get(PrepSource, c.source_id) if c.source_id else None
         return claim_json(c, src)

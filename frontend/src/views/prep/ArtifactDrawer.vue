@@ -53,7 +53,7 @@ async function save() {
   editing.value = null
   return true
 }
-useUnsaved({ id: 'prep-art-' + a.value.id, label: T('prep.mat.editing'), dirty, save, discard: () => { editing.value = null }, scope: '/preparation/sessions/' + ctx.id })
+useUnsaved({ id: 'prep-art-' + a.value.id, label: T('prep.mat.editing'), dirty, save, discard: () => { editing.value = null }, scope: '/preparation/sessions/' + ctx.id + '/materials' })
 const close = async () => { if (await mayLeave(['prep-art-' + a.value.id])) emit('close') }
 const sub = computed(() => T(a.value.by === 'user' ? 'prep.art.subUser' : 'prep.art.subModel', { kind: T('prep.kind.' + a.value.kind), v: a.value.version, when: fmtTime(a.value.created_at) }))
 const more = computed(() => [

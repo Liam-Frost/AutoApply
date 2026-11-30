@@ -450,6 +450,12 @@ def cancel(task_id: int) -> None:
             raise NotNow(T("server.tasks.thisTaskHasAlready"))
         t.status, t.error, t.finished_at = "cancelled", T("server.tasks.youCancelledThisTask"), now()
         s.flush()
+        if t.kind == "prep_research":       # (cancelled from the work plan: its round does not stay "being researched" for ever)
+            from .models import PrepSession
+
+            row = s.get(PrepSession, int((t.payload or {}).get("session_id") or 0))
+            if row is not None and (row.research or {}).get("state") == "queued" and (row.research or {}).get("task_id") == t.id:
+                row.research = {**row.research, "state": "cancelled"}
         a = application_of(s, t.ref) if t.kind in lifecycle.WORK else None
         if a is not None and a.status not in SENT:
             refs = {f"application:{a.id}", f"job:{a.job_id}", *(f"draft:{d.id}" for d in a.drafts)}
