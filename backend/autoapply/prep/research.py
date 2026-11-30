@@ -543,6 +543,7 @@ def _from_pages(r: _Run, facts: dict[str, Any], known: str, urls: list[str]) -> 
             break
         r.step("reading", f"{i + 1}/{len(urls)} {_site(url)}")
         page = r.read(url)
+        page.extra = {**page.extra, "kind": kind_of(url, facts["company"]), "title": page.title, "url": url}     # (a source, whatever is taken out of it)
         fp = fingerprint(page.text)
         if page.read == "ok" and fp not in prints:
             prints.add(fp)

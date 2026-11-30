@@ -545,3 +545,8 @@ def test_a_model_that_runs_out_of_time_does_not_lose_the_pages_it_opened(app_env
     assert [c["statement"] for c in web] == ["It takes 90 minutes"] and web[0]["verified"]
     assert not any("time limit" in u for u in got["session"]["research"]["unknown"])
     assert research.LIMITS["quick"]["seconds"] * research.MODEL_SHARE >= 180        # (a real research of one round took up to 3 minutes)
+    # the service cannot be reached to take the claims out either: the pages read are still listed as sources
+    sid = sessions.create(manual={"company": "Acme Robotics", "role": "QA Analyst", "stage": "oa"})["id"]
+    monkeypatch.setattr(llm, "json", lambda *a, **k: (_ for _ in ()).throw(llm.LLMUnavailable("no model")))
+    research.run(sid, "quick")
+    assert url in [x["url"] for x in sessions.get(sid)["sources"]]
