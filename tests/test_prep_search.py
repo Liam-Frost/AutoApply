@@ -4,6 +4,7 @@ be searched for, the engines' result pages (Bing's and Google's links unwrapped)
 name lookup are replaced."""
 from __future__ import annotations
 
+from urllib.parse import urlparse
 import base64
 import socket
 
@@ -156,8 +157,8 @@ def test_a_check_page_blocks_that_engine_for_the_run_and_the_other_is_tried(app_
         first = search.search("Acme Robotics online assessment", limit=3)
         assert [r.url for r in first] == ["https://careers.acme.example/students", "https://forum.example/t/acme-oa", "https://www.google.com/goto?url=CAESsealedtoo"]
         search.search("Acme Robotics online assessment experience")
-    assert sum("bing.com" in u for u in fake_browser.loaded) == 1          # (Bing showed a check: not asked again in this run)
-    assert sum("google.com" in u for u in fake_browser.loaded) == 2
+    assert sum(urlparse(u).hostname == "www.bing.com" for u in fake_browser.loaded) == 1          # (Bing showed a check: not asked again in this run)
+    assert sum(urlparse(u).hostname == "www.google.com" for u in fake_browser.loaded) == 2
     fake_browser.sites = {"bing.com/search": CHECK, "google.com/search": CHECK}
     fake_browser.loaded.clear()
     with pytest.raises(search.Blocked):

@@ -346,7 +346,7 @@ def _tree(html_text: str) -> _Node:
 def bing_url(href: str) -> str:
     """A Bing result's own address: its link goes through bing.com/ck/a?...&u=a1<base64url of the address>."""
     u = urlparse(href or "")
-    if (u.hostname or "").endswith("bing.com") and u.path.startswith("/ck/"):
+    if ((u.hostname or "") == "bing.com" or (u.hostname or "").endswith(".bing.com")) and u.path.startswith("/ck/"):
         v = (parse_qs(u.query).get("u") or [""])[0]
         if v.startswith("a1"):
             s = v[2:]
@@ -365,7 +365,7 @@ def google_url(href: str, ping: str = "") -> str:
     leads to the page when it is opened."""
     for cand in (href, urljoin("https://www.google.com/", ping) if ping else ""):
         u = urlparse(cand or "")
-        if "google." in (u.hostname or "") and u.path in ("/url", "/goto", "/interstitial"):
+        if re.fullmatch(r"(www\.)?google\.[a-z]{2,3}(\.[a-z]{2})?", u.hostname or "") and u.path in ("/url", "/goto", "/interstitial"):
             q = parse_qs(u.query)
             for key in ("q", "url", "adurl"):
                 v = (q.get(key) or [""])[0]
