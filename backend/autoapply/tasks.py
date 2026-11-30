@@ -124,9 +124,15 @@ def enqueue(kind: str, *, ref: str = "", payload: dict[str, Any] | None = None, 
 # scanning the sources, scoring, reading mail. A scan of twenty minutes used to hold every application up; now they
 # do not wait for each other. The third is the desk: writing the applicant asked for at a page and is waiting to see -
 # their profile, from the résumé they just uploaded. The last two: one task at a time.
+# A fourth is preparation for a hiring round (prep/): researching it, writing material, evaluating a practice answer,
+# drafting a debrief - writing and reading the web, never an application's form. One at a time as well; it never takes
+# a forms slot and is never counted among the applications being worked.
 BACKGROUND = ("discover", "score", "mail")
 DESK = ("profile_init", "cover_letter", "mail_reply")
-LANES = ("forms", "background", "desk")
+PREPARATION = ("prep_research", "prep_generate", "prep_evaluate", "prep_reflect")
+LANES = ("forms", "background", "desk", "preparation")
+OWN_LANE = BACKGROUND + DESK + PREPARATION      # every kind that has a lane of its own: the rest is the forms'
+_KINDS_OF = {"background": BACKGROUND, "desk": DESK, "preparation": PREPARATION}
 MOST = 6       # the most applications that can be worked at once, whatever is set
 _claiming = threading.Lock()      # (several workers look at the same queue: one takes a task at a time)
 
@@ -152,7 +158,7 @@ def _site(s: Any, t: Task) -> str:
 
 
 def lane_of(kind: str) -> str:
-    return "background" if kind in BACKGROUND else "desk" if kind in DESK else "forms"
+    return next((lane for lane, kinds in _KINDS_OF.items() if kind in kinds), "forms")
 
 
 def worker_id() -> str:
@@ -183,22 +189,19 @@ def _claim(lane: str = "", *, only_by_hand: bool = False) -> Task | None:
             if not active or worker_id() not in json.loads(active.value):
                 return None
         q = s.query(Task).filter_by(status="queued")
-        if lane == "background":
-            q = q.filter(Task.kind.in_(BACKGROUND))
-        elif lane == "desk":
-            q = q.filter(Task.kind.in_(DESK))
+        if lane in _KINDS_OF:
+            q = q.filter(Task.kind.in_(_KINDS_OF[lane]))
         elif lane == "forms":
-            q = q.filter(Task.kind.notin_(BACKGROUND + DESK))
+            q = q.filter(Task.kind.notin_(OWN_LANE))
         # a task that is for later (a retry, a look for the confirmation mail in half an hour) is not taken before its time
         due = q.filter((Task.due_at.is_(None)) | (Task.due_at <= now())).order_by(Task.priority, Task.id)
         # paused: only what the applicant asked for by hand (they pressed the button; the pause is for what runs by itself)
-        if lane in ("background", "desk"):
-            kinds = BACKGROUND if lane == "background" else DESK
-            if s.query(Task.id).filter(Task.status == "running", Task.kind.in_(kinds)).first():
+        if lane in _KINDS_OF:
+            if s.query(Task.id).filter(Task.status == "running", Task.kind.in_(_KINDS_OF[lane])).first():
                 return None
         if lane == "forms":
             # not the application another worker is on, and not another application on the site one is on
-            busy = s.query(Task).filter(Task.status == "running", Task.kind.notin_(BACKGROUND + DESK)).all()
+            busy = s.query(Task).filter(Task.status == "running", Task.kind.notin_(OWN_LANE)).all()
             if sum(1 for b in busy if b.id not in KEPT) >= parallel():
                 return None
             refs, on = {b.ref for b in busy}, {_site(s, b) for b in busy} - {""}
@@ -687,6 +690,7 @@ def start() -> None:
         threading.Thread(target=_loop, args=("forms", nth), name=f"autoapply-worker-{nth + 1}", daemon=True).start()
     threading.Thread(target=_loop, args=("background",), name="autoapply-background", daemon=True).start()
     threading.Thread(target=_loop, args=("desk",), name="autoapply-desk", daemon=True).start()
+    threading.Thread(target=_loop, args=("preparation",), name="autoapply-preparation", daemon=True).start()
     _sched = BackgroundScheduler(daemon=True)
     _schedule_jobs()
     if not joining:

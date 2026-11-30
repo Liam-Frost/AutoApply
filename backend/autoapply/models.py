@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, Float, ForeignKey, Index, Integer, String, Text, TypeDecorator, UniqueConstraint
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, TypeDecorator, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -539,4 +539,156 @@ class Alarm(Base):
     sent_for: Mapped[str] = mapped_column(String, default="")     # the item's time it was sent for ("" not yet)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     by: Mapped[str] = mapped_column(String, default="default")    # default (of its kind) | user
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+# --- preparation for a hiring round (prep/) ----------------------------------------------------------------------------
+#
+# An assessment or an interview the applicant was invited to becomes a preparation session: what is publicly known about
+# that round (claims, each with the source it came from), material written for it, practice answers with their feedback,
+# and - after the round - the applicant's own debrief, kept for the next similar round. The constants these columns take
+# their values from are in prep/__init__.py. The new tables are made at start by db.init_db (create_all makes a table an
+# existing database does not have yet, with its indexes).
+
+class PrepSession(Base):
+    """One hiring round being prepared for (prep/sessions.py)."""
+
+    __tablename__ = "prep_sessions"
+    __table_args__ = (Index("ix_prep_sessions_todo", "todo_id"), Index("ix_prep_sessions_application", "application_id"))
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    # what makes it the same session when it is asked for again: "todo:<id>" (a calendar item), "mail:<message_id>",
+    # "application:<id>:<stage>" (an application's round with no calendar item), "manual:<uuid>" (entered by hand)
+    key: Mapped[str] = mapped_column(String, unique=True)
+    application_id: Mapped[int | None] = mapped_column(ForeignKey("applications.id", ondelete="SET NULL"), nullable=True)
+    todo_id: Mapped[int | None] = mapped_column(Integer, nullable=True)            # the calendar item: a followup Todo (interview / assessment)
+    message_id: Mapped[str | None] = mapped_column(String, nullable=True)          # the invitation (MailEvent.message_id), when known
+    company: Mapped[str] = mapped_column(String, default="")
+    role: Mapped[str] = mapped_column(String, default="")
+    stage: Mapped[str] = mapped_column(String, default="other")                   # prep.STAGES
+    components: Mapped[list[str]] = mapped_column(JSON, default=list)             # prep.COMPONENTS: what the round is thought to test ([] = not known)
+    role_family: Mapped[str] = mapped_column(String, default="general")           # prep.ROLE_FAMILIES
+    level: Mapped[str] = mapped_column(String, default="unknown")                 # prep.LEVELS
+    # when the round is (local time, as Todo.due_at). A session of a calendar item reads the item's date instead (a moved
+    # interview shows its new date); this is the date of a session without one, and the item's date when it was made.
+    due_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    date_only: Mapped[bool] = mapped_column(Boolean, default=False)               # a day, no time
+    status: Mapped[str] = mapped_column(String, default="active")                 # active | to_review | done | archived
+    budget_minutes: Mapped[int] = mapped_column(Integer, default=60)              # the time the applicant has to prepare: the plan fits in it
+    notes: Mapped[str] = mapped_column(Text, default="")                          # the applicant's own notes before the round
+    plan: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)        # [{id, title, why, minutes, artifact_id, done}]
+    # the research of the round: {state: none|queued|running|done|failed|cancelled, mode, provider, started_at, finished_at,
+    # error, steps: [{at, text}], queries: [...], unknown: [...], task_id}
+    research: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+
+
+class PrepSource(Base):
+    """A page a session's research found: what it is, whether the program could read it, and what it read."""
+
+    __tablename__ = "prep_sources"
+    __table_args__ = (Index("ix_prep_sources_session", "session_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    session_id: Mapped[int] = mapped_column(ForeignKey("prep_sessions.id", ondelete="CASCADE"))
+    url: Mapped[str] = mapped_column(String, default="")                          # as the search gave it
+    final_url: Mapped[str] = mapped_column(String, default="")                    # where it led after redirects
+    title: Mapped[str] = mapped_column(String, default="")
+    kind: Mapped[str] = mapped_column(String, default="other")                    # employer | platform | candidate | guide | other
+    read: Mapped[str] = mapped_column(String, default="search_only")              # ok | blocked | search_only | error
+    fetched_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    published: Mapped[str] = mapped_column(Text, default="")                      # its date, as found on the page
+    excerpt: Mapped[str] = mapped_column(Text, default="")                        # what was read (at most ~4000 characters)
+    fingerprint: Mapped[str] = mapped_column(String, default="")                  # sha256 of its normalised text: reposts of one report group together
+
+
+class PrepClaim(Base):
+    """One thing said about the round, with how sure it is and where it was said. Nothing is dropped for being
+    unverifiable: it is shown as such."""
+
+    __tablename__ = "prep_claims"
+    __table_args__ = (Index("ix_prep_claims_session", "session_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    session_id: Mapped[int] = mapped_column(ForeignKey("prep_sessions.id", ondelete="CASCADE"))
+    topic: Mapped[str] = mapped_column(String, default="")                        # what it is about ("format", "duration", "coding" ...)
+    statement: Mapped[str] = mapped_column(Text, default="")
+    # confirmed: the employer or the platform says so about this round (the invitation counts); reported: candidates say
+    # so; inferred: worked out (from what - in the statement); unknown: looked for and not found
+    status: Mapped[str] = mapped_column(String, default="reported")
+    source_id: Mapped[int | None] = mapped_column(ForeignKey("prep_sources.id", ondelete="SET NULL"), nullable=True)
+    quote: Mapped[str] = mapped_column(Text, default="")                          # copied from the source; empty rather than made up
+    verified: Mapped[bool] = mapped_column(Boolean, default=False)                # the quote was found in the page the program itself read
+    scope: Mapped[str] = mapped_column(Text, default="")                          # the year / region / role it applies to
+    said_on: Mapped[str] = mapped_column(String, default="")                      # the date it was said, as found
+    correction: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)   # the applicant's: {statement, status, reason, at}; the original is kept
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class PrepArtifact(Base):
+    """A piece of preparation material that can be opened and learned from on its own. An edit or a regeneration is a
+    new version; the one before is kept (replaces_id) and is no longer the current one."""
+
+    __tablename__ = "prep_artifacts"
+    __table_args__ = (Index("ix_prep_artifacts_session", "session_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    session_id: Mapped[int] = mapped_column(ForeignKey("prep_sessions.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String, default="brief")                    # brief | review | questions | deep_dive | va_guide | ask_back | checklist
+    title: Mapped[str] = mapped_column(String, default="")
+    objective: Mapped[str] = mapped_column(Text, default="")                      # what it is for (the applicant may say)
+    body: Mapped[str] = mapped_column(Text, default="")                           # Markdown
+    answers: Mapped[str] = mapped_column(Text, default="")                        # Markdown, kept apart: shown only once revealed
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    replaces_id: Mapped[int | None] = mapped_column(Integer, nullable=True)       # the version before this one
+    current: Mapped[bool] = mapped_column(Boolean, default=True)
+    by: Mapped[str] = mapped_column(String, default="model")                      # model | user
+    basis: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)             # what it was made from: {claims: [ids], materials: [names]}
+    revealed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class PrepAttempt(Base):
+    """A practice answer, with every evaluation of it (a re-evaluation is added; the earlier ones are kept)."""
+
+    __tablename__ = "prep_attempts"
+    __table_args__ = (Index("ix_prep_attempts_session", "session_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    session_id: Mapped[int] = mapped_column(ForeignKey("prep_sessions.id", ondelete="CASCADE"))
+    artifact_id: Mapped[int | None] = mapped_column(ForeignKey("prep_artifacts.id", ondelete="SET NULL"), nullable=True)
+    question: Mapped[str] = mapped_column(Text, default="")
+    mode: Mapped[str] = mapped_column(String, default="text")                     # text | timed | va
+    seconds_allowed: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    seconds_used: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    answer: Mapped[str] = mapped_column(Text, default="")
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # the latest: {by: model|self, at, summary, items: [{point, quote, feedback}], limits}
+    evaluation: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    evaluations: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)   # every one, newest last
+
+
+class PrepExperience(Base):
+    """The applicant's debrief of a real round. Given to a later session only once confirmed and marked reusable;
+    deleting it or un-ticking reusable takes it out of every later use. It outlives the session it was written in."""
+
+    __tablename__ = "prep_experiences"
+    __table_args__ = (Index("ix_prep_experiences_session", "session_id"), Index("ix_prep_experiences_company", "company"))
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    session_id: Mapped[int | None] = mapped_column(ForeignKey("prep_sessions.id", ondelete="SET NULL"), nullable=True)
+    application_id: Mapped[int | None] = mapped_column(ForeignKey("applications.id", ondelete="SET NULL"), nullable=True)
+    company: Mapped[str] = mapped_column(String, default="")
+    role_family: Mapped[str] = mapped_column(String, default="general")
+    stage: Mapped[str] = mapped_column(String, default="other")
+    topics: Mapped[list[str]] = mapped_column(JSON, default=list)
+    facts: Mapped[str] = mapped_column(Text, default="")                          # what really happened
+    feelings: Mapped[str] = mapped_column(Text, default="")
+    employer_said: Mapped[str] = mapped_column(Text, default="")                  # what the employer said, and where
+    advice: Mapped[str] = mapped_column(Text, default="")                         # for next time
+    draft: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)     # the model's draft, not confirmed yet (and what the applicant gave it)
+    reusable: Mapped[bool] = mapped_column(Boolean, default=False)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)

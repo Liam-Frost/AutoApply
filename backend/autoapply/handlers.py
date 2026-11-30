@@ -159,6 +159,60 @@ def _site_status(t: Task) -> dict[str, Any]:
     return sitestatus.resolve(str(t.payload["message_id"]))
 
 
+# --- preparation for a hiring round (prep/): its own lane of the queue (tasks.PREPARATION) ------------------------------
+
+@handler("prep_research")
+def _prep_research(t: Task) -> dict[str, Any]:
+    """Research what is publicly known about a session's round (prep/research.py). When it fails, the session says so
+    (its research would otherwise read "queued" or "running" for ever)."""
+    from .prep import research, sessions
+
+    sid = int(t.payload["session_id"])
+    try:
+        return research.run(sid, str(t.payload.get("mode") or "quick"))
+    except Exception as e:
+        try:
+            if sessions.research_state(sid) in ("queued", "running"):
+                from .models import now as _now
+
+                sessions.note_research(sid, state="failed", error=f"{type(e).__name__}: {str(e)[:300]}", finished_at=_now().isoformat(timespec="seconds"))
+        except KeyError:
+            pass        # (the session was deleted meanwhile)
+        raise
+
+
+@handler("prep_generate")
+def _prep_generate(t: Task) -> dict[str, Any]:
+    """Preparation material (prep/materials.py): payload["what"] is "plan" {session_id}, "artifact" {session_id, kind,
+    objective} or "regenerate" {artifact_id}."""
+    from .prep import materials
+
+    p, what = t.payload or {}, str((t.payload or {}).get("what") or "")
+    if what == "plan":
+        return materials.plan(int(p["session_id"]))
+    if what == "artifact":
+        return materials.generate(int(p["session_id"]), str(p["kind"]), str(p.get("objective") or ""))
+    if what == "regenerate":
+        return materials.regenerate(int(p["artifact_id"]))
+    raise ValueError(f"prep_generate: unknown what {what!r}")
+
+
+@handler("prep_evaluate")
+def _prep_evaluate(t: Task) -> dict[str, Any]:
+    """The model's feedback on a practice answer (prep/practice.py)."""
+    from .prep import practice
+
+    return practice.evaluate(int(t.payload["attempt_id"]))
+
+
+@handler("prep_reflect")
+def _prep_reflect(t: Task) -> dict[str, Any]:
+    """The model's draft of a debrief after a round (prep/experience.py)."""
+    from .prep import experience
+
+    return experience.write_draft(int(t.payload["experience_id"]))
+
+
 def resume_waiting(*handled: str) -> int:
     """The applicant has dealt with something: put the tasks that waited for it back in the queue.
 

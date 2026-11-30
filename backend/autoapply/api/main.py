@@ -2865,7 +2865,8 @@ def delete_document(doc_id: int, permanent: bool = False) -> dict[str, Any]:
 
 SECRET_FIELDS = {"anthropic_api_key": secrets.ANTHROPIC_KEY, "telegram_bot_token": secrets.TELEGRAM_TOKEN,
                  "discord_bot_token": "discord_bot_token", "discord_webhook": "discord_webhook",
-                 "claude_oauth_token": secrets.CLAUDE_OAUTH_TOKEN, "proxy_password": net.PROXY_PASSWORD, "imap_password": "imap_password"}
+                 "claude_oauth_token": secrets.CLAUDE_OAUTH_TOKEN, "proxy_password": net.PROXY_PASSWORD, "imap_password": "imap_password",
+                 "prep_brave_key": "prep_brave_key"}
 
 
 @app.get("/api/import/pdportal/known")
@@ -3191,6 +3192,8 @@ def put_settings(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
             v = str(v or "").strip()
             if v and not clock.valid(v):
                 raise HTTPException(400, T("server.api.main.notATimeZone", zone=v[:60]))
+        if k.startswith("prep."):
+            v = _prep_setting(k, v)
         db.set_setting(k, v)
     for k, v in (body.get("secrets") or {}).items():
         if k not in SECRET_FIELDS:
@@ -3860,6 +3863,275 @@ def doctor_report(deep: bool = False):
     from .. import doctor, i18n
 
     return [{**f, "title": i18n.tr(f["title"]), "detail": i18n.tr(f["detail"])} for f in doctor.run(deep=deep)]
+
+
+# --- preparation for a hiring round (prep/) ---------------------------------------------------------------------------
+# Every route of the preparation, thin: read what was sent, call the module, answer. KeyError -> 404, ValueError -> 400;
+# a part not written yet (NotImplementedError) -> 501, so the page can be built against it. Work that takes a model or
+# the web is queued (the preparation lane of the queue) and answered with its task id.
+
+def _prep(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    try:
+        return fn(*args, **kwargs)
+    except NotImplementedError as e:
+        raise HTTPException(501, f"not implemented yet: {e}") from None
+    except KeyError:
+        raise HTTPException(404, "not-found") from None
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+
+
+def _prep_row(model: Any, row_id: int) -> None:
+    """404 unless the row is there (for a route that only queues work for it)."""
+    with db.session() as s:
+        _404(s.get(model, row_id), "not-found")
+
+
+def _prep_setting(key: str, value: Any) -> Any:
+    """A setting of the preparation (config.DEFAULT_SETTINGS prep.*), checked before it is written."""
+    from ..prep import SEARCH_ENGINES, SEARCH_PROVIDERS
+
+    if key == "prep.search.provider" and value not in SEARCH_PROVIDERS:
+        raise HTTPException(400, f"prep.search.provider is one of {', '.join(SEARCH_PROVIDERS)}")
+    if key == "prep.search.engine" and value not in SEARCH_ENGINES:
+        raise HTTPException(400, f"prep.search.engine is one of {', '.join(SEARCH_ENGINES)}")
+    if key == "prep.search.searxng_url":
+        value = str(value or "").strip()
+        if value and not value.lower().startswith(("http://", "https://")):
+            raise HTTPException(400, "prep.search.searxng_url is an http(s) address")
+    if key == "prep.auto_research":
+        value = bool(value)
+    return value
+
+
+@app.get("/api/preparation/hub")
+def prep_hub() -> dict[str, Any]:
+    """{rows: [{session_id|null, key, company, role, stage, due_at, date_only, application_id, todo_id, category, status,
+    prep_status, progress: {done, total}}], experiences: n} (prep/sessions.hub). Writes nothing."""
+    from ..prep import sessions
+
+    return _prep(sessions.hub)
+
+
+@app.post("/api/preparation/sessions")
+def prep_create(body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    """{todo_id} | {application_id, stage} | {message_id} | {manual: {company, role, stage, due_at?}} -> the session
+    (the same one for the same round)."""
+    from ..prep import sessions
+
+    def num(k: str) -> int | None:
+        if body.get(k) in (None, ""):
+            return None
+        try:
+            return int(body[k])
+        except (TypeError, ValueError):
+            raise HTTPException(400, f"{k} is a number") from None
+
+    return _prep(sessions.create, todo_id=num("todo_id"), application_id=num("application_id"), stage=body.get("stage") or None,
+                 manual=body.get("manual") or None, message_id=str(body["message_id"]) if body.get("message_id") else None)
+
+
+@app.get("/api/preparation/sessions/{session_id}")
+def prep_session(session_id: int) -> dict[str, Any]:
+    """{session, claims, sources, artifacts (without answers), attempts, experiences, search: {provider, ready}}."""
+    from ..prep import sessions
+
+    return _prep(sessions.get, session_id)
+
+
+@app.patch("/api/preparation/sessions/{session_id}")
+def prep_update(session_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    """budget_minutes, notes, stage, components, role_family, level, status, plan (and company, role, due_at of a
+    session without a calendar item) -> the session."""
+    from ..prep import sessions
+
+    return _prep(sessions.update, session_id, **{str(k): v for k, v in body.items()})
+
+
+@app.delete("/api/preparation/sessions/{session_id}")
+def prep_delete(session_id: int) -> dict[str, Any]:
+    from ..prep import sessions
+
+    return _prep(sessions.delete, session_id)
+
+
+@app.get("/api/preparation/for-todo/{todo_id}")
+def prep_for_todo(todo_id: int) -> dict[str, Any]:
+    """The session of a calendar item, or null (the calendar's "Start / continue preparing")."""
+    from ..prep import sessions
+
+    return {"session": _prep(sessions.for_todo, todo_id)}
+
+
+@app.get("/api/preparation/applications/{application_id}")
+def prep_for_application(application_id: int) -> dict[str, Any]:
+    """An application's sessions (the "Preparation" block of its page)."""
+    from ..prep import sessions
+
+    return {"sessions": _prep(sessions.for_application, application_id)}
+
+
+@app.post("/api/preparation/sessions/{session_id}/research", status_code=202)
+def prep_research(session_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    """{mode: quick|standard} -> 202 {task_id}: the research is queued."""
+    from .. import prep
+    from ..prep import sessions
+
+    mode = str(body.get("mode") or "quick")
+    if mode not in prep.RESEARCH_MODES:
+        raise HTTPException(400, f"mode is one of {', '.join(prep.RESEARCH_MODES)}")
+    _prep(sessions.require, session_id)
+    tid = tasks.enqueue("prep_research", ref=prep.ref_research(session_id), payload={"session_id": session_id, "mode": mode}, priority=80)
+    _prep(sessions.note_research, session_id, state="queued", mode=mode, task_id=tid, error="", finished_at=None)
+    return {"task_id": tid}
+
+
+@app.post("/api/preparation/sessions/{session_id}/research/cancel")
+def prep_research_cancel(session_id: int) -> dict[str, Any]:
+    from ..prep import research, sessions
+
+    _prep(sessions.require, session_id)
+    return _prep(research.cancel, session_id)
+
+
+@app.post("/api/preparation/claims/{claim_id}/correct")
+def prep_correct_claim(claim_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    """{statement?, status?, reason} -> the claim with its correction (the original kept)."""
+    from ..prep import sessions
+
+    return _prep(sessions.correct_claim, claim_id, statement=body.get("statement"), status=body.get("status") or None, reason=str(body.get("reason") or ""))
+
+
+@app.post("/api/preparation/sessions/{session_id}/plan")
+def prep_plan(session_id: int) -> dict[str, Any]:
+    """-> {task_id}: the plan (and the material it needs) is written in the background."""
+    from .. import prep
+    from ..prep import sessions
+
+    _prep(sessions.require, session_id)
+    return {"task_id": tasks.enqueue("prep_generate", ref=prep.ref_plan(session_id), payload={"what": "plan", "session_id": session_id}, priority=60)}
+
+
+@app.post("/api/preparation/sessions/{session_id}/artifacts")
+def prep_artifact_new(session_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    """{kind, objective?} -> {task_id}."""
+    from .. import prep
+    from ..prep import sessions
+
+    kind = str(body.get("kind") or "")
+    if kind not in prep.ARTIFACT_KINDS:
+        raise HTTPException(400, f"kind is one of {', '.join(prep.ARTIFACT_KINDS)}")
+    _prep(sessions.require, session_id)
+    payload = {"what": "artifact", "session_id": session_id, "kind": kind, "objective": str(body.get("objective") or "")[:2000]}
+    return {"task_id": tasks.enqueue("prep_generate", ref=prep.ref_artifact(session_id, kind), payload=payload, priority=50)}
+
+
+@app.patch("/api/preparation/artifacts/{artifact_id}")
+def prep_artifact_edit(artifact_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    """{title?, body?, answers?} -> the new version (by the applicant)."""
+    from ..prep import materials
+
+    return _prep(materials.edit, artifact_id, **{str(k): v for k, v in body.items()})
+
+
+@app.delete("/api/preparation/artifacts/{artifact_id}")
+def prep_artifact_delete(artifact_id: int) -> dict[str, Any]:
+    from ..prep import materials
+
+    return _prep(materials.remove, artifact_id)
+
+
+@app.post("/api/preparation/artifacts/{artifact_id}/regenerate")
+def prep_artifact_regenerate(artifact_id: int) -> dict[str, Any]:
+    """-> {task_id}: a new version is written in the background."""
+    from .. import prep
+    from ..models import PrepArtifact
+
+    _prep_row(PrepArtifact, artifact_id)
+    return {"task_id": tasks.enqueue("prep_generate", ref=prep.ref_regenerate(artifact_id), payload={"what": "regenerate", "artifact_id": artifact_id}, priority=50)}
+
+
+@app.post("/api/preparation/artifacts/{artifact_id}/reveal")
+def prep_artifact_reveal(artifact_id: int) -> dict[str, Any]:
+    """-> {answers, revealed_at}."""
+    from ..prep import materials
+
+    return _prep(materials.reveal, artifact_id)
+
+
+@app.post("/api/preparation/sessions/{session_id}/attempts")
+def prep_attempt(session_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    """{artifact_id?, question, mode, seconds_allowed?, seconds_used?, answer} -> {attempt, task_id}: the answer is saved
+    and its evaluation queued."""
+    from .. import prep
+    from ..prep import practice, sessions
+
+    _prep(sessions.require, session_id)
+    attempt = _prep(practice.submit, session_id, **{str(k): v for k, v in body.items()})
+    tid = tasks.enqueue("prep_evaluate", ref=prep.ref_attempt(attempt["id"]), payload={"attempt_id": attempt["id"]}, priority=40)
+    return {"attempt": attempt, "task_id": tid}
+
+
+@app.post("/api/preparation/attempts/{attempt_id}/evaluate")
+def prep_attempt_evaluate(attempt_id: int) -> dict[str, Any]:
+    """-> {task_id}: evaluated (again) in the background; earlier evaluations are kept."""
+    from .. import prep
+    from ..models import PrepAttempt
+
+    _prep_row(PrepAttempt, attempt_id)
+    return {"task_id": tasks.enqueue("prep_evaluate", ref=prep.ref_attempt(attempt_id), payload={"attempt_id": attempt_id}, priority=40)}
+
+
+@app.post("/api/preparation/attempts/{attempt_id}/self")
+def prep_attempt_self(attempt_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    """{summary} -> the attempt with the applicant's own assessment."""
+    from ..prep import practice
+
+    return _prep(practice.self_assess, attempt_id, str(body.get("summary") or ""))
+
+
+@app.post("/api/preparation/sessions/{session_id}/reflections")
+def prep_reflection(session_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    """{text, mode: quick|deep, platform?, topics?, difficulty?, helped?, surprised?} -> {experience_id, task_id}: a
+    draft, unconfirmed; the model's drafting is queued."""
+    from .. import prep
+    from ..prep import experience, sessions
+
+    _prep(sessions.require, session_id)
+    rest = {str(k): v for k, v in body.items() if k != "text"}
+    e = _prep(experience.draft, session_id, str(body.get("text") or ""), **rest)
+    tid = tasks.enqueue("prep_reflect", ref=prep.ref_experience(e["id"]), payload={"experience_id": e["id"]}, priority=50)
+    return {"experience_id": e["id"], "task_id": tid}
+
+
+@app.post("/api/preparation/experiences/{experience_id}/confirm")
+def prep_experience_confirm(experience_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    """{facts, feelings, employer_said, advice, topics, reusable} -> the experience, confirmed."""
+    from ..prep import experience
+
+    return _prep(experience.confirm, experience_id, **{str(k): v for k, v in body.items()})
+
+
+@app.get("/api/preparation/experiences")
+def prep_experiences(company: str = "", stage: str = "", role_family: str = "", q: str = "") -> dict[str, Any]:
+    """{experiences: [...]}, newest first ("My experiences")."""
+    from ..prep import experience
+
+    return {"experiences": _prep(experience.find, company=company, stage=stage, role_family=role_family, q=q)}
+
+
+@app.patch("/api/preparation/experiences/{experience_id}")
+def prep_experience_update(experience_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    from ..prep import experience
+
+    return _prep(experience.update, experience_id, **{str(k): v for k, v in body.items()})
+
+
+@app.delete("/api/preparation/experiences/{experience_id}")
+def prep_experience_delete(experience_id: int) -> dict[str, Any]:
+    from ..prep import experience
+
+    return _prep(experience.delete, experience_id)
 
 
 # --- frontend ------------------------------------------------------------------------------
