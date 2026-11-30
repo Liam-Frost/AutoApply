@@ -94,7 +94,7 @@ const artifactTitle = (id) => { const a = d.value.artifacts.find((x) => x.id ===
             <span class="t-meta">{{ $t('prep.claim.yourCorrection', { reason: c.correction.reason }) }}</span>
             <span class="t-meta">{{ $t('prep.claim.original', { status: $t('prep.claimStatus.' + c.status) }) }} <s data-notr>{{ c.statement }}</s></span>
           </p>
-          <blockquote v-if="c.quote" class="prep-quote" data-notr>{{ c.quote }}</blockquote>
+          <blockquote v-if="c.quote && c.quote !== c.statement" class="prep-quote" data-notr>{{ c.quote }}</blockquote>
           <div class="prep-claim-meta">
             <button v-if="c.source" type="button" class="link-btn prep-src" aria-haspopup="dialog" @click="openSource(c.source.id)"><Trunc :text="c.source.title || c.source.url" /></button>
             <span v-else-if="nowSays(c).status === 'confirmed'" class="t-meta">{{ $t('prep.ev.invitation') }}</span>
