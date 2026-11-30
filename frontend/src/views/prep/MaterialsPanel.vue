@@ -45,7 +45,7 @@ async function make(closePop) {
   if (!r) return
   closePop()
   objective.value = ''
-  ctx.expect('art-' + kind.value, T('prep.wait.material', { kind: T('prep.kind.' + kind.value) }), (x) => x.artifacts.some((a) => !before.has(a.id)))
+  ctx.expect('art-' + kind.value, T('prep.wait.material', { kind: T('prep.kind.' + kind.value) }), (x) => x.artifacts.some((a) => !before.has(a.id)), r.task_id)
 }
 
 function menuOf() {
@@ -59,7 +59,7 @@ function menuOf() {
 async function regenerate(a) {
   if (!(await ask(T('prep.mat.regenerateAsk', { title: a.title }), { ok: T('prep.mat.regenerate') }))) return
   const r = await run(() => api.post(`/preparation/artifacts/${a.id}/regenerate`), T('prep.mat.regenerating'), null)
-  if (r) ctx.expect('regen-' + a.id, T('prep.wait.regenerate', { title: a.title }), (x) => x.artifacts.some((y) => y.replaces_id === a.id))
+  if (r) ctx.expect('regen-' + a.id, T('prep.wait.regenerate', { title: a.title }), (x) => x.artifacts.some((y) => y.replaces_id === a.id), r.task_id)
 }
 async function remove(a) {
   if (!(await ask(T('prep.mat.deleteAsk', { title: a.title }), { danger: true }))) return

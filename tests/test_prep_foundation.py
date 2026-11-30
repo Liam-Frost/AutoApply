@@ -200,7 +200,7 @@ def test_the_payload_of_a_session(app_env):
         s.add_all([PrepClaim(session_id=sid, topic="format", statement="30 minutes by phone", status="confirmed", source_id=src.id, quote="30 minutes", verified=True),
                    PrepArtifact(session_id=sid, kind="questions", title="Questions", body="Q1", answers="A1")])
     got = sessions.get(sid)
-    assert set(got) == {"session", "claims", "sources", "artifacts", "attempts", "experiences", "search"}
+    assert set(got) == {"session", "claims", "sources", "artifacts", "attempts", "failures", "experiences", "search"}
     assert got["claims"][0]["source"]["url"] == "https://initech.example/careers" and got["claims"][0]["verified"] is True
     assert "answers" not in got["artifacts"][0] and got["artifacts"][0]["has_answers"] is True
     assert got["experiences"] == [] and {"provider", "ready"} <= set(got["search"])
@@ -362,3 +362,82 @@ def test_the_settings_of_the_preparation(app_env):
     assert db.get_setting("prep.search.provider") == "searxng"
     assert c.put("/api/settings", json={"settings": {"prep.search.provider": "duckduckgo"}}).status_code == 400
     assert c.put("/api/settings", json={"settings": {"prep.search.searxng_url": "file:///etc"}}).status_code == 400
+
+
+def _research_tasks() -> list:
+    from autoapply.models import Task
+
+    with db.session() as s:
+        return [(t.ref, t.payload) for t in s.query(Task).filter_by(kind="prep_research").order_by(Task.id)]
+
+
+def test_auto_research_off_a_new_round_waits_for_the_applicant(app_env):
+    from autoapply.prep import sessions
+
+    db.set_setting("time.zone", "UTC")
+    tid = _round(_application(), "assessment", "Please complete the HackerRank test")
+    assert sessions.for_todo(tid) is None and _research_tasks() == []
+    s = sessions.create(todo_id=tid)
+    assert s["research"]["state"] == "none" and _research_tasks() == []
+
+
+def test_auto_research_on_a_new_round_gets_its_session_and_a_quick_research_once(app_env):
+    from autoapply import reminders
+    from autoapply.prep import ref_research, sessions
+
+    db.set_setting("time.zone", "UTC")
+    db.set_setting("prep.auto_research", True)
+    app_id = _application()
+    tid = _round(app_id, "assessment", "Please complete the HackerRank test")
+    s = sessions.for_todo(tid)
+    assert s is not None and s["research"]["state"] == "queued" and s["research"]["mode"] == "quick"
+    assert _research_tasks() == [(ref_research(s["id"]), {"session_id": s["id"], "mode": "quick"})]
+    # the same round again (a reminder, a second mail; the page's "start"): the one session, no second research
+    reminders.from_mail(app_id, "Acme Robotics · Data Engineering Co-op", "assessment", "reminder", "A reminder", {}, "m-again")
+    assert sessions.create(todo_id=tid)["id"] == s["id"] and len(_research_tasks()) == 1
+    # a session typed in by hand, or of an application without a calendar item: never by itself
+    sessions.create(manual={"company": "Initech", "role": "QA Analyst"})
+    sessions.create(application_id=_application(2), stage="technical")
+    assert len(_research_tasks()) == 1
+
+
+def test_auto_research_on_a_session_the_applicant_makes_from_an_older_round_is_researched_once(app_env):
+    from autoapply.prep import research, sessions
+
+    db.set_setting("time.zone", "UTC")
+    tid = _round(_application(), "interview", "A technical interview")          # (arrived while the setting was off)
+    db.set_setting("prep.auto_research", True)
+    s = sessions.create(todo_id=tid)
+    assert s["research"]["state"] == "queued" and len(_research_tasks()) == 1
+    research.cancel(s["id"])                                                      # (cancelled: it is not started again)
+    assert sessions.create(todo_id=tid)["research"]["state"] == "cancelled" and len(_research_tasks()) == 1
+
+
+def test_queued_work_that_failed_is_on_the_session_until_it_is_done_again(app_env, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from autoapply import handlers, llm, tasks  # noqa: F401
+    from autoapply.api.main import app
+    from autoapply.prep import materials, sessions
+
+    c = TestClient(app)
+    sid = sessions.create(manual={"company": "Initech", "role": "QA Analyst"})["id"]
+    plan_task = c.post(f"/api/preparation/sessions/{sid}/plan").json()["task_id"]
+    assert tasks.drain() == 1           # (no model answers in the tests)
+    [f] = sessions.get(sid)["failures"]
+    assert f["task_id"] == plan_task and f["what"] == "plan" and f["error"] and f["at"]
+    # asked again: while it waits it is not a failure any more
+    again = c.post(f"/api/preparation/sessions/{sid}/plan").json()["task_id"]
+    assert again != plan_task and sessions.get(sid)["failures"] == []
+    # the plan is written, one of its pieces is not: that piece is said, with what to write it from
+    monkeypatch.setattr(materials, "plan", lambda s_: {"session_id": s_, "plan": [], "artifact_ids": [],
+                                                       "failed": [{"kind": "questions", "objective": "SQL joins", "error": "LLMError: busy"}]})
+    assert tasks.drain() == 1
+    [p] = sessions.get(sid)["failures"]
+    assert p["what"] == "piece" and p["kind"] == "questions" and p["objective"] == "SQL joins" and "busy" in p["error"]
+    # an answer whose feedback failed: said with the answer it belongs to
+    r = c.post(f"/api/preparation/sessions/{sid}/attempts", json={"question": "Why us?", "answer": "Because of the product."}).json()
+    assert tasks.drain() == 1
+    ev = [x for x in sessions.get(sid)["failures"] if x["what"] == "evaluate"]
+    assert ev and ev[0]["attempt_id"] == r["attempt"]["id"] and ev[0]["task_id"] == r["task_id"]
+    assert c.get(f"/api/preparation/sessions/{sid}").json()["failures"][0]["what"] == "evaluate"     # (newest first)

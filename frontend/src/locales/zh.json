@@ -3869,7 +3869,8 @@
       "used": "{n} 条结论",
       "excerpt": "读取到的内容",
       "noText": "该页面没有可读取的文字。",
-      "openYourself": "请打开链接自行查看。"
+      "openYourself": "请打开链接自行查看。",
+      "invitation": "邀请（雇主的邮件，按程序读取的内容）"
     },
     "srcKind": {
       "employer": "雇主",
@@ -3939,7 +3940,8 @@
       "over": "超出可用时间 {n} 分钟",
       "tick": "已完成：{title}",
       "min": "{n} 分钟",
-      "material": "材料：{title}"
+      "material": "材料：{title}",
+      "doneWhen": "完成标准：{what}"
     },
     "mat": {
       "title": "准备材料",
@@ -4049,7 +4051,9 @@
       "note": "你的自评",
       "noteHint": "写下你的自评（可选）",
       "saveNote": "保存",
-      "noteSaved": "已保存自评"
+      "noteSaved": "已保存自评",
+      "rubric": "评价角度：{rubric}",
+      "recorded": "已在别处作答（录制）：没有可供 AI 评价的文字。请在下方写下你的自评。"
     },
     "notes": {
       "title": "面试前笔记",
@@ -4148,6 +4152,74 @@
     "cal": {
       "start": "开始准备",
       "continue": "继续准备"
+    },
+    "step": {
+      "started": "已开始：{mode}，{provider}",
+      "invitation": "从邀请中取得 {n} 条信息",
+      "asking_model": "正在请 AI 搜索网络",
+      "model_done": "AI 搜索 {searches} 次，打开 {pages} 个页面",
+      "model_failed": "无法使用 AI：{detail}",
+      "fallback": "改用{provider}搜索",
+      "queries": "已写出 {n} 个搜索词",
+      "searching": "正在搜索（{i}/{n}）",
+      "blocked": "搜索引擎显示了验证页面，本次研究不再使用它（{detail}）",
+      "search_failed": "一次搜索失败：{detail}",
+      "reading": "正在读取第 {i}/{n} 个页面：{host}",
+      "extracting": "正在从 {n} 个页面和搜索结果中整理信息",
+      "stored": "保存了 {n} 条说法",
+      "checking": "正在核对 {n} 个页面上的引文",
+      "checked": "{n} 条引文在原页面中找到",
+      "time_limit": "已到时间上限",
+      "no_search": "无法进行网络搜索：{why}",
+      "cancel_asked": "已请求取消",
+      "cancelled": "已取消",
+      "done": "完成",
+      "startedNoSearch": "已开始：{mode}，无网络搜索"
+    },
+    "why": {
+      "ai_not_claude_subscription": "你设置的 AI 服务没有自带网络搜索，只有 Claude 订阅才有",
+      "claude_cli_missing": "未安装 Claude 命令行工具",
+      "no_browser": "这台电脑上没有可用的浏览器",
+      "brave_key_missing": "尚未设置 Brave Search 密钥",
+      "searxng_url_missing": "尚未设置 SearXNG 地址",
+      "none": "没有设置任何搜索方式"
+    },
+    "note": {
+      "no_search": "本次研究无法进行网络搜索（{why}），已知信息只来自邀请。",
+      "time_limit": "AI 回答之前研究已到时间上限，找到的内容无法保留。",
+      "unreadable": "无法把 AI 的回答读成一条条说法。",
+      "nothing_found": "搜索没有找到关于这一轮的任何内容。",
+      "not_read": "找到了页面，但无法连接 AI 来阅读它们；这些页面已列为来源。"
+    },
+    "fail": {
+      "plan": "未能制定计划",
+      "material": "未能编写材料：{kind}",
+      "regenerate": "未能重写“{title}”",
+      "evaluate": "未能为一次作答生成反馈",
+      "other": "准备工作未能完成",
+      "retry": "重试",
+      "hide": "隐藏",
+      "label": "未完成的工作"
+    },
+    "rubric": {
+      "technical": "技术题（概念、边界情况、反例）",
+      "behavioural": "行为面试题（你本人的行动、取舍、清晰度）",
+      "deep_dive": "项目深挖（你本人的行动、取舍、替代方案）",
+      "design_case": "设计/案例题（假设、约束、方案、决定、风险）",
+      "va": "视频式作答（结构、时间利用）"
+    },
+    "topic": {
+      "platform": "平台",
+      "duration": "时长",
+      "format": "形式",
+      "questions": "题目",
+      "topics": "考查内容",
+      "scoring": "评分",
+      "process": "流程",
+      "preparation": "准备建议",
+      "deadline": "截止时间",
+      "date": "时间",
+      "what_to_do": "需要做什么"
     }
   }
 }

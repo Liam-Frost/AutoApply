@@ -3980,10 +3980,7 @@ def prep_research(session_id: int, body: dict[str, Any] = Body(default={})) -> d
     mode = str(body.get("mode") or "quick")
     if mode not in prep.RESEARCH_MODES:
         raise HTTPException(400, f"mode is one of {', '.join(prep.RESEARCH_MODES)}")
-    _prep(sessions.require, session_id)
-    tid = tasks.enqueue("prep_research", ref=prep.ref_research(session_id), payload={"session_id": session_id, "mode": mode}, priority=80)
-    _prep(sessions.note_research, session_id, state="queued", mode=mode, task_id=tid, error="", finished_at=None)
-    return {"task_id": tid}
+    return {"task_id": _prep(sessions.queue_research, session_id, mode)}
 
 
 @app.post("/api/preparation/sessions/{session_id}/research/cancel")

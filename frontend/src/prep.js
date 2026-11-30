@@ -95,6 +95,14 @@ export function byTopic(claims) {
 }
 const norm = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim()
 
+// A topic's heading: the topics the program itself writes (the invitation's: deadline, date, what to do, platform,
+// duration) and the ones the research asks the model for are worded; any other the model chose is shown as it wrote it.
+const TOPICS = ['platform', 'duration', 'format', 'questions', 'topics', 'scoring', 'process', 'preparation', 'deadline', 'date', 'what_to_do']
+export function topicName(topic) {
+  const k = norm(topic).replace(/ /g, '_')
+  return TOPICS.includes(k) ? t('prep.topic.' + k) : String(topic || '')
+}
+
 // --- the plan ----------------------------------------------------------------------------------------------------------
 export function planTotals(plan, budget) {
   const tasks = (plan || []).filter((p) => p && typeof p === 'object')
@@ -105,6 +113,74 @@ export function planTotals(plan, budget) {
 
 // --- the research --------------------------------------------------------------------------------------------------------
 export const researching = (r) => !!r && (r.state === 'queued' || r.state === 'running')
+
+// Which way the web is searched, in words (search.state().provider / research.provider).
+export const providerName = (p) => t('prep.provider.' + (['model', 'browser', 'brave', 'searxng'].includes(p) ? p : 'none'))
+// Why the web cannot be searched (search.state().why), in words; a reason the page does not know is shown as it is.
+export const WHYS = ['ai_not_claude_subscription', 'claude_cli_missing', 'no_browser', 'brave_key_missing', 'searxng_url_missing']
+export const whyText = (why) => (WHYS.includes(why) ? t('prep.why.' + why) : String(why || ''))
+
+// A step of the research's progress (research.steps[].text) is "<code>" or "<code>: <detail>" (prep/research.py): the
+// code is worded here, numbers and names are taken from the detail; a reason (an engine's check, an error) is shown as
+// it was written. A step of a code this page does not know is shown as it is.
+export function stepParts(text) {
+  const m = /^([a-z_]+)(?::\s*([\s\S]*))?$/.exec(String(text || '').trim())
+  return m ? { code: m[1], detail: m[2] || '' } : { code: '', detail: String(text || '') }
+}
+const PLAIN_STEPS = ['asking_model', 'time_limit', 'cancel_asked', 'cancelled', 'done']
+const COUNT_STEPS = ['invitation', 'queries', 'extracting', 'stored', 'checking', 'checked']
+const REASON_STEPS = ['model_failed', 'search_failed', 'blocked']
+export function stepText(text) {
+  const { code, detail } = stepParts(text)
+  const n = (detail.match(/\d+/g) || []).map(Number)
+  if (PLAIN_STEPS.includes(code)) return t('prep.step.' + code)
+  if (COUNT_STEPS.includes(code)) return t('prep.step.' + code, { n: n[0] || 0 }, n[0] || 0)
+  if (REASON_STEPS.includes(code)) return t('prep.step.' + code, { detail: detail || '—' })
+  if (code === 'started') {
+    const [mode, provider] = detail.split(/\s+/)
+    const m = t('prep.mode.' + (mode === 'standard' ? 'standard' : 'quick'))
+    return provider === 'none' ? t('prep.step.startedNoSearch', { mode: m }) : t('prep.step.started', { mode: m, provider: providerName(provider) })
+  }
+  if (code === 'model_done') return t('prep.step.model_done', { searches: n[0] || 0, pages: n[1] || 0 })
+  if (code === 'searching') return t('prep.step.searching', { i: n[0] || 0, n: n[1] || 0 })
+  if (code === 'reading') return t('prep.step.reading', { i: n[0] || 0, n: n[1] || 0, host: detail.replace(/^\s*\d+\s*\/\s*\d+\s*/, '') || '—' })
+  if (code === 'no_search') return t('prep.step.no_search', { why: whyText(detail) })
+  if (code === 'fallback') return t('prep.step.fallback', { provider: providerName(detail) })
+  return String(text || '')
+}
+
+// What the program itself wrote into the research's "unknown" list (prep/research.py writes these sentences in English,
+// for the model that plans from them): worded here; everything else in the list is the model's and is shown as it is.
+// { text, own } - own: the program's note (in the page's language), not something looked for.
+const NOTES = [
+  ['Web search was not available for this research', 'no_search'],
+  ['The research reached its time limit before the model answered', 'time_limit'],
+  ["The model's answer could not be read", 'unreadable'],
+  ['The searches found nothing about this round', 'nothing_found'],
+  ['Pages were found, but the AI service could not be reached', 'not_read'],
+]
+export function unknownText(u) {
+  const s = String(u || '')
+  const hit = NOTES.find(([start]) => s.startsWith(start))
+  if (!hit) return { text: s, own: false }
+  if (hit[1] === 'no_search') {
+    const m = /\(([a-z_]+)\)/.exec(s)
+    return { text: t('prep.note.no_search', { why: whyText(m ? m[1] : '') || t('prep.why.none') }), own: true }
+  }
+  return { text: t('prep.note.' + hit[1]), own: true }
+}
+
+// The queued work of a session that failed (sessions.get's failures), in words: what it was, for the line above the tabs.
+export function failureText(f, artifacts = []) {
+  if (f.what === 'plan') return t('prep.fail.plan')
+  if (f.what === 'artifact' || f.what === 'piece') return t('prep.fail.material', { kind: t('prep.kind.' + (ARTIFACT_KINDS.includes(f.kind) ? f.kind : 'brief')) })
+  if (f.what === 'regenerate') {
+    const a = artifacts.find((x) => x.id === f.artifact_id || x.replaces_id === f.artifact_id)
+    return t('prep.fail.regenerate', { title: a ? a.title : '—' })
+  }
+  if (f.what === 'evaluate') return t('prep.fail.evaluate')
+  return t('prep.fail.other')
+}
 
 // --- the main action of a session's page, for where it stands ---------------------------------------------------------------
 // research: nothing done yet and the web can be searched; plan: no plan yet; practise: a plan with tasks left; debrief:
@@ -121,13 +197,9 @@ export function mainAction(session, search) {
 }
 
 // --- experiences from earlier rounds: why one is shown here -----------------------------------------------------------------
-export function whyMatched(exp, session) {
-  const same = (a, b) => norm(a) && norm(a) === norm(b)
-  if (same(exp.company, session.company)) return 'company'
-  if (exp.stage && exp.stage === session.stage) return 'stage'
-  if (exp.role_family && exp.role_family === session.role_family) return 'family'
-  return ''
-}
+// The server says what matched (experience.relevant: why = ["company" | "stage" | "role_family", ...]); the words for it.
+const WHY_KEY = { company: 'prep.earlier.whyCompany', stage: 'prep.earlier.whyStage', role_family: 'prep.earlier.whyFamily' }
+export const whyMatched = (exp) => (exp.why || []).filter((w) => WHY_KEY[w]).map((w) => t(WHY_KEY[w]))
 
 // --- practice: the clock ---------------------------------------------------------------------------------------------------
 // "2:05" of a number of seconds (never below 0).

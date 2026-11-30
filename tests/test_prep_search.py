@@ -317,25 +317,31 @@ def test_the_state_for_each_configuration(app_env, monkeypatch):
     db.set_setting("llm.provider", "claude_subscription")
     db.set_setting("prep.search.provider", "auto")
     monkeypatch.setattr(llm_sdk, "cli_path", lambda: None)
-    assert search.state()["provider"] == "none" and search.state()["why"] == "no_browser"
+    # automatic, no model's search and no browser: a search service the applicant set up - Brave first, then SearXNG
+    assert (search.state()["provider"], search.state()["search"]) == ("brave", "brave")
+    secrets.delete("prep_brave_key")
+    assert (search.state()["provider"], search.state()["search"]) == ("searxng", "searxng")
+    db.set_setting("prep.search.searxng_url", "")
+    assert search.state()["provider"] == "none" and search.state()["why"] == "no_browser" and search.state()["search"] == "none"
 
 
 def test_the_browser_used_is_the_ordinary_one_only_when_it_is_turned_on(app_env, monkeypatch):
     from autoapply import browser
     from autoapply.prep import search
 
+    backend = search.real_browser_backend       # (the tests' own is "no browser": conftest)
     monkeypatch.setattr(search, "_playwright_installed", lambda: True)
     monkeypatch.setattr(browser, "find_chrome", lambda: "C:/chrome.exe")
-    assert search.browser_backend() == "playwright"
+    assert backend() == "playwright"
     db.set_setting("browser.nodriver_enabled", True)
     try:
         import nodriver  # noqa: F401
-        assert search.browser_backend() == "nodriver"
+        assert backend() == "nodriver"
     except ImportError:
-        assert search.browser_backend() == "playwright"
+        assert backend() == "playwright"
     monkeypatch.setattr(search, "_playwright_installed", lambda: False)
     db.set_setting("browser.nodriver_enabled", False)
-    assert search.browser_backend() is None
+    assert backend() is None
     assert db.get_setting("browser.nodriver_enabled") is False        # (read, never written)
 
 

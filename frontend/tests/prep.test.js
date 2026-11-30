@@ -2,7 +2,7 @@
 // source was read, conflicting reports, the plan's minutes, the main action of a round's page, a round's date with
 // its precision, and when the practice clock speaks.
 import { describe, expect, it } from 'vitest'
-import { byTopic, clockText, daysTo, evidenceOf, filterRows, localOf, mainAction, nextAction, nowSays, ownDebrief, planTotals, sayAt, whenOf, whyMatched } from '../src/prep.js'
+import { byTopic, clockText, daysTo, evidenceOf, filterRows, localOf, mainAction, nextAction, nowSays, ownDebrief, planTotals, sayAt, stepParts, stepText, topicName, unknownText, whenOf, whyMatched, whyText } from '../src/prep.js'
 
 describe('the hub', () => {
   it('offers one thing per row, by where it stands', () => {
@@ -85,11 +85,34 @@ describe('the plan and the main action', () => {
 })
 
 describe('experiences and practice', () => {
-  it('says why an earlier debrief is shown', () => {
-    const session = { company: 'Acme Robotics', stage: 'oa', role_family: 'data_science' }
-    expect(whyMatched({ company: 'acme robotics', stage: 'technical' }, session)).toBe('company')
-    expect(whyMatched({ company: 'Other', stage: 'oa' }, session)).toBe('stage')
-    expect(whyMatched({ company: 'Other', stage: 'final', role_family: 'data_science' }, session)).toBe('family')
+  // (the tests run in the interface's first language, Chinese)
+  it('says why an earlier debrief is shown, as the server matched it', () => {
+    expect(whyMatched({ why: ['company', 'stage'] })).toEqual(['同一家公司', '同类环节'])
+    expect(whyMatched({ why: ['role_family'] })).toEqual(['同类岗位'])
+    expect(whyMatched({})).toEqual([])
+  })
+  it('words the research steps by their code and keeps the detail', () => {
+    expect(stepText('started: standard model')).toBe('已开始：标准，AI 自带的网络搜索')
+    expect(stepText('invitation: 3')).toBe('从邀请中取得 3 条信息')
+    expect(stepText('reading: 2/3 careers.acme.example')).toBe('正在读取第 2/3 个页面：careers.acme.example')
+    expect(stepText('no_search: no_browser')).toBe('无法进行网络搜索：这台电脑上没有可用的浏览器')
+    expect(stepText('blocked: bing showed a check page')).toContain('bing showed a check page')
+    expect(stepText('fallback: brave')).toContain('Brave Search')
+    expect(stepText('done')).toBe('完成')
+    expect(stepText('started: quick none')).toBe('已开始：快速，无网络搜索')
+    expect(topicName('what to do')).toBe('需要做什么')
+    expect(topicName('Platform')).toBe('平台')
+    expect(topicName('window functions')).toBe('window functions')
+    expect(stepText('something new: 4')).toBe('something new: 4')
+    expect(stepParts('model_done: 2 searches, 1 pages')).toEqual({ code: 'model_done', detail: '2 searches, 1 pages' })
+  })
+  it('words the program’s own notes among what is unknown, and leaves the model’s as they are', () => {
+    const own = unknownText('Web search was not available for this research (brave_key_missing); what is known comes from the invitation only.')
+    expect(own.own).toBe(true)
+    expect(own.text).toContain('Brave Search 密钥')
+    expect(unknownText('How the SQL question is scored')).toEqual({ text: 'How the SQL question is scored', own: false })
+    expect(whyText('claude_cli_missing')).not.toBe('claude_cli_missing')
+    expect(whyText('something_else')).toBe('something_else')
   })
   it('finds this round’s own debrief, the newest', () => {
     const e = [{ id: 1, session_id: 4, created_at: '2026-11-01T10:00:00' }, { id: 2, session_id: 4, created_at: '2026-11-02T10:00:00' }, { id: 3, session_id: 5 }]

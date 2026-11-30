@@ -3869,7 +3869,8 @@
       "used": "{n} claim | {n} claims",
       "excerpt": "What was read",
       "noText": "The page had no readable text.",
-      "openYourself": "Open the link to read it yourself."
+      "openYourself": "Open the link to read it yourself.",
+      "invitation": "The invitation (the employer’s email, as the program read it)"
     },
     "srcKind": {
       "employer": "Employer",
@@ -3939,7 +3940,8 @@
       "over": "{n} minute over the time you have | {n} minutes over the time you have",
       "tick": "Done: {title}",
       "min": "{n} min",
-      "material": "Material: {title}"
+      "material": "Material: {title}",
+      "doneWhen": "Done when: {what}"
     },
     "mat": {
       "title": "Material",
@@ -4049,7 +4051,9 @@
       "note": "Your own assessment",
       "noteHint": "Your own assessment (optional)",
       "saveNote": "Save",
-      "noteSaved": "Assessment saved"
+      "noteSaved": "Assessment saved",
+      "rubric": "Judged as: {rubric}",
+      "recorded": "Answered elsewhere (recorded): there is no text for the AI to give feedback on. Add your own assessment below."
     },
     "notes": {
       "title": "Notes before the round",
@@ -4148,6 +4152,74 @@
     "cal": {
       "start": "Start preparing",
       "continue": "Continue preparing"
+    },
+    "step": {
+      "started": "Started: {mode}, {provider}",
+      "invitation": "{n} fact taken from the invitation | {n} facts taken from the invitation",
+      "asking_model": "Asking the AI to search the web",
+      "model_done": "The AI’s searches: {searches}; pages it opened: {pages}",
+      "model_failed": "The AI could not be used: {detail}",
+      "fallback": "Searching with {provider} instead",
+      "queries": "{n} search query written | {n} search queries written",
+      "searching": "Searching ({i} of {n})",
+      "blocked": "The search engine showed a check page; it is not used again in this research ({detail})",
+      "search_failed": "A search failed: {detail}",
+      "reading": "Reading page {i} of {n}: {host}",
+      "extracting": "Taking out what {n} page or result says | Taking out what {n} pages and results say",
+      "stored": "{n} statement kept | {n} statements kept",
+      "checking": "Checking the quotes on {n} page | Checking the quotes on {n} pages",
+      "checked": "{n} quote found on its page | {n} quotes found on their pages",
+      "time_limit": "Time limit reached",
+      "no_search": "No web search: {why}",
+      "cancel_asked": "Cancel asked",
+      "cancelled": "Cancelled",
+      "done": "Done",
+      "startedNoSearch": "Started: {mode}, without web search"
+    },
+    "why": {
+      "ai_not_claude_subscription": "the AI service you set up has no web search of its own - only the Claude subscription has",
+      "claude_cli_missing": "the Claude command line is not installed",
+      "no_browser": "no browser can be used on this computer",
+      "brave_key_missing": "the Brave Search key is not set",
+      "searxng_url_missing": "the SearXNG address is not set",
+      "none": "no way of searching is set up"
+    },
+    "note": {
+      "no_search": "Web search was not available for this research ({why}); what is known comes from the invitation only.",
+      "time_limit": "The research reached its time limit before the AI answered; nothing it found could be kept.",
+      "unreadable": "The AI’s answer could not be read as a list of statements.",
+      "nothing_found": "The searches found nothing about this round.",
+      "not_read": "Pages were found, but the AI could not be reached to read them; they are listed as sources."
+    },
+    "fail": {
+      "plan": "The plan could not be written",
+      "material": "Material could not be written: {kind}",
+      "regenerate": "A new version of “{title}” could not be written",
+      "evaluate": "Feedback on an answer could not be written",
+      "other": "Preparation work could not be finished",
+      "retry": "Try again",
+      "hide": "Hide",
+      "label": "Work that did not finish"
+    },
+    "rubric": {
+      "technical": "a technical answer (concept, edge cases, where it breaks)",
+      "behavioural": "a behavioural answer (your own actions, trade-offs, clarity)",
+      "deep_dive": "a project deep dive (your own actions, trade-offs, alternatives)",
+      "design_case": "a design or case answer (assumptions, constraints, options, decision, risks)",
+      "va": "a video-style answer (structure, use of the time)"
+    },
+    "topic": {
+      "platform": "Platform",
+      "duration": "Duration",
+      "format": "Format",
+      "questions": "Questions",
+      "topics": "Topics",
+      "scoring": "Scoring",
+      "process": "Process",
+      "preparation": "Preparation",
+      "deadline": "Deadline",
+      "date": "Date",
+      "what_to_do": "What to do"
     }
   }
 }

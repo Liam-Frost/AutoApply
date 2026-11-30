@@ -25,10 +25,13 @@ const timeLine = computed(() => {
   return T('prep.att.time', { t: clockText(used ?? allowed) })
 })
 const evaluating = computed(() => (ctx.waits || []).some((w) => w.id === 'eval-' + x.value.id))
+// (a video-style answer recorded elsewhere has no text: nothing for the AI to judge - practice.evaluate skips it)
+const hasText = computed(() => !!String(x.value.answer || '').trim())
+const RUBRICS = ['technical', 'behavioural', 'deep_dive', 'design_case', 'va']
 async function again() {
   const n = (x.value.evaluations || []).length
   const r = await run(() => api.post(`/preparation/attempts/${x.value.id}/evaluate`), T('prep.att.evaluating'), null)
-  if (r) ctx.expect('eval-' + x.value.id, T('prep.wait.evaluation'), (d) => (d.attempts || []).some((y) => y.id === x.value.id && (y.evaluations || []).length > n))
+  if (r) ctx.expect('eval-' + x.value.id, T('prep.wait.evaluation'), (d) => (d.attempts || []).some((y) => y.id === x.value.id && (y.evaluations || []).length > n), r.task_id)
 }
 const note = ref('')
 async function saveNote() {
@@ -45,7 +48,7 @@ async function saveNote() {
         <span class="t-meta">{{ [$t('prep.mode.' + x.mode), timeLine, x.submitted_at ? fmtTime(x.submitted_at) : '', artifact ? artifact.title : ''].filter(Boolean).join(' · ') }}</span>
       </span>
       <span v-if="ev" class="meta small atomic">{{ ev.by === 'self' ? $t('prep.att.bySelf') : $t('prep.att.byModel') }}</span>
-      <span v-else class="meta small atomic">{{ evaluating ? $t('prep.att.waiting') : $t('prep.att.noFeedback') }}</span>
+      <span v-else class="meta small atomic">{{ evaluating && hasText ? $t('prep.att.waiting') : $t('prep.att.noFeedback') }}</span>
     </button>
     <div v-if="open" class="prep-attempt-body">
       <div class="prep-answer-text" data-notr>{{ x.answer }}</div>
@@ -59,8 +62,10 @@ async function saveNote() {
             <div class="t-secondary" data-notr>{{ it.feedback }}</div>
           </li>
         </ul>
+        <p v-if="ev.by !== 'self' && RUBRICS.includes(ev.rubric)" class="t-meta">{{ $t('prep.att.rubric', { rubric: $t('prep.rubric.' + ev.rubric) }) }}</p>
         <p class="t-meta">{{ ev.by === 'self' ? $t('prep.att.selfLimits') : ev.limits || $t('prep.att.modelLimits') }}</p>
       </template>
+      <p v-else-if="!hasText" class="t-secondary">{{ $t('prep.att.recorded') }}</p>
       <p v-else class="t-secondary">{{ evaluating ? $t('prep.att.waitingLong') : $t('prep.att.noFeedbackLong') }}</p>
       <details v-if="earlier.length" class="tech"><summary>{{ $t('prep.att.earlier', { n: earlier.length }, earlier.length) }}</summary>
         <div v-for="(e, i) in earlier" :key="i" class="prep-earlier">
@@ -68,7 +73,7 @@ async function saveNote() {
           <p data-notr>{{ e.summary }}</p>
         </div>
       </details>
-      <div class="actions prep-acts">
+      <div v-if="hasText" class="actions prep-acts">
         <button class="sm" :disabled="evaluating" @click="again"><Icon name="refresh" />{{ $t('prep.att.again') }}</button>
       </div>
       <form class="prep-self" @submit.prevent="saveNote">

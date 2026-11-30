@@ -261,7 +261,7 @@ def seed_prep(s, now: datetime, apps: dict) -> None:  # noqa: ANN001
     with a plan, two pieces of material (one with answers kept apart) and a practice answer with feedback; a round that
     is over and waits for its debrief; a past round with a confirmed, reusable debrief; one with a very long name and
     no date. ``now`` is UTC (as the program stores times); dates of rounds are local wall-clock (as Todo.due_at)."""
-    from autoapply.models import PrepArtifact, PrepAttempt, PrepClaim, PrepExperience, PrepSession, PrepSource, Todo
+    from autoapply.models import PrepArtifact, PrepAttempt, PrepClaim, PrepExperience, PrepSession, PrepSource, Task, Todo
 
     local = datetime.now().replace(second=0, microsecond=0)
     day = lambda n: (local + timedelta(days=n)).replace(hour=0, minute=0)  # noqa: E731
@@ -280,9 +280,11 @@ def seed_prep(s, now: datetime, apps: dict) -> None:  # noqa: ANN001
                      role_family="data_science", level="entry", due_at=day(5), date_only=True, budget_minutes=90, plan=[],
                      notes="Ask whether the assessment allows a second attempt.",
                      research={**research_none, "state": "done", "mode": "quick", "provider": "browser", "started_at": at(130), "finished_at": at(128),
-                               "steps": [{"at": at(130), "text": "Searched: Harbor Bank Junior Data Analyst online assessment"}, {"at": at(130), "text": "Read careers.harbor.example (the employer's page)"},
-                                         {"at": at(129), "text": "Read support.assess.example (the assessment platform)"}, {"at": at(129), "text": "forum.candidates.example showed a check page: not read"},
-                                         {"at": at(129), "text": "Searched: Harbor Bank data analyst SQL assessment questions"}, {"at": at(128), "text": "6 claims, 2 verified in their page; 2 things still unknown"}],
+                               # (the steps as research.py writes them - "<code>" or "<code>: <detail>" - worded by the page)
+                               "steps": [{"at": at(130), "text": t} for t in ("started: quick browser", "invitation: 1", "queries: 2", "searching: 1/2", "searching: 2/2",
+                                                                               "reading: 1/3 careers.harbor.example", "reading: 2/3 support.assess.example",
+                                                                               "reading: 3/3 forum.candidates.example")]
+                                        + [{"at": at(128), "text": t} for t in ("extracting: 6", "stored: 6 claims", "checking: 3", "checked: 2 verified", "done")],
                                "queries": ["Harbor Bank Junior Data Analyst online assessment", "Harbor Bank data analyst SQL assessment questions"],
                                "unknown": ["How many attempts are allowed", "Whether the webcam is on during the assessment"]})
     s.add(oa)
@@ -323,7 +325,8 @@ def seed_prep(s, now: datetime, apps: dict) -> None:  # noqa: ANN001
                      notes="Camera at eye level; keep answers under two minutes.",
                      research={**research_none, "state": "failed", "mode": "quick", "provider": "browser", "started_at": at(300), "finished_at": at(299),
                                "error": "The search engine showed a check page, so nothing was read. Try again later or choose another search in Settings.",
-                               "steps": [{"at": at(300), "text": "Searched: Aurora Robotics operations analyst video assessment"}, {"at": at(299), "text": "Bing showed a check page: stopped"}]})
+                               "steps": [{"at": at(300), "text": t} for t in ("started: quick browser", "invitation: 0", "queries: 2", "searching: 1/2")]
+                                        + [{"at": at(299), "text": "blocked: every search engine showed a check page in this run"}]})
     s.add(va)
     s.flush()
     guide = PrepArtifact(session_id=va.id, kind="va_guide", title="How this video assessment works", objective="Know the format and practise the timing", by="model", version=1,
@@ -381,9 +384,18 @@ def seed_prep(s, now: datetime, apps: dict) -> None:  # noqa: ANN001
                          confirmed_at=now - timedelta(days=40), created_at=now - timedelta(days=40)))
 
     # a round typed in by hand, with a very long name and no date yet
+    # (researched when no way of searching was set up: what is known is the invitation's, and the page says why)
     s.add(PrepSession(key="manual:demo-long-name", company="Tidewater Energy Commercial Analytics and Trading Operations Division of North America",
                       role="Senior Business Analyst, Commercial Contracts, Pricing and Customer Lifetime Value Modelling", stage="case", components=["case"],
-                      role_family="business_analysis", level="senior", budget_minutes=120, plan=[], research=dict(research_none)))
+                      role_family="business_analysis", level="senior", budget_minutes=120, plan=[],
+                      research={**research_none, "state": "done", "mode": "quick", "provider": "none", "started_at": at(900), "finished_at": at(900),
+                                "steps": [{"at": at(900), "text": t} for t in ("started: quick none", "invitation: 0", "no_search: brave_key_missing", "done")],
+                                "unknown": ["Web search was not available for this research (brave_key_missing); what is known comes from the invitation only."]}))
+    # work that failed: a piece of material the AI could not write (the page says why and offers to try again)
+    s.add(Task(kind="prep_generate", ref=f"prep:{va.id}:artifact:checklist", status="failed", attempts=1, priority=50,
+               payload={"what": "artifact", "session_id": va.id, "kind": "checklist", "objective": "What to check before recording"},
+               error="LLMUnavailable: the AI service could not be reached", created_at=now - timedelta(minutes=95), started_at=now - timedelta(minutes=95),
+               finished_at=now - timedelta(minutes=94)))
 
 
 SERVE = """

@@ -27,7 +27,8 @@ says so.
 
 Progress steps (research.steps[].text) are short and of one form - "<code>" or "<code>: <detail>" - so that the page can
 word them in the applicant's language: started: <mode> <provider>, invitation: <n claims>, asking_model, model_done:
-<searches> searches, <pages> pages, model_failed: <reason>, queries: <n>, searching: <i>/<n>, blocked: <engine>,
+<searches> searches, <pages> pages, model_failed: <reason>, fallback: <the program's own search: browser | brave |
+searxng> (the model's own search could not be used), queries: <n>, searching: <i>/<n>, blocked: <engine>,
 search_failed: <reason>, reading: <i>/<n> <host>, extracting: <n pieces>, stored: <n> claims, checking: <n pages>,
 checked: <n> verified, time_limit, no_search: <why code>, cancel_asked (written by cancel()), cancelled, done.
 
@@ -87,7 +88,18 @@ RULES = """Rules:
 - "quote": a short sentence copied word for word from the page the claim comes from. Never invent or reword a quote: copy it, or leave it empty.
 - "source_kind": employer | platform | candidate | guide | other; "search_snippet" when only a search result's snippet was seen and the page was not opened.
 - "date": when the source was published or the experience happened, if the page says; "scope": the year / region / role it applies to, if known.
-- Write statements in plain English, one fact each."""
+- One fact per statement. {language}"""
+
+
+
+def rules() -> str:
+    """The rules, with the language the applicant reads in (statements, topics and what is unknown; a quote stays as the page has it)."""
+    from ..say import language_name
+
+    lang = language_name(str(db.get_setting("ui.lang") or "zh"))
+    return RULES.replace("{language}", f"Write the statements, and what could not be found, in {lang}; keep names, technical terms and the platform's "
+                                       "own words as they are. A quote is never translated: it is the page's own words.")
+
 
 SHAPE = """{"claims": [{"topic": "platform|duration|format|questions|topics|scoring|process|preparation|...", "statement": "...",
   "status": "confirmed|reported|inferred|unknown", "url": "the page it comes from", "quote": "copied word for word, or empty",
@@ -431,6 +443,15 @@ def run(session_id: int, mode: str = "quick") -> dict[str, Any]:
     error = ""
     if provider == "model":
         found, error = _by_model(r, facts, known, inv_claims)
+        own = st.get("search") or "none"
+        if error and own in ("browser", "brave", "searxng") and not r.cancelled():
+            # (the model's own search could not be used - its login, its command line, its limit: the program's own
+            # search does the research instead; it fails only when neither can be used)
+            log.info("research of session %s: %s; the program's own search (%s) is used", sid, error, own)
+            r.step("fallback", own)
+            provider, error = own, ""
+            sessions.note_research(sid, provider=provider)
+            found = _by_program(r, facts, known)
     elif provider in ("browser", "brave", "searxng"):
         found = _by_program(r, facts, known)
     else:
@@ -481,7 +502,7 @@ def _by_model(r: _Run, facts: dict[str, Any], known: str, inv_claims: list[dict[
     from .. import llm_sdk
 
     prompt = MODEL_PROMPT.format(round=facts["round"], known=known, open=_open_items(inv_claims), searches=r.lim["searches"], pages=r.lim["pages"],
-                                 shape=SHAPE, rules=RULES)
+                                 shape=SHAPE, rules=rules())
     r.step("asking_model")
     try:
         res = llm_sdk.research(prompt, max_turns=r.lim["turns"], timeout=max(20.0, r.left() * MODEL_SHARE), should_stop=r.polled)
@@ -512,6 +533,8 @@ def _queries(r: _Run, facts: dict[str, Any], known: str) -> list[str]:
     n = r.lim["searches"]
     asked: list[str] = []
     try:
+        if r.late():        # (the time went on the model's own search before the fall back: plain queries, no further model call)
+            raise llm.LLMError("no time left")
         got = llm.json(QUERY_PROMPT.format(n=n, round=facts["round"], known=known), llm.obj({"queries": {"type": "array", "items": {"type": "string"}}}), small=True,
                        max_tokens=800)
         asked = _strings((got or {}).get("queries") if isinstance(got, dict) else [], 10, 200)
@@ -587,7 +610,7 @@ def _by_program(r: _Run, facts: dict[str, Any], known: str) -> list[dict[str, An
                                                                     "date": {"type": "string"}, "scope": {"type": "string"}})},
                       "unknown": {"type": "array", "items": {"type": "string"}}})
     try:
-        data = llm.json(EXTRACT_PROMPT.format(round=facts["round"], known=known, shape=SHAPE, rules=RULES, material="\n\n".join(material)[:60000]), schema,
+        data = llm.json(EXTRACT_PROMPT.format(round=facts["round"], known=known, shape=SHAPE, rules=rules(), material="\n\n".join(material)[:60000]), schema,
                         max_tokens=8000)
     except llm.LLMError as e:
         r.step("model_failed", str(e)[:200])

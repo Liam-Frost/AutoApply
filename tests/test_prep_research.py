@@ -63,9 +63,9 @@ def pages(monkeypatch):
     return {"book": book, "seen": seen}
 
 
-def _state(provider: str, why: str = ""):
+def _state(provider: str, why: str = "", own: str = "browser"):
     return lambda: {"provider": provider, "ready": provider != "none", "setting": "auto", "engine": "bing", "why": why,
-                    "search": provider if provider in ("browser", "brave", "searxng") else "browser", "browser": "playwright"}
+                    "search": provider if provider in ("browser", "brave", "searxng") else own, "browser": "playwright"}
 
 
 MODEL_ANSWER = {
@@ -336,13 +336,70 @@ def test_a_model_that_cannot_be_used_fails_the_research_and_says_why(app_env, mo
     from autoapply.prep import research, search, sessions
 
     sid = _session()
-    monkeypatch.setattr(search, "state", _state("model"))
+    # the model's own search, and no search of the program's own to fall back to
+    monkeypatch.setattr(search, "state", _state("model", own="none"))
+    monkeypatch.setattr(search, "search", lambda *a, **k: pytest.fail("there is no search of the program's own"))
     # (llm_sdk.research is the tests' own here: no model answers)
     out = research.run(sid, "quick")
     assert out["state"] == "failed"
     rs = sessions.get(sid)["session"]["research"]
     assert rs["state"] == "failed" and "no model in tests" in rs["error"]
     assert all(not c["source"]["url"] for c in sessions.get(sid)["claims"])
+
+
+def test_when_the_models_search_cannot_be_used_the_programs_own_search_does_the_research(app_env, monkeypatch, pages):
+    from autoapply import llm, llm_sdk
+    from autoapply.prep import research, search, sessions
+
+    sid = _session()
+    monkeypatch.setattr(search, "state", _state("model", own="brave"))
+
+    def no_login(prompt, **k):
+        raise llm_sdk.SDKError("Not logged in · Please run /login", unavailable=True)
+
+    monkeypatch.setattr(llm_sdk, "research", no_login)
+    monkeypatch.setattr(llm, "json", lambda prompt, schema, **k: {"queries": ["Acme Robotics online assessment"]} if "queries" in schema["properties"] else
+                        {"claims": [{"topic": "format", "statement": "Two coding questions and one SQL question.", "status": "confirmed",
+                                     "url": "https://careers.acme.example/early-careers", "quote": "two coding questions and one SQL question",
+                                     "source_kind": "employer", "date": "", "scope": ""}], "unknown": []})
+    searched: list = []
+    monkeypatch.setattr(search, "search", lambda q, *, limit=8: searched.append(q) or [search.Result("https://careers.acme.example/early-careers", "Early careers", "")])
+    out = research.run(sid, "quick")
+    assert out["state"] == "done" and out["provider"] == "brave" and searched[0] == "Acme Robotics online assessment"
+    rs = sessions.get(sid)["session"]["research"]
+    assert rs["state"] == "done" and rs["provider"] == "brave" and not rs["error"]
+    codes = [x["text"].split(":")[0] for x in rs["steps"]]
+    assert codes.index("model_failed") < codes.index("fallback") < codes.index("queries") and "fallback: brave" in [x["text"] for x in rs["steps"]]
+    assert any(c["verified"] and c["source"]["url"] for c in sessions.get(sid)["claims"])
+
+
+def test_the_research_keeps_to_its_wall_clock(app_env, monkeypatch, pages):
+    """A slow search engine: the run stops searching and reading when its time is up, says so, and still finishes."""
+    from autoapply import llm
+    from autoapply.prep import research, search, sessions
+
+    sid = _session()
+    monkeypatch.setattr(search, "state", _state("browser"))
+    monkeypatch.setattr(llm, "json", lambda prompt, schema, **k: {"queries": ["Acme Robotics online assessment", "Acme Robotics OA reddit"]}
+                        if "queries" in schema["properties"] else {"claims": [], "unknown": []})
+    clock = {"t": 1000.0}
+
+    class FakeTime:        # (the research module's clock only)
+        monotonic = staticmethod(lambda: clock["t"])
+
+    monkeypatch.setattr(research, "time", FakeTime)
+    searched: list = []
+
+    def slow(q, *, limit=8):
+        searched.append(q)
+        clock["t"] += research.LIMITS["quick"]["seconds"] + 1        # (this one search took longer than the whole run may)
+        return [search.Result("https://careers.acme.example/early-careers", "Early careers", "")]
+
+    monkeypatch.setattr(search, "search", slow)
+    out = research.run(sid, "quick")
+    assert out["state"] == "done" and len(searched) == 1 and pages["seen"] == []        # (no second search, no page read after the time was up)
+    codes = [x["text"].split(":")[0] for x in sessions.get(sid)["session"]["research"]["steps"]]
+    assert "time_limit" in codes and codes[-1] == "done"
 
 
 def test_the_task_runs_the_research(app_env, monkeypatch, pages):

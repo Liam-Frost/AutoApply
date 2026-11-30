@@ -27,10 +27,13 @@ onMounted(async () => {
     <ol class="prep-sources">
       <li v-for="x in sources" :id="'src-' + x.id" :key="x.id" class="prep-source" :class="{ focus: x.id === focus }">
         <div class="prep-source-head">
-          <a :href="x.final_url || x.url" target="_blank" rel="noopener noreferrer" class="prep-source-title"><Trunc :text="x.title || hostOf(x.url)" /><Icon name="external" /></a>
+          <a v-if="x.url" :href="x.final_url || x.url" target="_blank" rel="noopener noreferrer" class="prep-source-title"><Trunc :text="x.title || hostOf(x.url)" /><Icon name="external" /></a>
+          <!-- the invitation: the employer's mail, read by the program - it has no address to open -->
+          <span v-else class="prep-source-title"><Trunc :text="x.title || $t('prep.src.invitation')" data-notr /></span>
           <span class="meta small">{{ $t('prep.srcKind.' + x.kind) }}</span>
         </div>
-        <Trunc as="div" class="t-meta prep-url" :text="x.final_url || x.url" />
+        <Trunc v-if="x.url" as="div" class="t-meta prep-url" :text="x.final_url || x.url" />
+        <div v-else class="t-meta prep-url">{{ $t('prep.src.invitation') }}</div>
         <div class="prep-source-facts">
           <Status :tone="READ_TONE[x.read] || ''" :label="$t('prep.read.' + x.read)" :tip="x.read === 'blocked' ? $t('prep.read.blockedTip') : x.read === 'search_only' ? $t('prep.read.searchOnlyTip') : ''" />
           <span v-if="x.published" class="t-meta atomic">{{ $t('prep.src.published', { day: x.published }) }}</span>

@@ -14,7 +14,7 @@ import Icon from '../../components/Icon.vue'
 import Status from '../../components/Status.vue'
 import Trunc from '../../components/Trunc.vue'
 import SourcesDrawer from './SourcesDrawer.vue'
-import { byTopic, CLAIM_STATUSES, evidenceOf, nowSays, planTotals, researching } from '../../prep'
+import { byTopic, CLAIM_STATUSES, evidenceOf, nowSays, planTotals, providerName, researching, stepText, topicName, unknownText, whyText } from '../../prep'
 import { ask, fmtTime, run } from '../../ui'
 
 const ctx = inject('prep')
@@ -24,7 +24,8 @@ const s = computed(() => d.value.session)
 const r = computed(() => s.value.research)
 const search = computed(() => d.value.search || { provider: 'none', ready: false })
 const topics = computed(() => byTopic(d.value.claims))
-const unknown = computed(() => (r.value.unknown || []).filter(Boolean))
+// (the program's own notes among them - no web search, a time limit - in the page's language; the rest is the model's)
+const unknown = computed(() => (r.value.unknown || []).filter(Boolean).map(unknownText))
 
 // --- claims ------------------------------------------------------------------------------------------------------------------
 const TAG = { confirmed: 'info', reported: '', inferred: '', unknown: 'quiet' }
@@ -45,9 +46,11 @@ const sourceFocus = ref(null)
 function openSource(id) { sourceFocus.value = id || null; sourcesOpen.value = true }
 
 // --- research --------------------------------------------------------------------------------------------------------------
-const PROVIDER = (p) => T('prep.provider.' + (['model', 'browser', 'brave', 'searxng'].includes(p) ? p : 'none'))
+const ENGINES = { bing: 'Bing', google: 'Google' }
+const PROVIDER = (p) => providerName(p) + (p === 'browser' && ENGINES[search.value.engine] ? ` (${ENGINES[search.value.engine]})` : '')
 const busy = computed(() => researching(r.value))
-const lastStep = computed(() => { const st = r.value.steps || []; return st.length ? st[st.length - 1].text : '' })
+// (each step is worded from its code: research.py writes "<code>" or "<code>: <detail>")
+const lastStep = computed(() => { const st = r.value.steps || []; return st.length ? stepText(st[st.length - 1].text) : '' })
 const cancel = () => run(() => api.post(`/preparation/sessions/${ctx.id}/research/cancel`), T('prep.research.cancelled'), ctx.load)
 async function again(mode) {
   // (a new run replaces what the last one found; the applicant's corrections are kept)
@@ -78,7 +81,7 @@ const artifactTitle = (id) => { const a = d.value.artifacts.find((x) => x.id ===
     <p v-if="!d.claims.length" class="t-secondary prep-empty-line">{{ busy ? $t('prep.known.noneYetBusy') : r.state === 'done' ? $t('prep.known.noneFound') : $t('prep.known.none') }}</p>
     <div v-for="g in topics" :key="g.topic" class="prep-topic">
       <div class="prep-topic-head">
-        <span class="prep-topic-name">{{ g.topic }}</span>
+        <span class="prep-topic-name">{{ topicName(g.topic) }}</span>
         <span v-if="g.differ" class="meta small">{{ $t('prep.known.differ') }}</span>
       </div>
       <div class="prep-claims" :class="{ side: g.differ }">
@@ -115,7 +118,7 @@ const artifactTitle = (id) => { const a = d.value.artifacts.find((x) => x.id ===
     </div>
     <div v-if="unknown.length" class="prep-unknown">
       <div class="prep-topic-name">{{ $t('prep.known.unknown') }}</div>
-      <ul><li v-for="(u, i) in unknown" :key="i" data-notr>{{ u }}</li></ul>
+      <ul><li v-for="(u, i) in unknown" :key="i" :data-notr="u.own ? null : ''">{{ u.text }}</li></ul>
       <p class="t-meta">{{ $t('prep.known.unknownHint') }}</p>
     </div>
   </div>
@@ -126,7 +129,7 @@ const artifactTitle = (id) => { const a = d.value.artifacts.find((x) => x.id ===
     <p v-if="search.ready" class="t-secondary prep-search">{{ $t('prep.research.using', { provider: PROVIDER(search.provider) }) }}
       <router-link to="/settings/materials/preparation">{{ $t('prep.research.settings') }}</router-link></p>
     <div v-else class="callout"><Icon name="info" />
-      <div>{{ search.why ? $t('prep.research.noSearchWhy', { why: search.why }) : $t('prep.research.noSearch') }}
+      <div>{{ search.why ? $t('prep.research.noSearchWhy', { why: whyText(search.why) }) : $t('prep.research.noSearch') }}
         <router-link to="/settings/materials/preparation">{{ $t('prep.research.settings') }}</router-link></div></div>
 
     <div v-if="busy" class="prep-running">
@@ -136,7 +139,7 @@ const artifactTitle = (id) => { const a = d.value.artifacts.find((x) => x.id ===
         <button class="sm" @click="cancel">{{ $t('prep.research.cancel') }}</button>
       </div>
       <ol v-if="(r.steps || []).length > 1" class="prep-steps">
-        <li v-for="(x, i) in r.steps.slice(0, -1)" :key="i"><span class="t-meta num">{{ fmtTime(x.at) }}</span> <span data-notr>{{ x.text }}</span></li>
+        <li v-for="(x, i) in r.steps.slice(0, -1)" :key="i"><span class="t-meta num">{{ fmtTime(x.at) }}</span> <span>{{ stepText(x.text) }}</span></li>
       </ol>
     </div>
     <template v-else>
@@ -146,7 +149,7 @@ const artifactTitle = (id) => { const a = d.value.artifacts.find((x) => x.id ===
       <div v-else-if="r.state === 'failed'" class="callout warn" role="alert"><Icon name="alert" />
         <div><b>{{ $t('prep.research.failed') }}</b><div class="small" data-notr>{{ r.error || $t('prep.research.noReason') }}</div><div class="small">{{ $t('prep.research.failedStill') }}</div></div></div>
       <details v-if="(r.steps || []).length && r.state !== 'none'" class="tech"><summary>{{ $t('prep.research.steps', { n: r.steps.length }, r.steps.length) }}</summary>
-        <ol class="prep-steps"><li v-for="(x, i) in r.steps" :key="i"><span class="t-meta num">{{ fmtTime(x.at) }}</span> <span data-notr>{{ x.text }}</span></li></ol></details>
+        <ol class="prep-steps"><li v-for="(x, i) in r.steps" :key="i"><span class="t-meta num">{{ fmtTime(x.at) }}</span> <span>{{ stepText(x.text) }}</span></li></ol></details>
       <div class="actions prep-acts">
         <button :disabled="!search.ready" @click="again('quick')"><Icon name="search" />{{ r.state === 'failed' ? $t('prep.research.tryAgain') : r.state === 'none' ? $t('prep.research.quick') : $t('prep.research.againQuick') }}</button>
         <button :disabled="!search.ready" @click="again('standard')">{{ $t('prep.research.standard') }}</button>
@@ -168,6 +171,7 @@ const artifactTitle = (id) => { const a = d.value.artifacts.find((x) => x.id ===
         <div class="grow">
           <div class="t-primary prep-task-title" data-notr>{{ p.title }}</div>
           <div v-if="p.why" class="t-secondary prep-task-why" data-notr>{{ p.why }}</div>
+          <div v-if="p.done_when" class="t-meta prep-task-why">{{ $t('prep.plan.doneWhen', { what: p.done_when }) }}</div>
           <router-link v-if="p.artifact_id && artifactTitle(p.artifact_id)" class="prep-task-link small" :to="{ path: '/preparation/sessions/' + ctx.id + '/materials', query: { artifact: String(p.artifact_id) } }">
             <Icon name="file" /><Trunc :text="$t('prep.plan.material', { title: artifactTitle(p.artifact_id) })" /></router-link>
         </div>

@@ -18,6 +18,10 @@
 .prep-waits { display: grid; gap: var(--s1); margin: 0 0 var(--s3); }
 .prep-wait { display: flex; align-items: center; gap: var(--s2); color: var(--text-2); font-size: var(--fs-sm); margin: 0; }
 .prep-wait .spin { flex: none; }
+/* work that failed: one line each, its reason under it, "try again" beside it */
+.prep-fails { list-style: none; padding: 0; margin: 0 0 var(--s3); display: grid; gap: var(--s2); }
+.prep-fails .callout { margin: 0; align-items: flex-start; flex-wrap: wrap; }
+.prep-fails .callout .grow { min-width: 12rem; overflow-wrap: anywhere; }
 .prep-empty-line { margin: 0; display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2); }
 
 /* --- what is known about the round -------------------------------------------------------------------------------------- */

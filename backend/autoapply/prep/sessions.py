@@ -361,10 +361,58 @@ def create(*, todo_id: int | None = None, application_id: int | None = None, sta
         raise ValueError(f"unknown stage {stage}")
     if manual is not None and not isinstance(manual, dict):
         raise ValueError("manual is an object {company, role, stage, due_at}")
+    with db.session() as s:
+        last = s.query(PrepSession.id).order_by(PrepSession.id.desc()).first()
     try:
-        return _create(todo_id, application_id, stage, manual, message_id)
+        out = _create(todo_id, application_id, stage, manual, message_id)
     except IntegrityError:      # the same key made by another request at the same moment: that one is the session
-        return _create(todo_id, application_id, stage, manual, message_id)
+        out = _create(todo_id, application_id, stage, manual, message_id)
+    if out.get("todo_id") and out["id"] > (last[0] if last else 0):
+        out = _auto_research(out)
+    return out
+
+
+def queue_research(session_id: int, mode: str = "quick") -> int:
+    """Queue the research of a session's round (a prep_research task in the preparation lane) and say so in its
+    research record (state "queued"). Returns the task's id. KeyError: no such session; ValueError: an unknown mode."""
+    from .. import tasks
+    from . import RESEARCH_MODES, ref_research
+
+    if mode not in RESEARCH_MODES:
+        raise ValueError(f"mode is one of {', '.join(RESEARCH_MODES)}")
+    require(session_id)
+    tid = tasks.enqueue("prep_research", ref=ref_research(session_id), payload={"session_id": int(session_id), "mode": mode}, priority=80)
+    note_research(session_id, state="queued", mode=mode, task_id=tid, error="", finished_at=None)
+    return tid
+
+
+def _auto_research(session: dict[str, Any]) -> dict[str, Any]:
+    """The setting prep.auto_research: a session just made from a calendar item (an interview or an assessment from an
+    employer's mail) gets a quick research of its round, once - only one that was never researched. Returns the session
+    as it is now."""
+    if not db.get_setting("prep.auto_research") or session["research"]["state"] != "none":
+        return session
+    try:
+        queue_research(session["id"], "quick")
+    except Exception:  # noqa: BLE001 - the session is made either way; the applicant can start the research
+        log.exception("could not queue the research of session %s", session["id"])
+        return session
+    with db.session() as s:
+        row = s.get(PrepSession, session["id"])
+        return session_json(s, row) if row is not None else session
+
+
+def on_new_round(todo_id: int) -> int | None:
+    """A new interview or assessment arrived on the calendar from an employer's mail (reminders.from_mail). With
+    prep.auto_research on, its session is made and its quick research queued (create -> _auto_research). Returns the
+    session's id, or None (the setting is off). Never raises: the mail is handled whatever happens here."""
+    if not db.get_setting("prep.auto_research"):
+        return None
+    try:
+        return int(create(todo_id=int(todo_id))["id"])
+    except Exception:  # noqa: BLE001
+        log.exception("could not start the preparation of calendar item %s", todo_id)
+        return None
 
 
 def _create(todo_id: Any, application_id: Any, stage: Any, manual: Any, message_id: Any) -> dict[str, Any]:
@@ -475,7 +523,8 @@ def get(session_id: int) -> dict[str, Any]:
     """Everything the session's page shows:
 
     {session: session_json, claims: [claim_json (with its source)], sources: [source_json], artifacts: [artifact_json
-     without answers - the current version of each], attempts: [attempt_json, newest first], experiences:
+     without answers - the current version of each], attempts: [attempt_json, newest first], failures: [the queued
+     work that failed - _failures], experiences:
      [experience_json - the confirmed reusable ones relevant to this round, from experience.relevant; [] until that is
      there], search: {provider, ready, ...} (search.state(); {provider: "none", ready: false} until that is there)}.
 
@@ -491,9 +540,54 @@ def get(session_id: int) -> dict[str, Any]:
         artifacts = [artifact_json(a) for a in s.query(PrepArtifact).filter_by(session_id=row.id, current=True).order_by(PrepArtifact.id)]
         attempts = [attempt_json(a) for a in s.query(PrepAttempt).filter_by(session_id=row.id).order_by(PrepAttempt.id.desc())]
         session = session_json(s, row, has_work=bool(artifacts or attempts))
-        out = {"session": session, "claims": claims, "sources": [source_json(x) for x in sources], "artifacts": artifacts, "attempts": attempts}
+        out = {"session": session, "claims": claims, "sources": [source_json(x) for x in sources], "artifacts": artifacts, "attempts": attempts,
+               "failures": _failures(s, row.id, artifacts)}
     out["experiences"] = _relevant(session)
     out["search"] = _search_state()
+    return out
+
+
+_WORK = {"prep_generate": None, "prep_evaluate": "evaluate"}       # the queued work of a session whose failure the page says (its research says its own)
+
+
+def _failures(s: Any, sid: int, artifacts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The session's queued work that failed, for the page to say why and offer it again: for each piece of work (a
+    task's kind and ref - the plan, a piece of a kind, a piece written again, an answer's feedback) its latest task,
+    when that one failed; and the pieces a plan could not write (its result's ``failed``) while none of that kind and
+    objective is there. A later run of the same work that succeeds - or is queued - takes it off: nothing is stored.
+
+    [{task_id, what: "plan" | "artifact" | "regenerate" | "evaluate" | "piece", error, at, kind? (of the piece),
+      objective?, artifact_id?, attempt_id?}], newest first. (A debrief's drafting says its failure in the debrief:
+    experience.draft.error; the research in research.error.)"""
+    attempt_ids = [a for (a,) in s.query(PrepAttempt.id).filter_by(session_id=sid)]
+    art_ids = [a for (a,) in s.query(PrepArtifact.id).filter_by(session_id=sid)]
+    refs = [f"prep_attempt:{a}" for a in attempt_ids] + [f"prep_artifact:{a}" for a in art_ids]
+    latest: dict[tuple[str, str], Task] = {}
+    mine = Task.ref.like(f"prep:{sid}:%")
+    q = s.query(Task).filter(Task.kind.in_(tuple(_WORK)), (mine | Task.ref.in_(refs)) if refs else mine).order_by(Task.id)
+    for t in q:
+        latest[(t.kind, t.ref)] = t
+    have = {(a["kind"], " ".join((a["objective"] or "").split()).casefold()) for a in artifacts}
+    out: list[dict[str, Any]] = []
+    for t in latest.values():
+        p = t.payload or {}
+        at = _iso(t.finished_at, "seconds")
+        if t.status == "failed":
+            what = _WORK[t.kind] or str(p.get("what") or "artifact")
+            item: dict[str, Any] = {"task_id": t.id, "what": what, "error": (t.error or "")[:500], "at": at}
+            if what == "artifact":
+                item.update(kind=str(p.get("kind") or ""), objective=str(p.get("objective") or ""))
+            elif what == "regenerate":
+                item["artifact_id"] = p.get("artifact_id")
+            elif what == "evaluate":
+                item["attempt_id"] = p.get("attempt_id")
+            out.append(item)
+        elif t.status == "done" and str(p.get("what") or "") == "plan":
+            for f in (t.result or {}).get("failed") or []:
+                if isinstance(f, dict) and (f.get("kind"), " ".join(str(f.get("objective") or "").split()).casefold()) not in have:
+                    out.append({"task_id": t.id, "what": "piece", "error": str(f.get("error") or "")[:500], "at": at, "kind": str(f.get("kind") or ""),
+                                "objective": str(f.get("objective") or "")})
+    out.sort(key=lambda x: x["task_id"], reverse=True)
     return out
 
 

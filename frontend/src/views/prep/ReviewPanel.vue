@@ -14,6 +14,7 @@ import Trunc from '../../components/Trunc.vue'
 import ExperienceDrawer from './ExperienceDrawer.vue'
 import { dataState, useRefresh } from '../../data'
 import { useUnsaved } from '../../dirty'
+import { listed } from '../../i18n/format'
 import { ownDebrief, whyMatched } from '../../prep'
 import { run } from '../../ui'
 
@@ -37,8 +38,8 @@ useUnsaved({ id: 'prep-notes', label: T('prep.notes.title'), dirty: notesDirty, 
 // --- earlier rounds ---------------------------------------------------------------------------------------------------------
 const earlier = computed(() => ctx.data.experiences || [])
 const opened = ref(null)
-const WHY = { company: 'prep.earlier.whyCompany', stage: 'prep.earlier.whyStage', family: 'prep.earlier.whyFamily' }
-const whyOf = (e) => { const w = whyMatched(e, s.value); return w ? T(WHY[w]) : '' }
+// (why it is shown here: what the server matched it on - experience.relevant)
+const whyOf = (e) => listed(whyMatched(e))
 
 // --- the debrief ------------------------------------------------------------------------------------------------------------
 const mine = ref(null)

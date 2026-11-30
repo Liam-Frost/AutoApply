@@ -42,10 +42,12 @@ function shape(e) {
   if (e.kind === 'run') {
     return { icon: 'bot', tone: '', strong: false, title: `${e.what} · ${e.ok ? T('application.runDone') : T('application.runNotDone')}`, sub: e.said || '', more: !!e.said, off: !e.ok }
   }
-  if (e.kind === 'prep') {      // preparation for a round: quiet, a link to its session
-    return { icon: 'book', tone: '', strong: false, title: e.what === 'debrief' ? T('application.tl.prepDebrief') : T('application.tl.prepResearched'), sub: e.summary || e.label || '', more: false,
+  if (e.kind === 'prep') {      // preparation for a round: quiet, a link to its session; the round's kind under it
+    return { icon: 'book', tone: '', strong: false, title: e.what === 'debrief' ? T('application.tl.prepDebrief') : T('application.tl.prepResearched'),
+      sub: e.stage ? T('prep.stage.' + e.stage) : '', more: false,
       to: e.session_id ? '/preparation/sessions/' + e.session_id + (e.what === 'debrief' ? '/review' : '') : '' }
-  }  return { icon: 'dot', tone: '', strong: false, title: e.label || e.what || e.kind || '', sub: '', more: false }
+  }
+  return { icon: 'dot', tone: '', strong: false, title: e.label || e.what || e.kind || '', sub: '', more: false }
 }
 
 // by the day they happened on (the applicant's), newest first

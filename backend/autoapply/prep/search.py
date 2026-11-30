@@ -10,7 +10,7 @@ The ways (the setting ``prep.search.provider``: auto | model | browser | brave |
   saved sign-ins, paced like a person;
 - brave: the Brave Search API with the secret ``prep_brave_key``;
 - searxng: a SearXNG instance at ``prep.search.searxng_url``.
-``auto`` picks model -> browser; Brave / SearXNG only when the applicant chose them (and they are configured). With
+``auto`` picks model -> browser -> Brave / SearXNG when the applicant set one up (its key / its address). With
 nothing usable there is no web search; the session still works from the invitation, the posting and the applicant's
 material, and says so.
 
@@ -185,8 +185,9 @@ def state() -> dict:
     that search() / read() use ("browser" | "brave" | "searxng" | "none"), "browser": "nodriver" | "playwright" | ""}.
     Reads settings only; quick; never searches.
 
-    ``auto``: the model's own web search when the configured AI is the Claude subscription, else the program's browser.
-    Brave and SearXNG are used only when the applicant chose them."""
+    ``auto``: the model's own web search when the configured AI is the Claude subscription, else the program's browser,
+    else Brave or SearXNG when the applicant set one up (its key / its address). ``search`` is what research.run falls
+    back to when the model's own search cannot be used."""
     from .. import prep
 
     setting = _setting("prep.search.provider", "auto")
@@ -195,6 +196,13 @@ def state() -> dict:
     engine = engine if engine in ENGINES else "bing"
     own_setting = setting if setting in ("brave", "searxng") else "browser"
     own, own_ready, own_why = _own(own_setting)
+    if setting == "auto" and not own_ready:
+        # (no browser here: a search service the applicant set up is used - its key or its address is their choice of it)
+        for alt in ("brave", "searxng"):
+            p, ok, _ = _own(alt)
+            if ok:
+                own, own_ready = p, True
+                break
     out = {"setting": setting, "engine": engine, "search": own if own_ready else "none", "browser": browser_backend() or ""}
     if setting in ("auto", "model"):
         ok, why = _model_ready()

@@ -3869,7 +3869,8 @@
       "used": "{n} affirmation | {n} affirmations",
       "excerpt": "Ce qui a été lu",
       "noText": "La page n’avait pas de texte lisible.",
-      "openYourself": "Ouvrez le lien pour le lire vous-même."
+      "openYourself": "Ouvrez le lien pour le lire vous-même.",
+      "invitation": "L’invitation (le courriel de l’employeur, tel que le programme l’a lu)"
     },
     "srcKind": {
       "employer": "Employeur",
@@ -3939,7 +3940,8 @@
       "over": "{n} minute de plus que le temps disponible | {n} minutes de plus que le temps disponible",
       "tick": "Fait : {title}",
       "min": "{n} min",
-      "material": "Matériel : {title}"
+      "material": "Matériel : {title}",
+      "doneWhen": "Fait quand : {what}"
     },
     "mat": {
       "title": "Matériel",
@@ -4049,7 +4051,9 @@
       "note": "Votre propre évaluation",
       "noteHint": "Votre propre évaluation (facultatif)",
       "saveNote": "Enregistrer",
-      "noteSaved": "Évaluation enregistrée"
+      "noteSaved": "Évaluation enregistrée",
+      "rubric": "Jugée comme : {rubric}",
+      "recorded": "Réponse donnée ailleurs (enregistrée) : il n’y a pas de texte sur lequel l’IA puisse donner un retour. Ajoutez votre propre évaluation ci-dessous."
     },
     "notes": {
       "title": "Notes avant l’étape",
@@ -4148,6 +4152,74 @@
     "cal": {
       "start": "Commencer à préparer",
       "continue": "Continuer la préparation"
+    },
+    "step": {
+      "started": "Démarrée : {mode}, {provider}",
+      "invitation": "{n} élément repris de l’invitation | {n} éléments repris de l’invitation",
+      "asking_model": "L’IA cherche sur le Web",
+      "model_done": "Recherches de l’IA : {searches} ; pages ouvertes : {pages}",
+      "model_failed": "L’IA n’a pas pu être utilisée : {detail}",
+      "fallback": "Recherche avec {provider} à la place",
+      "queries": "{n} requête rédigée | {n} requêtes rédigées",
+      "searching": "Recherche ({i} sur {n})",
+      "blocked": "Le moteur de recherche a affiché une page de vérification ; il n’est plus utilisé dans cette recherche ({detail})",
+      "search_failed": "Une recherche a échoué : {detail}",
+      "reading": "Lecture de la page {i} sur {n} : {host}",
+      "extracting": "Extraction de ce que dit {n} page ou résultat | Extraction de ce que disent {n} pages et résultats",
+      "stored": "{n} affirmation conservée | {n} affirmations conservées",
+      "checking": "Vérification des citations sur {n} page | Vérification des citations sur {n} pages",
+      "checked": "{n} citation trouvée dans sa page | {n} citations trouvées dans leur page",
+      "time_limit": "Limite de temps atteinte",
+      "no_search": "Pas de recherche Web : {why}",
+      "cancel_asked": "Annulation demandée",
+      "cancelled": "Annulée",
+      "done": "Terminée",
+      "startedNoSearch": "Démarrée : {mode}, sans recherche Web"
+    },
+    "why": {
+      "ai_not_claude_subscription": "le service d’IA configuré n’a pas sa propre recherche Web - seul l’abonnement Claude en a une",
+      "claude_cli_missing": "la ligne de commande Claude n’est pas installée",
+      "no_browser": "aucun navigateur n’est utilisable sur cet ordinateur",
+      "brave_key_missing": "la clé Brave Search n’est pas renseignée",
+      "searxng_url_missing": "l’adresse SearXNG n’est pas renseignée",
+      "none": "aucun moyen de recherche n’est configuré"
+    },
+    "note": {
+      "no_search": "La recherche Web n’était pas disponible pour cette recherche ({why}) ; ce que l’on sait vient seulement de l’invitation.",
+      "time_limit": "La recherche a atteint sa limite de temps avant la réponse de l’IA ; rien de ce qu’elle a trouvé n’a pu être gardé.",
+      "unreadable": "La réponse de l’IA n’a pas pu être lue comme une liste d’affirmations.",
+      "nothing_found": "Les recherches n’ont rien trouvé sur cette étape.",
+      "not_read": "Des pages ont été trouvées, mais l’IA n’a pas pu être jointe pour les lire ; elles figurent parmi les sources."
+    },
+    "fail": {
+      "plan": "Le plan n’a pas pu être rédigé",
+      "material": "Le matériel n’a pas pu être rédigé : {kind}",
+      "regenerate": "La nouvelle version de « {title} » n’a pas pu être rédigée",
+      "evaluate": "Le retour sur une réponse n’a pas pu être rédigé",
+      "other": "Un travail de préparation n’a pas pu être terminé",
+      "retry": "Réessayer",
+      "hide": "Masquer",
+      "label": "Travail non terminé"
+    },
+    "rubric": {
+      "technical": "une réponse technique (concept, cas limites, contre-exemple)",
+      "behavioural": "une réponse comportementale (vos propres actions, arbitrages, clarté)",
+      "deep_dive": "un approfondissement de projet (vos actions, arbitrages, alternatives)",
+      "design_case": "une réponse de conception ou de cas (hypothèses, contraintes, options, décision, risques)",
+      "va": "une réponse façon vidéo (structure, usage du temps)"
+    },
+    "topic": {
+      "platform": "Plateforme",
+      "duration": "Durée",
+      "format": "Format",
+      "questions": "Questions",
+      "topics": "Sujets",
+      "scoring": "Notation",
+      "process": "Déroulement",
+      "preparation": "Préparation",
+      "deadline": "Date limite",
+      "date": "Date",
+      "what_to_do": "Ce qu’il faut faire"
     }
   }
 }

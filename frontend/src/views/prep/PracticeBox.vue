@@ -60,7 +60,8 @@ const timedMode = computed(() => mode.value !== 'text')
 const allowed = computed(() => (mode.value === 'timed' ? Math.round(minutes.value * 60) : mode.value === 'va' ? Math.round(answerSec.value) : null))
 
 // --- sending -------------------------------------------------------------------------------------------------------------
-const ready = computed(() => !!question.value.trim() && !!answer.value.trim())
+// (a video-style answer may be recorded elsewhere: saved without text, with the time it took)
+const ready = computed(() => !!question.value.trim() && (!!answer.value.trim() || mode.value === 'va'))
 const dirty = () => !!answer.value.trim()
 async function submit() {
   const used = answerFrom ? Math.round((Date.now() - answerFrom) / 1000) : null
@@ -70,7 +71,7 @@ async function submit() {
   const r = await run(() => api.post(`/preparation/sessions/${ctx.id}/attempts`, body), T('prep.practice.saved'), ctx.load, { form: 'prep-practice' })
   if (!r || !r.attempt) return false      // (refused: what was typed stays here, the reason beside the button)
   const id = r.attempt.id
-  ctx.expect('eval-' + id, T('prep.wait.evaluation'), (d) => (d.attempts || []).some((x) => x.id === id && x.evaluation))
+  if (answer.value.trim()) ctx.expect('eval-' + id, T('prep.wait.evaluation'), (d) => (d.attempts || []).some((x) => x.id === id && x.evaluation), r.task_id)
   stopClock()
   phase.value = 'idle'
   answer.value = ''

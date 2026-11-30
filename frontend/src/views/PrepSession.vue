@@ -24,7 +24,7 @@ import MaterialsPanel from './prep/MaterialsPanel.vue'
 import ReviewPanel from './prep/ReviewPanel.vue'
 import { dataState, useRefresh } from '../data'
 import { listed } from '../i18n/format'
-import { mainAction, planTotals, researching, stageFamily, STAGES, statusTone, whenOf } from '../prep'
+import { failureText, mainAction, planTotals, researching, stageFamily, STAGES, statusTone, whenOf } from '../prep'
 import { ask, run, toast } from '../ui'
 
 const props = defineProps({ id: { type: String, required: true } })
@@ -40,21 +40,51 @@ const { st, load } = dataState(read)
 const s = computed(() => (data.value ? data.value.session : null))
 
 // --- waiting for queued work ---------------------------------------------------------------------------------------------
-// { id, text, check(data) -> true once it is there, until }: shown as a line each while they wait; the page reads again on a beat.
+// { id, text, check(data) -> true once it is there, taskId, until }: shown as a line each while they wait; the page reads
+// again on a beat. Work that failed is in the session's failures (sessions.get): its wait ends there and the failure is
+// said, with its reason and "try again", at once - not after the long wait.
 const LONG = 4 * 60 * 1000
 const waits = ref([])
-function expect(id, text, check, ms = LONG) {
-  waits.value = [...waits.value.filter((w) => w.id !== id), { id, text, check, until: Date.now() + ms }]
+function expect(id, text, check, taskId = null) {
+  waits.value = [...waits.value.filter((w) => w.id !== id), { id, text, check, taskId, until: Date.now() + LONG }]
 }
 function settle(d) {
   const now = Date.now()
+  const failed = new Set((d.failures || []).map((f) => f.task_id))
   const left = []
   for (const w of waits.value) {
-    if (w.check(d)) continue
+    if (w.check(d) || (w.taskId && failed.has(w.taskId))) continue
     if (now > w.until) { toast(T('prep.wait.long', { what: w.text }), 'warn', { to: { path: '/runs', query: { tab: 'plan' } }, link: T('common.seeQueue') }); continue }
     left.push(w)
   }
   waits.value = left
+}
+
+// --- work that failed ----------------------------------------------------------------------------------------------------------
+// (hidden here by the applicant: for this page only - asking for it again takes it off the list anyway)
+const hidden = ref(new Set())
+const failures = computed(() => (data.value ? (data.value.failures || []).filter((f) => !hidden.value.has(f.task_id + ':' + (f.kind || '') + ':' + (f.objective || ''))) : []))
+const hide = (f) => { hidden.value = new Set([...hidden.value, f.task_id + ':' + (f.kind || '') + ':' + (f.objective || '')]) }
+async function retry(f) {
+  if (f.what === 'plan') return makePlan()
+  if (f.what === 'artifact' || f.what === 'piece') {
+    const before = new Set(data.value.artifacts.map((a) => a.id))
+    const r = await run(() => api.post(`/preparation/sessions/${props.id}/artifacts`, { kind: f.kind, objective: f.objective || '' }), T('prep.mat.queued'), load)
+    if (r) { hide(f); expect('art-' + f.kind, T('prep.wait.material', { kind: T('prep.kind.' + f.kind) }), (x) => x.artifacts.some((a) => !before.has(a.id)), r.task_id) }
+    return r
+  }
+  if (f.what === 'regenerate') {
+    const r = await run(() => api.post(`/preparation/artifacts/${f.artifact_id}/regenerate`), T('prep.mat.regenerating'), load)
+    if (r) expect('regen-' + f.artifact_id, failureText(f, data.value.artifacts), (x) => x.artifacts.some((y) => y.replaces_id === f.artifact_id), r.task_id)
+    return r
+  }
+  if (f.what === 'evaluate') {
+    const a = (data.value.attempts || []).find((y) => y.id === f.attempt_id)
+    const n = a ? (a.evaluations || []).length : 0
+    const r = await run(() => api.post(`/preparation/attempts/${f.attempt_id}/evaluate`), T('prep.att.evaluating'), load)
+    if (r) expect('eval-' + f.attempt_id, T('prep.wait.evaluation'), (x) => (x.attempts || []).some((y) => y.id === f.attempt_id && (y.evaluations || []).length > n), r.task_id)
+    return r
+  }
 }
 useRefresh(load, { every: 3000, when: () => !!data.value && (researching(data.value.session.research) || waits.value.length > 0) })
 watch(() => props.id, () => { data.value = null; waits.value = []; load() }, { immediate: true })
@@ -95,8 +125,8 @@ async function research(mode) {
 }
 async function makePlan() {
   const was = planBefore()
-  const r = await run(() => api.post(`/preparation/sessions/${props.id}/plan`), T('prep.plan.queued'), null)
-  if (r) expect('plan', T('prep.wait.plan'), (d) => JSON.stringify(d.session.plan || []) !== was)
+  const r = await run(() => api.post(`/preparation/sessions/${props.id}/plan`), T('prep.plan.queued'), load)
+  if (r) expect('plan', T('prep.wait.plan'), (d) => JSON.stringify(d.session.plan || []) !== was, r.task_id)
   return r
 }
 provide('prepActions', { research, makePlan })
@@ -203,6 +233,18 @@ const components = computed(() => (s.value && s.value.components.length ? listed
     <div v-if="waits.length" class="prep-waits" role="status" aria-live="polite">
       <div v-for="w in waits" :key="w.id" class="prep-wait"><span class="spin" aria-hidden="true"></span>{{ w.text }}</div>
     </div>
+    <ul v-if="failures.length" class="prep-fails" :aria-label="$t('prep.fail.label')">
+      <li v-for="f in failures" :key="f.task_id + ':' + (f.kind || '') + ':' + (f.objective || '')" class="callout warn" role="alert">
+        <Icon name="alert" />
+        <div class="grow">
+          <b>{{ failureText(f, data.artifacts) }}</b>
+          <div v-if="f.objective" class="small"><Trunc :text="f.objective" data-notr /></div>
+          <div v-if="f.error" class="small t-secondary" data-notr>{{ f.error }}</div>
+        </div>
+        <button class="sm" @click="retry(f)">{{ $t('prep.fail.retry') }}</button>
+        <button class="sm ghost" @click="hide(f)">{{ $t('prep.fail.hide') }}</button>
+      </li>
+    </ul>
 
     <Tabs id="prep-tabs" class="app-tabs" :model-value="tab" :label="$t('prep.session.tabsLabel')" :items="tabItems" controls="prep-panel" @update:model-value="openTab" />
     <section id="prep-panel" role="tabpanel" :aria-labelledby="'prep-tabs-' + tab">
