@@ -5,6 +5,7 @@ import { t as T } from '../i18n/catalog'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api } from '../api'
 import AiPanel from '../components/AiPanel.vue'
+import ClearSecret from '../components/ClearSecret.vue'
 import MailboxPanel from '../components/MailboxPanel.vue'
 import AccessPanel from '../components/AccessPanel.vue'
 import CardHead from '../components/CardHead.vue'
@@ -529,7 +530,7 @@ onMounted(() => { load(); loadDiscord() })
             </template>
             <template v-if="['auto', 'brave'].includes(s['prep.search.provider'])">
               <label for="f-prep-brave">{{ $t('settings.prep.brave') }}<HelpPop :text="$t('settings.prep.braveHelp')" :label="$t('settings.prep.brave')" /></label>
-              <input id="f-prep-brave" v-model="sec.prep_brave_key" type="password" autocomplete="off" :placeholder="info.secrets.prep_brave_key ? $t('settings.page.savedToChangeIt') : ''" />
+              <div class="set-val secret"><input id="f-prep-brave" v-model="sec.prep_brave_key" type="password" autocomplete="off" :placeholder="info.secrets.prep_brave_key ? $t('settings.page.savedToChangeIt') : ''" /><ClearSecret name="prep_brave_key" :saved="!!info.secrets.prep_brave_key" @cleared="load" /></div>
             </template>
             <label for="f-prep-auto">{{ $t('settings.prep.auto') }}<HelpPop :text="$t('settings.prep.autoHelp')" :label="$t('settings.prep.auto')" /></label>
             <div class="set-val"><ToggleSwitch id="f-prep-auto" v-model="s['prep.auto_research']" :aria-label="$t('settings.prep.auto')" /></div>
@@ -569,7 +570,7 @@ onMounted(() => { load(); loadDiscord() })
             <template #after><Status :tone="tgOn ? 'ok' : 'warn'" :label="tgOn ? $t('settings.page.connected') : $t('settings.page.notSetUpYet2')" /></template>
           </CardHead>
           <div class="kv">
-            <label for="f-tg">{{ $t('settings.page.botToken') }}</label><input id="f-tg" v-model="sec.telegram_bot_token" type="password" autocomplete="off" :placeholder="info.secrets.telegram_bot_token ? $t('settings.page.savedToChangeIt') : $t('settings.page.youGetThisAfter')" />
+            <label for="f-tg">{{ $t('settings.page.botToken') }}</label><div class="set-val secret"><input id="f-tg" v-model="sec.telegram_bot_token" type="password" autocomplete="off" :placeholder="info.secrets.telegram_bot_token ? $t('settings.page.savedToChangeIt') : $t('settings.page.youGetThisAfter')" /><ClearSecret name="telegram_bot_token" :saved="!!info.secrets.telegram_bot_token" @cleared="load" /></div>
             <label for="f-chat">{{ $t('settings.page.chatId') }}</label><input id="f-chat" v-model="s['notify.telegram_chat_id']" :placeholder="$t('settings.page.sendTheBotA')" />
             <label for="f-base">{{ $t('settings.page.linksInNotificationsOpen') }}
               <HelpPop :label="$t('settings.page.linksInNotificationsOpen')"><p>{{ $t('settings.page.theAddressALink') }}</p><p><router-link to="/settings/system/remote">{{ $t('settings.page.remoteAccess') }}</router-link></p></HelpPop></label>
@@ -582,7 +583,7 @@ onMounted(() => { load(); loadDiscord() })
             <template #after><Status :tone="dcState.cls" :label="dcState.text" /></template>
           </CardHead>
           <div class="kv">
-            <label for="f-dc">{{ $t('settings.page.botToken') }}<HelpPop :text="$t('settings.page.createAnApplicationIn')" /></label><input id="f-dc" v-model="sec.discord_bot_token" type="password" autocomplete="off" :placeholder="info.secrets.discord_bot_token ? $t('settings.page.savedToChangeIt') : ''" />
+            <label for="f-dc">{{ $t('settings.page.botToken') }}<HelpPop :text="$t('settings.page.createAnApplicationIn')" /></label><div class="set-val secret"><input id="f-dc" v-model="sec.discord_bot_token" type="password" autocomplete="off" :placeholder="info.secrets.discord_bot_token ? $t('settings.page.savedToChangeIt') : ''" /><ClearSecret name="discord_bot_token" :saved="!!info.secrets.discord_bot_token" @cleared="load" /></div>
             <template v-if="dc && dc.token">
               <label>{{ $t('settings.page.bot') }}<HelpPop v-if="dc.bot && !dc.error" :text="$t('settings.page.aBotCanOnly')" /></label>
               <div class="set-val">
@@ -599,7 +600,7 @@ onMounted(() => { load(); loadDiscord() })
                 <button v-else :disabled="!!dc.error" @click="dcBind">{{ $t('settings.page.linkMyDiscordAccount') }}</button>
               </div>
             </template>
-            <label for="f-dch">{{ $t('settings.page.webhookOptional') }}</label><input id="f-dch" v-model="sec.discord_webhook" type="password" autocomplete="off" :placeholder="info.secrets.discord_webhook ? $t('settings.page.savedToChangeIt') : $t('settings.page.channelSettingsIntegrationsWebhooks')" />
+            <label for="f-dch">{{ $t('settings.page.webhookOptional') }}</label><div class="set-val secret"><input id="f-dch" v-model="sec.discord_webhook" type="password" autocomplete="off" :placeholder="info.secrets.discord_webhook ? $t('settings.page.savedToChangeIt') : $t('settings.page.channelSettingsIntegrationsWebhooks')" /><ClearSecret name="discord_webhook" :saved="!!info.secrets.discord_webhook" @cleared="load" /></div>
           </div>
           <div class="set-actions"><button @click="dcTest"><Icon name="send" />{{ $t('settings.page.sendATestMessage') }}</button><span class="hint">{{ $t('settings.page.saveFirstThenTest2') }}</span></div>
         </div>
@@ -688,7 +689,7 @@ onMounted(() => { load(); loadDiscord() })
     <template v-if="group === 'system'">
       <SetSection id="network" :title="$t('settings.page.networkConnectionOutbound')">
         <template #actions><HelpPop :text="$t('settings.page.howTheProgramReaches')" /></template>
-        <NetworkPanel ref="netPanel" :s="s" :sec="sec" :has-password="!!info.secrets.proxy_password" />
+        <NetworkPanel ref="netPanel" :s="s" :sec="sec" :has-password="!!info.secrets.proxy_password" @changed="load" />
       </SetSection>
       <SetSection id="browser" :title="$t('settings.page.browserCompatibility')">
         <template #actions><HelpPop :text="$t('settings.page.byDefaultThePrograms')" /></template>

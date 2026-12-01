@@ -810,6 +810,7 @@
  "server.messages.newEmailReceived": "Nouveau courriel reçu",
  "server.messages.newHighScoringPostings": "{p0} nouvelles annonces bien notées",
  "server.messages.noBackupServiceSet": "Aucun service de secours défini. Quand le quota s’épuise, les tâches qui ont besoin de l’IA attendent la réinitialisation de la limite. Vous pouvez ajouter un secours dans Paramètres → Comptes et connexions → Service d’IA.",
+ "server.messages.noCreditLeft": "Plus de crédit sur le compte",
  "server.messages.noNewPostings": "Aucune nouvelle annonce.",
  "server.messages.noNewTaskWill": "Aucune nouvelle tâche ne sera lancée. Le programme peut être fermé ou redémarré maintenant ; la file reprend quand il est relancé.",
  "server.messages.notCompleted": "{p0} non terminées",

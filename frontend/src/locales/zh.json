@@ -1306,7 +1306,15 @@
       "simpleTasksModel": " · 简单任务 {model}",
       "apiKey": "API key",
       "inParens": "（{p0}）",
-      "signOutAsk": "退出 ChatGPT 登录？再次使用时需要在 OpenAI 的页面重新登录。"
+      "signOutAsk": "退出 ChatGPT 登录？再次使用时需要在 OpenAI 的页面重新登录。",
+      "why": {
+        "credit": "这个账号供此类调用的余额（credit）已用完。对 Claude 订阅来说，这是供程序调用的那部分额度，和 5 小时额度、每周额度不是一回事，可在 Claude 账号的用量页查看。",
+        "limit": "它的用量额度已用完。",
+        "rate": "短时间内请求过多。",
+        "login": "它的登录或密钥没有被接受。",
+        "connection": "连不上它，或它返回了错误。"
+      },
+      "noFigureSince": "{p0} 之后没有新的读数，这个额度窗口此后已重置。"
     },
     "mailbox": {
       "connected": "已连接",
@@ -1582,6 +1590,11 @@
       "braveHelp": "与其他密钥一样保存；搜索词会发送给 Brave。",
       "auto": "自动研究新邀请",
       "autoHelp": "收到面试或测评邀请时，自动开始对这一轮做快速研究。关闭时由你手动开始。"
+    },
+    "secret": {
+      "clear": "清除",
+      "clearAsk": "清除这里已保存的内容？它无法显示也无法恢复，之后需要重新填写。",
+      "cleared": "已清除"
     }
   },
   "files": {

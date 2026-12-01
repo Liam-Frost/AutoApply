@@ -3,6 +3,7 @@ import { t as T } from '../i18n/catalog'
 // Which AI service does the work. Each service keeps its own settings; "save and use this" switches to it.
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
+import ClearSecret from './ClearSecret.vue'
 import { ask, run, toast } from '../ui'
 import { clockOf, dateTimeOf } from '../i18n/format'
 import { mayLeave, same, useUnsaved } from '../dirty'
@@ -164,6 +165,11 @@ async function loadQuota(refresh) {
   quotaBusy.value = false
 }
 const saveQuota = () => run(() => api.put('/llm/quota', { warn_percent: quota.value.warn_percent, warn_balance: quota.value.warn_balance, notify: quota.value.notify }), T('settings.ai.saved'), (r) => (quota.value = r))
+const past = (w) => !!w.resets_at && w.resets_at * 1000 < Date.now()      // (a window that has reset since it was read says nothing about now)
+const WHY = { credit: () => T('settings.ai.why.credit'), limit: () => T('settings.ai.why.limit'), rate: () => T('settings.ai.why.rate'), login: () => T('settings.ai.why.login'),
+  connection: () => T('settings.ai.why.connection') }
+const whyText = (c) => (WHY[c.kind] ? WHY[c.kind]() : '')      // (what took the service out, in the applicant's language; the service's own words are shown under it)
+const tokenCleared = async () => { emit('changed'); await load(pick.value); await loadFo() }      // (the sign-in shown is now the command line's own)
 const winTone = (w) => (w.blocked || w.used >= 100 ? 'out' : w.used >= quota.value.warn_percent ? 'low' : '')
 const resetAt = (ts) => {      // "01:36" today, "Nov 18 22:36" on another day: figures only, the words around them are in the template
   if (!ts) return ''
@@ -207,7 +213,7 @@ onMounted(async () => { await load(); await loadFo(); loadQuota(false) })
           <label>{{ $t('settings.ai.mainModel') }}<HelpPop :text="$t('settings.ai.theAgentThatWorks')" /></label><ModelPick v-model="props.s['llm.model']" :models="models" :loading="loadingModels" />
           <label>{{ $t('settings.ai.modelForSimpleTasks') }}<HelpPop :text="$t('settings.ai.forSmallTasksLike')" /></label><ModelPick v-model="props.s['llm.small_model']" :models="models" :loading="loadingModels" />
           <label>{{ $t('settings.ai.thinkingDepth') }}</label><AaSelect v-model="props.s['llm.effort']"><option value="low">{{ $t('settings.ai.lowFast') }}</option><option value="medium">{{ $t('settings.ai.medium') }}</option><option value="high">{{ $t('settings.ai.high') }}</option><option value="xhigh">{{ $t('settings.ai.highestSlow') }}</option></AaSelect>
-          <label>{{ $t('settings.ai.longLivedTokenOptional') }}<HelpPop :text="$t('settings.ai.signInsExpireFor')" /></label><input v-model="props.sec.claude_oauth_token" type="password" autocomplete="off" :aria-label="$t('settings.ai.longLivedTokenOptional')" :placeholder="props.secrets.claude_oauth_token ? $t('settings.ai.savedToChangeIt') : ''" />
+          <label>{{ $t('settings.ai.longLivedTokenOptional') }}<HelpPop :text="$t('settings.ai.signInsExpireFor')" /></label><div class="set-val secret"><input v-model="props.sec.claude_oauth_token" type="password" autocomplete="off" :aria-label="$t('settings.ai.longLivedTokenOptional')" :placeholder="props.secrets.claude_oauth_token ? $t('settings.ai.savedToChangeIt') : ''" /><ClearSecret name="claude_oauth_token" :saved="!!props.secrets.claude_oauth_token" @cleared="tokenCleared" /></div>
         </div>
         <p v-if="!guide" class="set-note">{{ $t('settings.ai.afterChangingTheModel') }}</p>
       </template>
@@ -276,14 +282,14 @@ onMounted(async () => { await load(); await loadFo(); loadQuota(false) })
           <span class="meta">{{ $t('settings.ai.primary') }}</span>
           <div>
             <div class="chain-name"><Trunc class="t-primary" :text="fo.chain[0].name" /><Trunc class="t-meta" data-notr :text="fo.chain[0].model + (fo.chain[0].small_model && fo.chain[0].small_model !== fo.chain[0].model ? $t('settings.ai.simpleTasksModel', { model: fo.chain[0].small_model }) : '')" /></div>
-            <div v-if="fo.chain[0].state === 'cooling'" class="chain-warn">{{ $t('settings.ai.pausedForNowWill', { p0: hhmm(fo.chain[0].until) }) }}</div>
+            <div v-if="fo.chain[0].state === 'cooling'" class="chain-warn">{{ $t('settings.ai.pausedForNowWill', { p0: hhmm(fo.chain[0].until) }) }} {{ whyText(fo.chain[0]) }}<div v-if="fo.chain[0].reason" class="t-meta" data-notr>{{ fo.chain[0].reason }}</div></div>
             <div v-if="quotaOf(fo.chain[0].provider)" class="quota">
               <template v-for="q in [quotaOf(fo.chain[0].provider)]" :key="q.provider">
                 <div v-if="!q.supported" class="t-meta">{{ q.note }}</div>
                 <div v-else-if="q.error" class="t-meta">{{ $t('settings.ai.couldntCheckUsageThis') }}</div>
                 <div v-else-if="q.pending" class="t-meta">{{ q.note }}</div>
-                <div v-for="w in q.windows || []" :key="w.key" class="qrow"><span class="lab">{{ w.label }}</span><span class="track"><span class="fill" :class="winTone(w)" :style="{ width: Math.min(100, w.used || 0) + '%' }"></span></span>
-                  <span class="val"><template v-if="w.blocked || w.used >= 100">{{ $t('settings.ai.usedUp') }}</template><template v-else>{{ $t('settings.ai.used', { p0: w.used }) }}</template><span v-if="w.resets_at" class="muted">{{ $t('settings.ai.resets', { p0: resetAt(w.resets_at) }) }}</span></span></div>
+                <div v-for="w in q.windows || []" :key="w.key" class="qrow"><span class="lab">{{ w.label }}</span><span class="track"><span class="fill" :class="winTone(w)" :style="{ width: (past(w) ? 0 : Math.min(100, w.used || 0)) + '%' }"></span></span>
+                  <span class="val"><span v-if="past(w)" class="muted">{{ $t('settings.ai.noFigureSince', { p0: resetAt(q.checked_at) }) }}</span><template v-else><template v-if="w.blocked || w.used >= 100">{{ $t('settings.ai.usedUp') }}</template><template v-else>{{ $t('settings.ai.used', { p0: w.used }) }}</template><span v-if="w.resets_at" class="muted">{{ $t('settings.ai.resets', { p0: resetAt(w.resets_at) }) }}</span></template></span></div>
                 <div v-for="b in q.balances || []" :key="b.currency" class="t-secondary">{{ $t('settings.ai.balance') }} <b class="num">{{ b.amount.toFixed(2) }} {{ b.currency }}</b></div>
               </template>
             </div>
@@ -301,14 +307,14 @@ onMounted(async () => { await load(); await loadFo(); loadQuota(false) })
               <ModelPick v-model="b.small_model" :models="foModels[b.provider] || []" :allow-empty="$t('settings.ai.simpleTasksUseThis')" />
             </div>
             <div v-if="!usable(candidates.find((p) => p.key === b.provider) || {})" class="chain-warn">{{ $t('settings.ai.thisProviderIsntSet') }}</div>
-            <div v-else-if="stateOf(b) && stateOf(b).state === 'cooling'" class="chain-warn">{{ $t('settings.ai.pausedForNowWill', { p0: hhmm(stateOf(b).until) }) }}</div>
+            <div v-else-if="stateOf(b) && stateOf(b).state === 'cooling'" class="chain-warn">{{ $t('settings.ai.pausedForNowWill', { p0: hhmm(stateOf(b).until) }) }} {{ whyText(stateOf(b)) }}<div v-if="stateOf(b).reason" class="t-meta" data-notr>{{ stateOf(b).reason }}</div></div>
             <div v-if="quotaOf(b.provider)" class="quota">
               <template v-for="q in [quotaOf(b.provider)]" :key="q.provider">
                 <div v-if="!q.supported" class="t-meta">{{ q.note }}</div>
                 <div v-else-if="q.error" class="t-meta">{{ $t('settings.ai.couldntCheckUsageThis') }}</div>
                 <div v-else-if="q.pending" class="t-meta">{{ q.note }}</div>
-                <div v-for="w in q.windows || []" :key="w.key" class="qrow"><span class="lab">{{ w.label }}</span><span class="track"><span class="fill" :class="winTone(w)" :style="{ width: Math.min(100, w.used || 0) + '%' }"></span></span>
-                  <span class="val"><template v-if="w.blocked || w.used >= 100">{{ $t('settings.ai.usedUp') }}</template><template v-else>{{ $t('settings.ai.used', { p0: w.used }) }}</template><span v-if="w.resets_at" class="muted">{{ $t('settings.ai.resets', { p0: resetAt(w.resets_at) }) }}</span></span></div>
+                <div v-for="w in q.windows || []" :key="w.key" class="qrow"><span class="lab">{{ w.label }}</span><span class="track"><span class="fill" :class="winTone(w)" :style="{ width: (past(w) ? 0 : Math.min(100, w.used || 0)) + '%' }"></span></span>
+                  <span class="val"><span v-if="past(w)" class="muted">{{ $t('settings.ai.noFigureSince', { p0: resetAt(q.checked_at) }) }}</span><template v-else><template v-if="w.blocked || w.used >= 100">{{ $t('settings.ai.usedUp') }}</template><template v-else>{{ $t('settings.ai.used', { p0: w.used }) }}</template><span v-if="w.resets_at" class="muted">{{ $t('settings.ai.resets', { p0: resetAt(w.resets_at) }) }}</span></template></span></div>
                 <div v-for="bal in q.balances || []" :key="bal.currency" class="t-secondary">{{ $t('settings.ai.balance') }} <b class="num">{{ bal.amount.toFixed(2) }} {{ bal.currency }}</b></div>
               </template>
             </div>

@@ -670,7 +670,8 @@ class Desk:
             # the applicant's setting: a résumé written just now is looked at by them before it goes out
             self.mode = "prepare"
             said += (" The applicant has set that they look at a résumé written just now before it goes out: finish the application with it, "
-                     "do not send it in this run, and report `ready`.")
+                     "do not send it in this run, and report `ready`. The program then shows them the application with the résumé and takes their "
+                     "approval itself: that is not a question to put to them.")
         return said
 
     def mail(self, minutes: int = 15, about: str = "") -> str:

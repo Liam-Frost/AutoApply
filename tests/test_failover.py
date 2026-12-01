@@ -220,3 +220,40 @@ def test_backup_test_result_is_one_plain_sentence_with_the_details_folded(two_se
     q = TestClient(app).get("/api/llm/quota").json()
     assert [s["provider"] for s in q["services"]] == ["claude_subscription", "deepseek", "chatgpt"] and q["warn_percent"] == 80
     assert TestClient(app).put("/api/llm/quota", json={"warn_percent": 90, "notify": False}).json()["warn_percent"] == 90
+
+
+def test_an_account_out_of_credit_is_said_to_be_that_and_is_not_asked_again_every_two_minutes(two_services, monkeypatch):
+    """What happened on a real day: the subscription answered "Credit balance is too low" to every call. It was taken for
+    a passing failure (asked again every two minutes), the notification said "cannot connect", and the settings page gave
+    no reason beside two usage bars read ten days before."""
+    import time
+
+    from autoapply import llm, llm_sdk
+
+    monkeypatch.setattr(llm_sdk, "call", lambda *a, **k: (_ for _ in ()).throw(llm_sdk.SDKError("Credit balance is too low")))
+    with pytest.raises(llm.LLMUnavailable, match="no credit left"):
+        llm._sdk("hi", small=True, system=None, effort=None)
+
+    t = two_services
+    t["behaviour"]["claude_subscription"] = llm.LLMUnavailable("Claude subscription has no credit left for use by a program: Credit balance is too low")
+    assert llm.text("hi") == "reply from deepseek"
+    assert llm._down["claude_subscription|"][0] - time.time() > 25 * 60
+    st = llm.failover_status()[0]
+    assert st["state"] == "cooling" and st["kind"] == "credit" and "Credit balance is too low" in st["reason"]
+    assert ("原因", "账号余额（credit）已用完") in t["sent"][0].fields
+    assert [llm.why_kind(w) for w in ("usage limit reached: resets 3pm", "429 rate limit", "login is not usable", "connection reset")] == ["limit", "rate", "login", "connection"]
+
+
+def test_a_stored_token_can_be_removed(app_env):
+    """A key pasted into the field of the subscription's long-lived token could not be taken out again: the page only
+    ever sent what was typed. An empty value removes what is stored."""
+    from fastapi.testclient import TestClient
+
+    from autoapply import secrets
+    from autoapply.api.main import app
+
+    client = TestClient(app)
+    assert client.put("/api/settings", json={"settings": {}, "secrets": {"claude_oauth_token": "sk-not-a-token"}}).status_code == 200
+    assert secrets.get(secrets.CLAUDE_OAUTH_TOKEN) == "sk-not-a-token" and client.get("/api/settings").json()["secrets"]["claude_oauth_token"] is True
+    assert client.put("/api/settings", json={"settings": {}, "secrets": {"claude_oauth_token": ""}}).status_code == 200
+    assert secrets.get(secrets.CLAUDE_OAUTH_TOKEN) is None and client.get("/api/settings").json()["secrets"]["claude_oauth_token"] is False

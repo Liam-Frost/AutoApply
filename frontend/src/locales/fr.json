@@ -1306,7 +1306,15 @@
       "simpleTasksModel": " · tâches simples : {model}",
       "apiKey": "Clé d’API",
       "inParens": " ({p0})",
-      "signOutAsk": "Se déconnecter de ChatGPT ? Pour l’utiliser de nouveau, vous vous reconnecterez sur la page d’OpenAI."
+      "signOutAsk": "Se déconnecter de ChatGPT ? Pour l’utiliser de nouveau, vous vous reconnecterez sur la page d’OpenAI.",
+      "why": {
+        "credit": "Le compte n’a plus de crédit pour cet usage. Pour un abonnement Claude, il s’agit du crédit destiné aux programmes : il est distinct des quotas de 5 heures et hebdomadaire, et figure sur la page d’utilisation de votre compte Claude.",
+        "limit": "Son quota d’utilisation est atteint.",
+        "rate": "Trop de requêtes en peu de temps.",
+        "login": "Sa connexion ou sa clé n’a pas été acceptée.",
+        "connection": "Il est injoignable ou a répondu par une erreur."
+      },
+      "noFigureSince": "Aucun chiffre depuis {p0} ; cette période a été réinitialisée depuis."
     },
     "mailbox": {
       "connected": "Connecté",
@@ -1582,6 +1590,11 @@
       "braveHelp": "Conservée comme vos autres clés ; les requêtes sont envoyées à Brave.",
       "auto": "Rechercher automatiquement les nouvelles invitations",
       "autoHelp": "À l’arrivée d’une invitation à un entretien ou à une évaluation, une recherche rapide de l’étape démarre seule. Désactivé : vous la lancez."
+    },
+    "secret": {
+      "clear": "Supprimer",
+      "clearAsk": "Supprimer ce qui est enregistré ici ? Cela ne peut être ni affiché ni récupéré ; il faudra le saisir à nouveau.",
+      "cleared": "Supprimé"
     }
   },
   "files": {

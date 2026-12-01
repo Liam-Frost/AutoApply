@@ -810,6 +810,7 @@
  "server.messages.newEmailReceived": "Said by the program (messages.py).",
  "server.messages.newHighScoringPostings": "Said by the program (messages.py). {p0} are values it fills in.",
  "server.messages.noBackupServiceSet": "Said by the program (messages.py).",
+ "server.messages.noCreditLeft": "Notification 'switched to the backup AI service', value of the field 'Reason': the service answered that the account's credit balance is too low.",
  "server.messages.noNewPostings": "Said by the program (messages.py).",
  "server.messages.noNewTaskWill": "Said by the program (messages.py).",
  "server.messages.notCompleted": "Said by the program (messages.py). {p0} are values it fills in.",

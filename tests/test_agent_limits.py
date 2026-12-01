@@ -275,7 +275,7 @@ def test_a_resume_for_the_posting_is_written_when_the_agent_asks_and_the_applica
     assert "'Alex_Resume_Acme.pdf'" in said and desk.hands.files["Alex_Resume_Acme.pdf"] and d.mode == "auto" and "do not send" not in said
     db.set_setting("tailor.review", True)             # the applicant looks at a new one first: this run does not send
     said = d.tailor_resume()
-    assert "do not send it in this run" in said and d.mode == "prepare" and "does not send" in d.sending("Submit")
+    assert "do not send it in this run" in said and "not a question to put to them" in said and d.mode == "prepare" and "does not send" in d.sending("Submit")
 
 def test_attachment_readback_survives_new_desk(desk, tmp_path):
     import hashlib
