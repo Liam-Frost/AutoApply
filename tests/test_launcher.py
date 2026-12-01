@@ -290,3 +290,50 @@ def test_a_restart_can_be_asked_for_from_outside_the_menu(app_env, monkeypatch):
     asked.parent.mkdir(parents=True, exist_ok=True)
     asked.write_text("x", encoding="utf-8")
     assert tray.asked_to_restart() is True and calls == [1] and not asked.exists()
+
+
+def test_a_busy_server_is_up_when_its_health_answers_and_an_older_one_by_its_overview(app_env, monkeypatch):
+    """A new release looked dead to the tray: it asked /api/overview with two seconds to answer, a busy instance took
+    two to three, and the restart went back to the release before - again on every restart. The tray asks /api/health,
+    which does no work; a release from before it (404) is asked for its overview."""
+    import time
+
+    from fastapi.testclient import TestClient
+
+    from autoapply import launcher as L
+    from autoapply.api.main import app
+
+    seen = []
+
+    def serve(health: bool):
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                seen.append(self.path)
+                if self.path == "/api/health" and not health:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                if self.path == "/api/overview":
+                    time.sleep(2.5)                      # (as long as the busy instance took)
+                body = b"{}"
+                self.send_response(200)
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        return srv
+
+    new, old = serve(True), serve(False)
+    try:
+        assert L.Server(new.server_address[1]).up() and seen == ["/api/health"]
+        assert L.Server(old.server_address[1]).up() and seen[1:] == ["/api/health", "/api/overview"]
+    finally:
+        new.shutdown()
+        old.shutdown()
+    monkeypatch.setenv("AUTOAPPLY_WORKER_ID", "w-1")
+    assert TestClient(app).get("/api/health").json() == {"ok": True, "worker": "w-1"}

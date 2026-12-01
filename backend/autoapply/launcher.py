@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -28,6 +29,9 @@ from . import config, db
 
 log = logging.getLogger("autoapply.launcher")
 NAME = "AutoApply"
+# A server that is starting, or busy with its work, answers slowly: what it is given to come up and to answer.
+HEALTH_TIMEOUT = 10        # seconds for one answer
+START_DEADLINE = 180       # seconds for a started server to answer (a new release compiles its files on its first start)
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # this computer only: never through a proxy
 
 TEXT = {
@@ -180,8 +184,20 @@ class Server:
         OPENER.open(req, timeout=6).close()
 
     def up(self) -> bool:
+        """Whether the server answers. Asked of /api/health, which does no work: /api/overview counts everything and
+        takes seconds on a busy instance, and a two-second limit on it once made a healthy new release look dead - a
+        restart then went back to the release before, again on every restart. A release from before /api/health
+        (404) is asked for its overview instead."""
         try:
-            self.get("/api/overview", timeout=2)
+            self.get("/api/health", timeout=HEALTH_TIMEOUT)
+            return True
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                return False
+        except Exception:  # noqa: BLE001
+            return False
+        try:
+            self.get("/api/overview", timeout=HEALTH_TIMEOUT)
             return True
         except Exception:  # noqa: BLE001
             return False
@@ -454,7 +470,7 @@ class Launcher:
             self.attached = False
             self.started_at = time.time()
             self.server.start(candidate or self.release, standby=candidate is not None)
-            deadline = time.monotonic() + 60
+            deadline = time.monotonic() + START_DEADLINE
             while not self.server.up():
                 if not self.server.owned or time.monotonic() >= deadline:
                     raise RuntimeError("Updated AutoApply server did not become healthy")
@@ -542,9 +558,9 @@ class Launcher:
             db.set_setting("runtime.active_workers", [old.worker] if old.owned else [])
 
     def _wait_healthy(self, server: Server) -> None:
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + START_DEADLINE
         while server.owned and time.monotonic() < deadline:
-            if server.up() and server.get("/api/queue")["release"]["worker"] == server.worker:
+            if server.up() and server.get("/api/queue", timeout=HEALTH_TIMEOUT)["release"]["worker"] == server.worker:
                 return
             time.sleep(1)
         raise RuntimeError("Candidate AutoApply service did not become healthy")
@@ -643,7 +659,7 @@ class Launcher:
                 try:
                     self.server.preflight(candidate)
                     self.server.start(candidate)
-                    deadline = time.monotonic() + 60
+                    deadline = time.monotonic() + START_DEADLINE
                     while not self.server.up():
                         if not self.server.owned or time.monotonic() >= deadline:
                             raise RuntimeError("the staged release did not become healthy")
@@ -673,7 +689,7 @@ class Launcher:
         threading.Thread(target=self._loop, daemon=True, name="launcher-status").start()
         if open_page:
             def when_up() -> None:
-                for _ in range(90):
+                for _ in range(START_DEADLINE):
                     if self.server.up():
                         self.open_page()
                         return
