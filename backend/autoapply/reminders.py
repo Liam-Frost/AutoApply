@@ -13,11 +13,12 @@ from .say import say as T
 
 import logging
 import re
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from . import alarms, db, messages, notify
-from .models import EVENT_FOLLOWUPS, Application, Contact, Todo, now
+from . import alarms, clock, db, messages, notify, recruitment
+from .models import EVENT_FOLLOWUPS, Application, Contact, MailEvent, Notification, PrepSession, RecruitmentRound, Task, Todo, now
 
 log = logging.getLogger("autoapply.reminders")
 
@@ -87,7 +88,7 @@ def redate(todo_id: int, w: dict[str, Any]) -> bool:
         return False
     with db.session() as s:
         t = s.get(Todo, todo_id)
-        if t is None or t.status != "open" or (t.payload or {}).get("date_by") == "user":
+        if t is None or t.status != "open" or (t.payload or {}).get("date_by") == "user" or t.round_id is not None:
             return False
         had = t.due_at
         p = {**(t.payload or {}), **facts}
@@ -107,77 +108,345 @@ def _ref(application_id: int, category: str) -> str:
     return f"followup:{application_id}:{category}"
 
 
-def from_mail(application_id: int, title: str, category: str, event: str, summary: str, asks: dict[str, Any] | None, message_id: str) -> int | None:
-    """What a mail about an application asks of the applicant, as a card with its date. Returns the card's id.
+@dataclass
+class MailFollowup:
+    todo_id: int
+    category: str
+    message_id: str
+    due: datetime | None
+    date_only: bool
+    first_date: bool
+    moved: bool
+    created: bool
 
-    One card per application and kind of thing (its interview, its assessment): a mail that moves the date moves the
-    card; a mail that calls it off closes the card; a reminder changes nothing."""
-    if category not in ASKS:
-        return None
-    ref = _ref(application_id, category)
-    if event == "cancelled":
-        # (called off: kept as that - closed is also what a done one is, and nothing is asked about one called off: checkin.py)
-        with db.session() as s:
-            for t in s.query(Todo).filter_by(kind=KIND, ref=ref, status="open"):
-                t.payload = {**(t.payload or {}), "cancelled": True}
-        notify.close_todos(KIND, ref)
-        return None
+
+def _close_item(item: Todo, *, cancelled: bool = False) -> None:
+    if cancelled:
+        item.payload = {**(item.payload or {}), "cancelled": True, "recruitment_event_status": "cancelled"}
+    else:
+        item.payload = {**(item.payload or {}), "recruitment_event_status": "completed"}
+    if item.status == "open":
+        item.status, item.done_at = "done", now()
+    item.snoozed_until = None
+
+
+def _keep_schedule(t: Todo, payload: dict[str, Any], due: datetime | None, source: str, source_id: str = "") -> None:
+    old = t.payload or {}
+    old_start = t.due_at.isoformat() if t.due_at is not None else None
+    new_start = due.isoformat() if due is not None else None
+    if old_start and (old_start != new_start or old.get("end_at", "") != payload.get("end_at", "")):
+        payload["schedule_history"] = [*(old.get("schedule_history") or []), {
+            "start": old_start, "end": old.get("end_at"), "zone": old.get("due_zone"),
+            "new_start": new_start, "new_end": payload.get("end_at"), "source": source,
+            "source_id": source_id or None, "at": now().isoformat(),
+        }]
+    t.payload = payload
+    if t.due_at != due:
+        t.due_at, t.snoozed_until = due, None
+
+
+def _mail_items(s: Any, ref: str, round_id: int | None, category: str, event: str, event_key: str, cancel_scope: str) -> list[Todo]:
+    query = s.query(Todo).filter(Todo.kind == KIND)
+    if round_id is None:
+        return query.filter(Todo.ref == ref, Todo.status == "open").order_by(Todo.id).all()
+    candidates = query.filter(Todo.round_id == round_id).order_by(Todo.id).all()
+    if cancel_scope == "round" or event == "completed":
+        return candidates
+    tracking = event_key.startswith("scheduling:")
+    candidates = [t for t in candidates if (t.payload or {}).get("category") == category
+                  and bool((t.payload or {}).get("tracking_only")) == tracking]
+    if event_key:
+        matched = [t for t in candidates if (t.payload or {}).get("event_key") == event_key]
+        if matched:
+            return matched
+        if len(candidates) == 1 and event in ("changed", "cancelled", "confirmed", "schedule_confirmation") and not (candidates[0].payload or {}).get("event_key"):
+            return candidates
+        return []
+    unkeyed = [t for t in candidates if not (t.payload or {}).get("event_key")]
+    return candidates if len(candidates) <= 1 else unkeyed
+
+
+def store_from_mail(
+    s: Any, application_id: int, title: str, category: str, event: str, summary: str,
+    asks: dict[str, Any] | None, message_id: str, *, round_id: int | None = None,
+    event_key: str = "", cancel_scope: str = "event", confirm_date: bool = False, source_mail_id: str | None = None,
+) -> tuple[int | None, MailFollowup | None]:
+    """Store mail and its follow-up in the caller's transaction. Deliver effects after it commits."""
+    if category not in ASKS and event not in ("cancelled", "completed"):
+        return None, None
+    if round_id is not None:
+        row = s.get(RecruitmentRound, round_id)
+        if row is None or row.application_id != application_id:
+            raise ValueError("the recruitment round does not belong to this application")
+        application = s.get(Application, application_id)
+        if application and recruitment.lifecycle_of(application, has_rounds=True) in recruitment.TERMINAL and event not in ("cancelled", "completed"):
+            return None, None
+    signal_at = s.query(MailEvent.received_at).filter(MailEvent.message_id == source_mail_id).scalar() if source_mail_id else None
+    tracking_only = bool((asks or {}).get("tracking_only"))
+    if tracking_only and round_id is not None:
+        event_key = "scheduling:" + (event_key or "request")
+    ref = _ref(application_id, category) if round_id is None else f"round:{round_id}:{category}:{event_key}"
+    candidates = _mail_items(s, ref, round_id, category, event, event_key, cancel_scope)
+    if event not in ("cancelled", "completed") and round_id is not None:
+        candidates = [t for t in candidates if bool((t.payload or {}).get("tracking_only")) == tracking_only]
+    if event in ("cancelled", "completed"):
+        if cancel_scope == "round" or event == "completed" or round_id is None or len(candidates) == 1:
+            for t in candidates:
+                if event == "completed" and (t.payload or {}).get("cancelled"):
+                    continue
+                was_cancelled = bool((t.payload or {}).get("cancelled"))
+                _close_item(t, cancelled=event == "cancelled")
+                if round_id is not None and event == "cancelled" and not was_cancelled and t.due_at is not None and not (t.payload or {}).get("tracking_only"):
+                    recruitment.audit(s, row, "event_cancelled", source="mail", at=signal_at, source_mail_id=source_mail_id,
+                                      after={"id": t.id, "start": t.due_at.isoformat()})
+        return None, None
+
     asks = asks or {}
     due, facts = due_of(asks)
     action = str(asks.get("action") or "").strip()[:300]
     body = "\n".join(x for x in (action, T("server.reminders.theTimeAsThe", p0=str(asks['due_text']).strip()[:200]) if asks.get("due_text") else "", summary) if x)
     payload: dict[str, Any] = {"application_id": application_id, "message_id": message_id, "category": category}
-    if due is not None:      # (a later mail that names no date - the meeting's invitation - leaves what is known of the date as it is)
-        payload.update(facts, due_text=str(asks.get("due_text") or "")[:200], _when_seen=True)
     links = list(asks.get("links") or [])
-    if links:      # where it leads: one link is that; of several, the applicant chooses (the calendar lists them) - never guessed
+    if tracking_only:
+        payload["tracking_only"] = True
+    if links:
         payload["links"] = links
+    if event_key:
+        payload["event_key"] = event_key
+    t = candidates[0] if len(candidates) == 1 else None
+    if round_id is None and candidates:
+        t = candidates[0]
+    if round_id is not None and t is None and (len(candidates) > 1 or event == "reminder"):
+        return None, None
+    reopen = False
+    if t is not None and t.status != "open":
+        old = t.payload or {}
+        reopen = (bool(old.get("cancelled") or old.get("recruitment_inactive")) and bool(due)
+                  and old.get("recruitment_event_status") not in ("completed", "missed")
+                  and event in ("changed", "confirmed", "schedule_confirmation", "new"))
+        if not reopen:
+            return t.id, None
+    if t is not None and event == "reminder" and not due:
+        return t.id, None
+    old = dict(t.payload or {}) if t is not None else {}
+    old_date = t.due_at if t is not None else None
+    has_date = t is not None and t.due_at is not None
+    period_repeat = has_date and facts.get("due_from") == "period" and event != "changed"
+    preserve_user_date = round_id is not None and old.get("date_by") == "user" and not confirm_date
+    if due is not None and (period_repeat or preserve_user_date):
+        due, body = None, ""
+    if due is not None:
+        payload.update(facts, due_text=str(asks.get("due_text") or "")[:200], _when_seen=True)
+        if round_id is not None and not tracking_only:
+            payload.update(recruitment_event_status="scheduled", cancelled=False, date_by="user" if confirm_date else "mail",
+                           recruitment_event="meeting" if category == "interview" else "deadline",
+                           original_timezone=str(asks.get("due_zone") or "") or None, original_time=str(asks.get("due") or ""))
+    if len(links) == 1 and old.get("link_by") != "user":
+        payload["link"] = links[0]["url"]
+    first_date = due is not None and not has_date
+    moved = due is not None and has_date and due != t.due_at
+    created = t is None
+    if created:
+        payload.setdefault("due_text", "")
+        payload.setdefault("date_only", False)
+        t = Todo(kind=KIND, ref=ref, title=f"{title}：{messages.mail_label(category, 'new')[1]}", body=body,
+                 payload=payload, due_at=due, round_id=round_id)
+        s.add(t)
+        s.flush()
+    else:
+        t.body = body or t.body
+        if due is not None and reopen:
+            t.status, t.done_at = "open", None
+            payload["recruitment_inactive"] = False
+        _keep_schedule(t, {**old, **payload}, due if due is not None else t.due_at, "mail", message_id)
+    if round_id is not None and not tracking_only and due is not None:
+        if first_date or moved or old.get("end_at", "") != facts.get("end_at", ""):
+            recruitment.audit(s, row, "event_rescheduled" if has_date else "event_scheduled", source="mail", at=signal_at, source_mail_id=source_mail_id,
+                              before={"start": old_date.isoformat() if old_date else None, "end": old.get("end_at")},
+                              after={"id": t.id, "start": due.isoformat(), "end": facts.get("end_at")})
+        # A booked meeting no longer needs the separate scheduling-request action.
+        if category == "interview":
+            for pending in s.query(Todo).filter(Todo.round_id == round_id, Todo.kind == KIND, Todo.status == "open"):
+                if pending.id != t.id and (pending.payload or {}).get("tracking_only"):
+                    _close_item(pending)
+    return t.id, MailFollowup(t.id, category, message_id, due, bool(payload.get("date_only")), first_date, moved, created)
+
+
+def deliver_mail_followup(effect: MailFollowup | None) -> None:
+    """Apply reminder, preparation and reply side effects after the follow-up is committed."""
+    if effect is None:
+        return
     with db.session() as s:
-        t = s.query(Todo).filter_by(kind=KIND, ref=ref, status="open").first()
-        if t is not None:
-            if event == "reminder" and not due:
-                return t.id
-            # A date worked out from a period ("14 days to complete it") is counted from the invitation. A later mail that
-            # repeats the period - a reminder to do it - does not start it again: the date the card has stays. (A change of
-            # terms the employer announces - event "changed" - and a date a mail states outright do move it.)
-            if due is not None and t.due_at is not None and facts.get("due_from") == "period" and event != "changed":
-                due, body = None, ""
-                payload = {k: v for k, v in payload.items() if k in ("application_id", "message_id", "category", "links")}
-            old = dict(t.payload or {})
-            t.body, t.payload = body or t.body, {**old, **payload}
-            if len(links) == 1 and old.get("link_by") != "user":
-                t.payload = {**t.payload, "link": links[0]["url"]}
-            first_date = due is not None and t.due_at is None
-            moved = bool(due and t.due_at is not None and due != t.due_at)
-            if due and due != t.due_at:
-                t.due_at, t.snoozed_until = due, None      # a new date from the employer: it is shown again (its reminders move with it)
-            # (the same date said once more - a reminder - leaves a card that was put off where the applicant put it)
-            tid, existing = t.id, True
-        else:
-            payload.setdefault("due_text", "")
-            payload.setdefault("date_only", False)
-            t = Todo(kind=KIND, ref=ref, title=f"{title}：{messages.mail_label(category, 'new')[1]}", body=body,
-                     payload={**payload, "link": links[0]["url"]} if len(links) == 1 else payload, due_at=due)
-            s.add(t)
-            s.flush()
-            tid, existing, first_date, moved = t.id, False, due is not None, False      # (no notice here: the mail itself was just announced)
-    if first_date:      # a date for the first time: the reminders of its kind (a moved date keeps the ones it has, and they move with it)
-        alarms.give_defaults(f"todo:{tid}", category, due, bool(payload.get("date_only")))
-    if category in EVENT_FOLLOWUPS and due is not None and (first_date or moved):
-        # an interview, an assessment's deadline: a date on the calendar, not a task - its arrival (or its new time) is a
-        # notice on the to-do page
-        alarms.announce(f"todo:{tid}", due.isoformat(timespec="minutes"))
-    if existing:
-        return tid
-    if category in EVENT_FOLLOWUPS:      # a new round: its preparation starts by itself when the applicant asked for that
+        item = s.get(Todo, effect.todo_id)
+        if item is None or item.status != "open" or (item.payload or {}).get("recruitment_inactive"):
+            return
+        tracking_only = bool((item.payload or {}).get("tracking_only"))
+    ref = f"todo:{effect.todo_id}"
+    category = effect.category
+    if tracking_only:
+        return
+    if effect.first_date:
+        alarms.give_defaults(ref, category, effect.due, effect.date_only)
+    if category in EVENT_FOLLOWUPS and effect.due is not None and (effect.first_date or effect.moved):
+        alarms.announce(ref, effect.due.isoformat(timespec="minutes"))
+    if not effect.created:
+        return
+    if category in EVENT_FOLLOWUPS:
         from .prep import sessions as prep_sessions
 
-        prep_sessions.on_new_round(tid)
-    if category == "info_request" and message_id:      # something to answer by mail: the answer is written while the applicant reads the card
+        prep_sessions.on_new_round(effect.todo_id)
+    if category == "info_request" and effect.message_id:
         from . import tasks
 
-        tasks.enqueue("mail_reply", ref=f"todo:{tid}", payload={"todo_id": tid}, priority=40)
+        tasks.enqueue("mail_reply", ref=ref, payload={"todo_id": effect.todo_id}, priority=40)
+
+
+def from_mail(
+    application_id: int, title: str, category: str, event: str, summary: str, asks: dict[str, Any] | None,
+    message_id: str, *, round_id: int | None = None, event_key: str = "",
+) -> int | None:
+    """Compatibility entry point for the existing mail reminder workflow."""
+    with db.session() as s:
+        tid, effect = store_from_mail(s, application_id, title, category, event, summary, asks, message_id,
+                                      round_id=round_id, event_key=event_key)
+    deliver_mail_followup(effect)
     return tid
+
+
+def category_for(round_type: str) -> str:
+    if round_type in ("online_assessment", "video_assessment"):
+        return "assessment"
+    if round_type in ("background_check", "reference_check"):
+        return "info_request"
+    if round_type == "offer_discussion":
+        return "offer"
+    return "interview"
+
+
+def schedule_round(
+    s: Any, round_row: RecruitmentRound, *, start: str | datetime | None = None, end: str | datetime | None = None,
+    deadline: str | datetime | None = None, original_timezone: str = "", todo_id: int | None = None, status: str | None = None,
+) -> Todo:
+    """Schedule, change or cancel an actual event using the existing Calendar/Todo record."""
+    item = s.get(Todo, todo_id) if todo_id is not None else None
+    a = s.get(Application, round_row.application_id)
+    if a is None:
+        raise KeyError(round_row.application_id)
+    if status not in (None, "scheduled", "cancelled"):
+        raise ValueError("unknown recruitment event status")
+    if todo_id is not None and item is None:
+        raise KeyError(todo_id)
+    if item is not None:
+        p = item.payload or {}
+        item_app = str(p.get("application_id") or "")
+        if (item.round_id not in (None, round_row.id) or item.kind not in ("followup", "note")
+                or (item.round_id is None and item_app not in ("", str(a.id)))):
+            raise ValueError("the calendar item does not belong to this application and round")
+    if status == "cancelled":
+        if item is None:
+            raise ValueError("choose the calendar item to cancel")
+        _close_item(item, cancelled=True)
+        return item
+    if recruitment.lifecycle_of(a, has_rounds=True) in recruitment.TERMINAL:
+        raise ValueError("the application is closed")
+    if start and deadline:
+        raise ValueError("choose a start or a deadline")
+    if end and not start:
+        raise ValueError("an end time requires a start time")
+    zone = str(original_timezone or "").strip()
+    if zone and zone != clock.APPLICANT and not clock.valid(zone):
+        raise ValueError("unknown time zone")
+    old = dict(item.payload or {}) if item is not None else {}
+    value = start or deadline
+    value = value.isoformat() if isinstance(value, datetime) else value
+    end = end.isoformat() if isinstance(end, datetime) else end
+    due, facts = due_of({"due": value or "", "due_end": end or "", "due_zone": zone or clock.APPLICANT})
+    if value and due is None:
+        raise ValueError("invalid date or time")
+    if end and not facts.get("end_at"):
+        raise ValueError("the event end must be after its start and at most 12 hours later")
+    if due is None:
+        if item is None or item.due_at is None:
+            raise ValueError("an event requires a start or a deadline")
+        due = item.due_at
+    category = category_for(round_row.type)
+    payload = {**old, **facts, "application_id": a.id, "category": category, "date_by": "user",
+               "recruitment_event_status": "scheduled", "cancelled": False,
+               "recruitment_event": "deadline" if deadline else "meeting" if start else old.get("recruitment_event", "meeting"),
+               "original_timezone": zone or old.get("original_timezone") or clock.zone_name(), "tracking_only": False, "recruitment_inactive": False}
+    if start or deadline:
+        payload["original_time"] = str(value)
+        payload["original_end"] = end or ""
+        payload["due_said"] = str(value)
+        payload["due_text"] = ""
+    if item is None:
+        title = round_row.name or (a.job.title if a.job is not None else "")
+        item = Todo(kind=KIND, ref=f"round:{round_row.id}:manual", title=title, body=round_row.note or "",
+                    due_at=due, payload=payload, round_id=round_row.id)
+        s.add(item)
+    else:
+        item.round_id, item.kind = round_row.id, KIND
+        item.status, item.done_at = "open", None
+        _keep_schedule(item, payload, due, "user")
+    if payload.get("recruitment_event") == "meeting":
+        for pending in s.query(Todo).filter(Todo.round_id == round_row.id, Todo.kind == KIND, Todo.status == "open"):
+            if pending is not item and (pending.payload or {}).get("tracking_only"):
+                _close_item(pending)
+    s.flush()
+    return item
+
+
+def schedule_defaults(todo_id: int) -> None:
+    with db.session() as s:
+        item = s.get(Todo, todo_id)
+        if item is None or item.status != "open" or item.due_at is None:
+            return
+        p = item.payload or {}
+        due, category, all_day = item.due_at, p.get("category"), bool(p.get("date_only") or p.get("all_day"))
+    if category and not alarms.of(f"todo:{todo_id}"):
+        alarms.give_defaults(f"todo:{todo_id}", category, due, all_day)
+
+
+def _stop_actions(s: Any, items: list[Todo]) -> None:
+    refs = []
+    for t in items:
+        t.status, t.done_at, t.snoozed_until = "done", now(), None
+        t.payload = {**(t.payload or {}), "recruitment_inactive": True}
+        refs.extend((t.ref, f"todo:{t.id}", f"alarm:todo:{t.id}"))
+    if refs:
+        for n in s.query(Notification).filter(Notification.ref.in_(refs), Notification.held == 1):
+            n.held = 0
+
+
+def _stop_auto_preparation(s: Any, sessions: dict[int, PrepSession]) -> None:
+    if not sessions:
+        return
+    for task in s.query(Task).filter(Task.kind == "prep_research", Task.status.in_(("queued", "waiting_human", "held", "running"))):
+        row = sessions.get((task.payload or {}).get("session_id"))
+        research = (row.research or {}) if row is not None else {}
+        if row is None or research.get("task_id") != task.id or research.get("state") not in ("queued", "running"):
+            continue
+        # A running research observes the cancelled state at its next checkpoint.
+        if (task.payload or {}).get("recruitment_auto"):
+            finished = now()
+            if task.status != "running":
+                task.status, task.finished_at = "cancelled", finished
+            row.research = {**research, "state": "cancelled", "finished_at": finished.isoformat() if task.status != "running" else None}
+
+
+def suspend_round(s: Any, round_id: int) -> None:
+    """Stop pending actions and automatic research while retaining actual event status and history."""
+    _stop_actions(s, s.query(Todo).filter(Todo.round_id == round_id, Todo.status == "open", Todo.kind.in_((KIND, "checkin"))).all())
+    _stop_auto_preparation(s, {row.id: row for row in s.query(PrepSession).filter(PrepSession.round_id == round_id)})
+
+
+def stop_recruitment(s: Any, application_id: int) -> None:
+    """Make pending recruitment actions inactive when an application ends."""
+    ids = {rid for (rid,) in s.query(RecruitmentRound.id).filter_by(application_id=application_id)}
+    items = [t for t in s.query(Todo).filter(Todo.status == "open", Todo.kind.in_((KIND, "checkin")))
+             if t.round_id in ids or str((t.payload or {}).get("application_id") or "") == str(application_id)]
+    _stop_actions(s, items)
+    _stop_auto_preparation(s, {row.id: row for row in s.query(PrepSession).filter(PrepSession.application_id == application_id)})
 
 
 def snooze(todo_id: int, until: datetime | None) -> None:
@@ -198,8 +467,19 @@ def set_due(todo_id: int, due: datetime | None) -> None:
         if t is None:
             raise KeyError(todo_id)
         first_date = due is not None and t.due_at is None
-        t.due_at = due
-        t.payload = {**(t.payload or {}), "date_only": bool(due) and due.hour == 0 and due.minute == 0, "date_by": "user"}
+        payload = {**(t.payload or {}), "date_only": bool(due) and due.hour == 0 and due.minute == 0, "date_by": "user"}
+        if t.round_id is not None:
+            if t.due_at != due:
+                payload.update(end_at="", original_time=due.isoformat() if due else "", original_timezone=clock.zone_name(),
+                               due_zone="", due_said="", due_text="", zone_assumed=False)
+                row = s.get(RecruitmentRound, t.round_id)
+                if row is not None:
+                    row.user_edited_at = row.updated_at = now()
+                    recruitment.audit(s, row, "rescheduled", source="user", before={"start": t.due_at.isoformat() if t.due_at else None},
+                                      after={"id": t.id, "start": due.isoformat() if due else None})
+            _keep_schedule(t, payload, due, "user")
+        else:
+            t.due_at, t.payload = due, payload
         kind = "own" if t.kind == "note" else "contact" if (t.payload or {}).get("contact_id") else str((t.payload or {}).get("category") or "")
         all_day = t.payload["date_only"]
     if first_date and kind:      # a date for the first time: the reminders of its kind (a moved date keeps the ones it has)
@@ -226,7 +506,7 @@ def check(at: datetime | None = None) -> dict[str, int]:
     with db.session() as s:
         for t in s.query(Todo).filter_by(status="open"):
             p = dict(t.payload or {})
-            if t.snoozed_until is not None and t.snoozed_until <= at:
+            if not p.get("recruitment_inactive") and t.snoozed_until is not None and t.snoozed_until <= at:
                 t.snoozed_until = None
                 out["shown_again"] += 1
                 tell.append(("todo", messages.reminder(t.title, "again", t.due_at, bool(p.get("date_only"))), f"todo:{t.id}"))

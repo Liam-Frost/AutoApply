@@ -41,6 +41,9 @@ async function read() {
 }
 const { st, load } = dataState(read)
 const s = computed(() => (data.value ? data.value.session : null))
+const roundLabel = computed(() => s.value ? [
+  T('prep.stage.' + s.value.stage), s.value.round_number ? T('recruitment.number', { n: s.value.round_number }) : '', s.value.round_name,
+].filter(Boolean).join(' · ') : '')
 
 // --- waiting for queued work ---------------------------------------------------------------------------------------------
 // { id, text, check(data) -> true once it is there, taskId, until }: shown as a line each while they wait; the page reads
@@ -182,6 +185,7 @@ async function doNext() {
   if (n.kind === 'researching' || n.kind === 'synthesize') return n.kind === 'synthesize' ? synthesize() : openTab('intel')
   if (n.kind === 'plan') return makePlan()
   if (n.kind === 'review') return openTab('review')
+  if (n.kind === 'confirm_completion') return router.push('/applications/' + s.value.application_id + '#pipeline')
   if (n.item) return doActivity(n.item)
   if (n.kind === 'study' || n.kind === 'checklist') return n.artifactId ? openLearn(n.artifactId) : openTab('study')
   if (n.kind === 'practice' || n.kind === 'mock') return n.artifactId ? startPractice(n.artifactId, n.kind === 'mock' ? 'mock' : 'learning') : openTab('study')
@@ -206,7 +210,7 @@ function editRound() {
 }
 async function saveRound() {
   const body = { stage: roundEdit.value.stage }
-  if (!s.value.todo_id) body.due_at = roundEdit.value.day ? roundEdit.value.day + (roundEdit.value.time ? 'T' + roundEdit.value.time : '') : null
+  if (!s.value.todo_id && !s.value.round_id) body.due_at = roundEdit.value.day ? roundEdit.value.day + (roundEdit.value.time ? 'T' + roundEdit.value.time : '') : null
   if ((await run(() => api.patch('/preparation/sessions/' + props.id, body), T('prep.round.saved'), load, { form: 'prep-round' })) !== false) roundEdit.value = null
 }
 
@@ -215,7 +219,7 @@ const menuItems = computed(() => {
   const st_ = s.value.status
   return [
     { id: 'round', label: T('prep.menu.round'), icon: 'edit' },
-    ...(s.value.application_id ? [{ id: 'application', label: T('prep.row.openApplication'), icon: 'briefcase' }] : []),
+    ...(s.value.application_id ? [{ id: 'application', label: T(s.value.round_id ? 'recruitment.pipeline' : 'prep.row.openApplication'), icon: 'briefcase' }] : []),
     ...(s.value.link ? [{ id: 'link', label: T('prep.session.itemLink'), icon: 'external' }] : []),
     ...(st_ !== 'done' && st_ !== 'archived' ? [{ id: 'done', label: T('prep.menu.done'), icon: 'check' }] : []),
     st_ === 'archived' || st_ === 'done' ? { id: 'active', label: T('prep.menu.reopen'), icon: 'refresh' } : { id: 'archive', label: T('prep.row.archive'), icon: 'inbox' },
@@ -225,7 +229,7 @@ const menuItems = computed(() => {
 })
 async function onMenu(k) {
   if (k === 'round') return editRound()
-  if (k === 'application') return router.push('/applications/' + s.value.application_id)
+  if (k === 'application') return router.push('/applications/' + s.value.application_id + (s.value.round_id ? '#pipeline' : ''))
   if (k === 'link') return window.open(s.value.link, '_blank', 'noopener')
   if (k === 'done' || k === 'archive' || k === 'active') {
     const status = k === 'archive' ? 'archived' : k
@@ -247,7 +251,7 @@ async function onMenu(k) {
         <div class="app-sub">
           <router-link to="/preparation" class="app-back"><Icon name="back" />{{ $t('prep.back') }}</router-link>
           <Trunc v-if="s.company && s.role" class="app-job" :text="s.role" />
-          <span class="tag ev-tag" :class="stageFamily(s.stage)">{{ $t('prep.stage.' + s.stage) }}</span>
+          <Trunc class="tag ev-tag" :class="stageFamily(s.stage)" :text="roundLabel" />
           <span v-if="when" class="meta atomic" :class="{ 'warn-text': when.tone === 'warn' }">{{ isAssessment(s.stage) ? $t('prep.ws.due', { when: when.primary }) : when.primary }}<template v-if="s.date_only"> · {{ $t('prep.when.dayOnlyShort') }}</template> · {{ when.secondary }}</span>
           <span v-else class="meta">{{ $t('prep.when.none') }}</span>
           <Status :tone="statusTone(s.prep_status)" :label="$t('prep.status.' + s.prep_status)" />
@@ -264,14 +268,14 @@ async function onMenu(k) {
         </div>
       </template>
       <Menu :label="$t('prep.session.menu')" :items="menuItems" @pick="onMenu" />
-      <button v-if="main" class="primary" @click="doNext">{{ $t('prep.ws.next.' + main) }}</button>
+      <button v-if="main" class="primary" @click="doNext">{{ $t(main === 'confirm_completion' ? 'recruitment.action.confirm_completion' : 'prep.ws.next.' + main) }}</button>
     </PageHead>
     <FormError name="prep-budget" />
 
     <div v-if="roundEdit" class="card">
       <div class="fields">
         <label class="f">{{ $t('prep.new.stage') }}<AaSelect v-model="roundEdit.stage"><option v-for="x in STAGES" :key="x" :value="x">{{ $t('prep.stage.' + x) }}</option></AaSelect></label>
-        <template v-if="!s.todo_id">
+        <template v-if="!s.todo_id && !s.round_id">
           <label class="f">{{ $t('prep.new.day') }}<input v-model="roundEdit.day" type="date" /></label>
           <label class="f">{{ $t('prep.new.time') }}<input v-model="roundEdit.time" type="time" :disabled="!roundEdit.day" /></label>
         </template>

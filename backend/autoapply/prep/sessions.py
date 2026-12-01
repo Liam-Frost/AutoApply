@@ -1,9 +1,8 @@
-"""Preparation sessions: one per hiring round, made from the calendar item of the round, from an application and a
-stage, or by hand - and the hub that lists them beside the rounds on the calendar that have none yet.
+"""Preparation sessions and the hub of actual rounds that are available to prepare for.
 
-A session is found again by its key (``todo:<id>``, ``mail:<message_id>``, ``application:<id>:<stage>``,
-``manual:<uuid>``): asking twice for the session of one calendar item gives the same one. A session of a calendar item
-follows that item - its date is read from the item each time, so an interview the employer moved shows its new date.
+A linked session belongs to a stable recruitment round. It follows the current calendar date without replacing
+its plan, materials, or practice history. Earlier sessions still resolve by calendar item, invitation, application
+and preparation stage, or a standalone manual key.
 
 What kind of round it is (stage), what it tests (components), what kind of job (role_family) and at what level is
 guessed here from the calendar item, the mail that invited to it and the posting - plain rules over the category and
@@ -24,9 +23,9 @@ from typing import Any
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import object_session
 
-from .. import clock, db
+from .. import clock, db, recruitment
 from ..models import (EVENT_FOLLOWUPS, Application, MailEvent, PrepArtifact, PrepAttempt, PrepClaim, PrepExperience, PrepPractice, PrepQuestion, PrepSession,
-                      PrepSource, Task, Todo, now)
+                      PrepSource, RecruitmentRound, Task, Todo, now)
 from . import ACTIVITY_TYPES, CLAIM_STATUSES, COMPONENTS, LANGUAGES, LEVELS, ROLE_FAMILIES, SESSION_STATUSES, STAGES
 
 log = logging.getLogger("autoapply.prep")
@@ -48,13 +47,39 @@ def research_of(row: PrepSession) -> dict[str, Any]:
     return {**RESEARCH_DEFAULT, **(row.research or {})}
 
 
+ROUND_STAGES = {
+    "online_assessment": "oa", "video_assessment": "va", "recruiter_screening": "screen",
+    "hiring_manager_interview": "manager", "technical_interview": "technical", "behavioral_interview": "behavioral",
+    "system_design_interview": "system_design", "case_interview": "case", "portfolio_review": "portfolio",
+    "final_interview": "final", "panel_interview": "other", "interview": "other",
+}
+
+
+def _round_calendar(s: Any, round_id: int, at: datetime | None = None) -> Todo | None:
+    at = at or clock.now()
+    items = [t for t in s.query(Todo).filter(Todo.round_id == round_id, Todo.kind == "followup", Todo.status != "dismissed")
+             if (t.payload or {}).get("category") in EVENT_FOLLOWUPS and not (t.payload or {}).get("cancelled")
+             and not (t.payload or {}).get("tracking_only")]
+    future = [t for t in items if t.due_at is not None and t.due_at >= at and t.status == "open"]
+    if future:
+        return min(future, key=lambda t: (t.due_at, t.id))
+    return max(items, default=None, key=lambda t: (t.due_at or datetime.min, t.id))
+
+
+def _confirmation_due(item: Todo | None, at: datetime) -> bool:
+    if item is None or item.due_at is None:
+        return False
+    time_status, _ = recruitment._temporal([recruitment.event_json(item)], at)
+    return time_status in ("overdue", "past_scheduled_time", "completion_unconfirmed")
+
+
 def _when(s: Any, row: PrepSession) -> tuple[datetime | None, bool, Todo | None]:
     """When the round is: the calendar item's date when the session has one (it may have been moved since), else the
     session's own."""
-    t = s.get(Todo, row.todo_id) if row.todo_id else None
+    t = _round_calendar(s, row.round_id) if row.round_id else s.get(Todo, row.todo_id) if row.todo_id else None
     if t is not None:
         return t.due_at, bool((t.payload or {}).get("date_only") or (t.payload or {}).get("all_day")), t
-    return row.due_at, bool(row.date_only), None
+    return (None, False, None) if row.round_id else (row.due_at, bool(row.date_only), None)
 
 
 def over(due: datetime | None, date_only: bool, at: datetime | None = None) -> bool:
@@ -92,7 +117,8 @@ def progress_of(row: PrepSession) -> dict[str, Any]:
     return p
 
 
-def prep_status(row: PrepSession, *, has_work: bool, due: datetime | None = None, date_only: bool = False, at: datetime | None = None) -> str:
+def prep_status(row: PrepSession, *, has_work: bool, due: datetime | None = None, date_only: bool = False, at: datetime | None = None,
+                hiring_round: RecruitmentRound | None = None, next_kind: str = "", inactive_application: bool = False) -> str:
     """What the hub shows for a session (prep.PREP_STATUSES):
 
     - archived / done / to_review: the status the applicant set;
@@ -107,14 +133,20 @@ def prep_status(row: PrepSession, *, has_work: bool, due: datetime | None = None
     state = research_of(row)["state"]
     if state in ("queued", "running"):
         return "researching"
-    if over(due, date_only, at):
+    if hiring_round is not None:
+        if next_kind == "review":
+            return "to_review"
+        if next_kind == "done" and (inactive_application or hiring_round.outcome in ("passed", "failed")
+                                    or hiring_round.execution_status in (recruitment.INACTIVE | {"completed"})):
+            return "done"
+    elif over(due, date_only, at):
         return "to_review"
     if state != "done" and not row.plan and not has_work:
         return "to_research"
     return "in_progress"
 
 
-def session_json(s: Any, row: PrepSession, *, has_work: bool | None = None) -> dict[str, Any]:
+def session_json(s: Any, row: PrepSession, *, has_work: bool | None = None, at: datetime | None = None) -> dict[str, Any]:
     """A session as the page gets it:
 
     {id, key, application_id, todo_id, message_id, job_id, company, role, stage, components, role_family, level,
@@ -129,17 +161,22 @@ def session_json(s: Any, row: PrepSession, *, has_work: bool | None = None) -> d
     if has_work is None:
         has_work = bool(s.query(PrepArtifact.id).filter_by(session_id=row.id).first() or s.query(PrepAttempt.id).filter_by(session_id=row.id).first())
     app = s.get(Application, row.application_id) if row.application_id else None
+    hiring_round = s.get(RecruitmentRound, row.round_id) if row.round_id else None
+    action = next_action(s, row, due=due, date_only=date_only, at=at)
+    inactive_application = bool(app and recruitment.lifecycle_of(app, has_rounds=bool(hiring_round)) in recruitment.TERMINAL)
     p = dict(todo.payload or {}) if todo is not None else {}
     mid = row.message_id or str(p.get("message_id") or "") or None
     m = s.query(MailEvent).filter_by(message_id=mid).first() if mid else None
-    return {"id": row.id, "key": row.key, "application_id": row.application_id, "todo_id": row.todo_id, "message_id": row.message_id,
+    return {"id": row.id, "key": row.key, "application_id": row.application_id, "round_id": row.round_id,
+            "round_name": hiring_round.name if hiring_round else "", "round_number": hiring_round.round_number if hiring_round else None,
+            "todo_id": todo.id if todo is not None else row.todo_id, "message_id": row.message_id,
             "job_id": app.job_id if app is not None else None, "company": row.company, "role": row.role, "stage": row.stage,
             "components": list(row.components or []), "role_family": row.role_family, "level": row.level,
             "due_at": _iso(due), "date_only": date_only, "category": str(p.get("category") or ""), "link": str(p.get("link") or ""),
             "status": row.status, "budget_minutes": row.budget_minutes, "notes": row.notes or "", "plan": list(row.plan or []),
-            "research": research_of(row), "prep_status": prep_status(row, has_work=has_work, due=due, date_only=date_only), "assessment": dict(row.assessment or {}),
+            "research": research_of(row), "prep_status": prep_status(row, has_work=has_work, due=due, date_only=date_only, at=at, hiring_round=hiring_round, next_kind=action["kind"], inactive_application=inactive_application), "assessment": dict(row.assessment or {}),
             "progress": progress_of(row), "plan_progress": plan_progress(row), "languages": {"study": "", "practice": "", **(row.languages or {})},
-            "next_action": next_action(s, row, due=due, date_only=date_only),
+            "next_action": action,
             "invitation": ({"message_id": m.message_id, "subject": m.subject or "", "summary": m.summary or "", "received_at": _iso(m.received_at),
                             "due_text": str(p.get("due_text") or (m.asks or {}).get("due_text") or "")} if m is not None else None),
             "created_at": _iso(row.created_at, "seconds"), "updated_at": _iso(row.updated_at, "seconds")}
@@ -226,7 +263,10 @@ def practice_json(row: PrepPractice) -> dict[str, Any]:
 def experience_json(row: PrepExperience) -> dict[str, Any]:
     """{id, session_id, application_id, company, role_family, stage, topics, facts, feelings, employer_said, advice,
     draft: {...} | null, reusable, confirmed (bool), confirmed_at, created_at}"""
-    return {"id": row.id, "session_id": row.session_id, "application_id": row.application_id, "company": row.company, "role_family": row.role_family,
+    s = object_session(row)
+    session = s.get(PrepSession, row.session_id) if s is not None and row.session_id else None
+    return {"id": row.id, "session_id": row.session_id, "application_id": row.application_id,
+            "round_id": session.round_id if session is not None else None, "company": row.company, "role_family": row.role_family,
             "stage": row.stage, "topics": list(row.topics or []), "facts": row.facts or "", "feelings": row.feelings or "", "employer_said": row.employer_said or "",
             "advice": row.advice or "", "draft": row.draft, "reusable": bool(row.reusable), "confirmed": row.confirmed_at is not None,
             "confirmed_at": _iso(row.confirmed_at, "seconds"), "created_at": _iso(row.created_at, "seconds")}
@@ -344,7 +384,7 @@ def _rounds(s: Any, at: datetime) -> list[Todo]:
     out = []
     for t in s.query(Todo).filter(Todo.kind == "followup", Todo.status != "dismissed").order_by(Todo.id):
         p = t.payload or {}
-        if str(p.get("category") or "") not in EVENT_FOLLOWUPS or p.get("cancelled") or p.get("contact_id"):
+        if str(p.get("category") or "") not in EVENT_FOLLOWUPS or p.get("cancelled") or p.get("contact_id") or p.get("recruitment_inactive") or p.get("tracking_only"):
             continue
         if t.due_at is None and t.status != "open":
             continue
@@ -369,14 +409,34 @@ def hub() -> dict[str, Any]:
         sessions = s.query(PrepSession).order_by(PrepSession.id).all()
         worked = {sid for (sid,) in s.query(PrepArtifact.session_id).distinct()} | {sid for (sid,) in s.query(PrepAttempt.session_id).distinct()}
         for r in sessions:
-            due, date_only, todo = _when(s, r)
-            rows.append({"session_id": r.id, "key": r.key, "company": r.company, "role": r.role, "stage": r.stage, "due_at": _iso(due), "date_only": date_only,
-                         "application_id": r.application_id, "todo_id": r.todo_id, "category": str((todo.payload or {}).get("category") or "") if todo is not None else "",
-                         "status": r.status, "prep_status": prep_status(r, has_work=r.id in worked, due=due, date_only=date_only, at=at), "progress": progress(r),
-                         "plan": plan_progress(r), "next_action": next_action(s, r, due=due, date_only=date_only, at=at)})
+            data = session_json(s, r, has_work=r.id in worked, at=at)
+            rows.append({"session_id": r.id, **{k: data[k] for k in ("key", "company", "role", "stage", "due_at", "date_only", "application_id",
+                                                                   "round_id", "round_name", "round_number", "todo_id", "category", "status",
+                                                                   "prep_status", "next_action")},
+                         "progress": progress(r), "plan": data["plan_progress"]})
+        made_rounds = {r.round_id for r in sessions if r.round_id}
+        for hiring_round in s.query(RecruitmentRound).order_by(RecruitmentRound.id):
+            if hiring_round.id in made_rounds or hiring_round.type not in ROUND_STAGES or not _round_active(s, hiring_round):
+                continue
+            if hiring_round.execution_status == "unknown":
+                continue
+            todo = _round_calendar(s, hiring_round.id, at)
+            p = (todo.payload or {}) if todo is not None else {}
+            if todo is not None and todo.due_at is not None and todo.due_at < at - RECENT:
+                continue
+            _, job = _job_of(s, hiring_round.application_id)
+            company, role = _names(job, todo)
+            rows.append({"session_id": None, "key": f"round:{hiring_round.id}", "company": company, "role": role,
+                         "round_id": hiring_round.id, "round_name": hiring_round.name, "round_number": hiring_round.round_number,
+                         "stage": ROUND_STAGES[hiring_round.type], "due_at": _iso(todo.due_at) if todo is not None else None,
+                         "date_only": bool(p.get("date_only") or p.get("all_day")), "application_id": hiring_round.application_id,
+                         "todo_id": todo.id if todo is not None else None, "category": str(p.get("category") or ""),
+                         "status": "", "prep_status": "to_research", "progress": {"done": 0, "total": 0},
+                         "plan": {"done": 0, "total": 0, "minutes": 0, "minutes_left": 0},
+                         "next_action": {"kind": "confirm_completion" if _confirmation_due(todo, at) else "research"}})
         made = {r.todo_id for r in sessions if r.todo_id} | {int(r.key[5:]) for r in sessions if r.key.startswith("todo:") and r.key[5:].isdigit()}
         for t in _rounds(s, at):
-            if t.id in made:
+            if t.round_id or t.id in made:
                 continue
             p = t.payload or {}
             a, job = _job_of(s, p.get("application_id"))
@@ -410,9 +470,10 @@ def _matches(category: str, stage: str) -> bool:
 
 
 def create(*, todo_id: int | None = None, application_id: int | None = None, stage: str | None = None, manual: dict[str, Any] | None = None,
-           message_id: str | None = None) -> dict[str, Any]:
+           message_id: str | None = None, round_id: int | None = None) -> dict[str, Any]:
     """Make the session of a round, or give the one there is (the same key: the same session). One of:
 
+    - ``round_id``: the stable recruitment round, shared by its calendar items and invitation messages;
     - ``todo_id``: the calendar item of the round (a followup Todo of category interview / assessment) - key
       ``todo:<id>``; company, role, application, invitation and date come from it, the rest is guessed (``guess``);
     - ``application_id`` and ``stage``: an application's round. Its calendar item of the matching category (assessment
@@ -425,9 +486,9 @@ def create(*, todo_id: int | None = None, application_id: int | None = None, sta
     Returns session_json. KeyError: the item / application / mail is not there. ValueError: none or several of these
     given, a calendar item that is not a round, a stage not in STAGES, a manual session without company or role, a date
     that cannot be read."""
-    given = [x for x in (todo_id, application_id, manual, message_id) if x not in (None, "", {})]
+    given = [x for x in (todo_id, application_id, manual, message_id, round_id) if x not in (None, "", {})]
     if len(given) != 1:
-        raise ValueError("give one of todo_id, application_id (with stage), message_id or manual")
+        raise ValueError("give one of round_id, todo_id, application_id (with stage), message_id or manual")
     if stage not in (None, "") and stage not in STAGES:
         raise ValueError(f"unknown stage {stage}")
     if manual is not None and not isinstance(manual, dict):
@@ -435,10 +496,10 @@ def create(*, todo_id: int | None = None, application_id: int | None = None, sta
     with db.session() as s:
         last = s.query(PrepSession.id).order_by(PrepSession.id.desc()).first()
     try:
-        out = _create(todo_id, application_id, stage, manual, message_id)
+        out = _create(todo_id, application_id, stage, manual, message_id, round_id)
     except IntegrityError:      # the same key made by another request at the same moment: that one is the session
-        out = _create(todo_id, application_id, stage, manual, message_id)
-    if out.get("todo_id") and out["id"] > (last[0] if last else 0):
+        out = _create(todo_id, application_id, stage, manual, message_id, round_id)
+    if (out.get("todo_id") or out.get("round_id")) and out["id"] > (last[0] if last else 0):
         out = _auto_research(out)
     return out
 
@@ -463,7 +524,7 @@ def _focus(session_id: int, focus: Any) -> dict[str, Any] | None:
     return out or None
 
 
-def queue_research(session_id: int, mode: str = "quick", focus: dict[str, Any] | None = None) -> int:
+def queue_research(session_id: int, mode: str = "quick", focus: dict[str, Any] | None = None, *, recruitment_auto: bool = False) -> int:
     """Queue the research of a session's round (a prep_research task in the preparation lane) and say so in its
     research record (state "queued"). ``focus``: research only one part ({component?, claim_id?, text?}). Returns the
     task's id. KeyError: no such session; ValueError: an unknown mode, a focus that is not of this session."""
@@ -474,6 +535,8 @@ def queue_research(session_id: int, mode: str = "quick", focus: dict[str, Any] |
         raise ValueError(f"mode is one of {', '.join(RESEARCH_MODES)}")
     require(session_id)
     payload: dict[str, Any] = {"session_id": int(session_id), "mode": mode}
+    if recruitment_auto:
+        payload["recruitment_auto"] = True
     f = _focus(session_id, focus)
     if f:
         payload["focus"] = f
@@ -488,8 +551,13 @@ def _auto_research(session: dict[str, Any]) -> dict[str, Any]:
     as it is now."""
     if not db.get_setting("prep.auto_research") or session["research"]["state"] != "none":
         return session
+    if session.get("round_id"):
+        with db.session() as s:
+            hiring_round = s.get(RecruitmentRound, session["round_id"])
+            if hiring_round is None or not _round_active(s, hiring_round):
+                return session
     try:
-        queue_research(session["id"], "quick")
+        queue_research(session["id"], "quick", recruitment_auto=bool(session.get("round_id")))
     except Exception:  # noqa: BLE001 - the session is made either way; the applicant can start the research
         log.exception("could not queue the research of session %s", session["id"])
         return session
@@ -511,17 +579,57 @@ def on_new_round(todo_id: int) -> int | None:
         return None
 
 
-def _create(todo_id: Any, application_id: Any, stage: Any, manual: Any, message_id: Any) -> dict[str, Any]:
+def _round_active(s: Any, hiring_round: RecruitmentRound) -> bool:
+    a = s.get(Application, hiring_round.application_id)
+    return (a is not None and recruitment.lifecycle_of(a, has_rounds=True) not in recruitment.TERMINAL
+            and hiring_round.execution_status not in ("completed", "cancelled", "missed")
+            and hiring_round.outcome not in ("passed", "failed"))
+
+
+def _from_round(s: Any, round_id: int, *, stage: str | None = None, todo: Todo | None = None,
+                mail: MailEvent | None = None) -> dict[str, Any]:
+    hiring_round = s.get(RecruitmentRound, int(round_id))
+    if hiring_round is None:
+        raise KeyError(round_id)
+    row = s.query(PrepSession).filter_by(round_id=hiring_round.id).order_by(PrepSession.id).first()
+    if row is not None:
+        return session_json(s, row)
+    _, job = _job_of(s, hiring_round.application_id)
+    todo = todo if todo is not None else _round_calendar(s, hiring_round.id)
+    p = (todo.payload or {}) if todo is not None else {}
+    mail = mail if mail is not None else _mail_of(s, p.get("message_id"))
+    if mail is None:
+        mail = s.query(MailEvent).filter_by(round_id=hiring_round.id).order_by(MailEvent.received_at, MailEvent.id).first()
+    company, role = _names(job, todo)
+    stage = stage or ROUND_STAGES.get(hiring_round.type, "other")
+    category = "assessment" if stage in ("oa", "va") else "interview"
+    g = guess(category, _texts(todo, mail) + [hiring_round.name or ""], role)
+    components = sorted(set(g["components"]) | set(_STAGE_COMPONENTS.get(stage, [])), key=COMPONENTS.index)
+    row = _add(s, key=f"round:{hiring_round.id}", round_id=hiring_round.id, application_id=hiring_round.application_id,
+               todo_id=todo.id if todo is not None else None, message_id=mail.message_id if mail is not None else None,
+               company=company, role=role, stage=stage, components=components, role_family=g["role_family"], level=g["level"])
+    return session_json(s, row)
+
+
+def _create(todo_id: Any, application_id: Any, stage: Any, manual: Any, message_id: Any, round_id: Any) -> dict[str, Any]:
     with db.session() as s:
         if manual:
             return _manual(s, manual)
+        if round_id not in (None, ""):
+            return _from_round(s, int(round_id), stage=stage or None)
         if application_id not in (None, ""):
             if not stage:
                 raise ValueError("an application's session needs the stage of the round")
             a, job = _job_of(s, application_id)
             if a is None:
                 raise KeyError(application_id)
-            item = next((t for t in s.query(Todo).filter(Todo.kind == "followup", Todo.status != "dismissed").order_by(Todo.id.desc())
+            matching = [r for r in s.query(RecruitmentRound).filter_by(application_id=a.id)
+                        if ROUND_STAGES.get(r.type) == stage]
+            if len(matching) == 1:
+                return _from_round(s, matching[0].id, stage=stage)
+            if len(matching) > 1:
+                raise ValueError("select the specific recruitment round")
+            item = next((t for t in s.query(Todo).filter(Todo.kind == "followup", Todo.round_id.is_(None), Todo.status != "dismissed").order_by(Todo.id.desc())
                          if str((t.payload or {}).get("application_id") or "") == str(a.id) and not (t.payload or {}).get("cancelled")
                          and str((t.payload or {}).get("category") or "") in EVENT_FOLLOWUPS and _matches(str((t.payload or {}).get("category") or ""), str(stage))), None)
             if item is not None:
@@ -538,6 +646,8 @@ def _create(todo_id: Any, application_id: Any, stage: Any, manual: Any, message_
             m = _mail_of(s, str(message_id))
             if m is None:
                 raise KeyError(message_id)
+            if m.round_id:
+                return _from_round(s, m.round_id, stage=stage or None, mail=m)
             item = next((t for t in s.query(Todo).filter(Todo.kind == "followup").order_by(Todo.id.desc()) if (t.payload or {}).get("message_id") == m.message_id), None)
             if item is not None:
                 return _from_todo(s, item, stage=stage or None)
@@ -557,6 +667,8 @@ def _create(todo_id: Any, application_id: Any, stage: Any, manual: Any, message_
 
 
 def _from_todo(s: Any, t: Todo, *, stage: str | None) -> dict[str, Any]:
+    if t.round_id:
+        return _from_round(s, t.round_id, stage=stage, todo=t)
     p = t.payload or {}
     category = str(p.get("category") or "")
     if t.kind != "followup" or category not in EVENT_FOLLOWUPS:
@@ -838,7 +950,7 @@ def update(session_id: int, **fields: Any) -> dict[str, Any]:
             elif k in ("due_at", "date_only"):
                 if row.todo_id:
                     raise ValueError("the date of a calendar item's session is the item's: move it on the calendar")
-        if not row.todo_id and ("due_at" in fields or "date_only" in fields):
+        if not (row.todo_id or row.round_id) and ("due_at" in fields or "date_only" in fields):
             if "due_at" in fields:
                 row.due_at, whole = _date(fields["due_at"], fields.get("date_only"))
                 row.date_only = whole
@@ -929,6 +1041,10 @@ def delete(session_id: int) -> dict[str, Any]:
 def for_todo(todo_id: int) -> dict[str, Any] | None:
     """The session of a calendar item (session_json), or None when it has none yet."""
     with db.session() as s:
+        item = s.get(Todo, int(todo_id))
+        if item is not None and item.round_id:
+            row = s.query(PrepSession).filter_by(round_id=item.round_id).order_by(PrepSession.id).first()
+            return session_json(s, row) if row is not None else None
         row = s.query(PrepSession).filter((PrepSession.todo_id == int(todo_id)) | (PrepSession.key == f"todo:{int(todo_id)}")).order_by(PrepSession.id).first()
         return session_json(s, row) if row is not None else None
 
@@ -964,7 +1080,15 @@ def next_action(s: Any, row: PrepSession, *, due: datetime | None = None, date_o
     at = at or clock.now()
     if row.status in ("done", "archived"):
         return {"kind": "done"}
-    if row.status == "to_review" or over(due, date_only, at):
+    if row.round_id and (hiring_round := s.get(RecruitmentRound, row.round_id)) is not None:
+        if hiring_round.execution_status == "completed":
+            reviewed = s.query(PrepExperience.id).filter(PrepExperience.session_id == row.id, PrepExperience.confirmed_at.isnot(None)).first()
+            return {"kind": "done" if reviewed else "review"}
+        if not _round_active(s, hiring_round):
+            return {"kind": "done"}
+        if _confirmation_due(_round_calendar(s, hiring_round.id, at), at):
+            return {"kind": "confirm_completion"}
+    if row.status == "to_review" or (not row.round_id and over(due, date_only, at)):
         return {"kind": "review"}
     has_claims = s.query(PrepClaim.id).filter_by(session_id=row.id).first() is not None
     plan = [p for p in (row.plan or []) if isinstance(p, dict)]

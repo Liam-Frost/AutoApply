@@ -66,6 +66,7 @@ def test_every_application_is_listed_by_whose_move_it_is(world):
     assert by["Globex"]["next"] == "确认提交结果" and "告知程序结果" in by["Globex"]["next_why"]      # the task in a phrase; why, for the application's page
     assert (by["Acme Robotics"]["group"], by["Acme Robotics"]["who"]) == ("sent", "them") and by["Acme Robotics"]["submitted_at"]
     assert by["Hooli"]["group"] == "progress" and by["Hooli"]["deadline"] == "" and by["Initech"]["deadline"] == "2027-01-15 23:59"
+    assert by["Hooli"]["next"] == "" and by["Hooli"]["recruitment"]["actions"] == []
     assert c.get("/api/overview").json()["apps_need_me"] == 2
     # put away, and back
     assert c.post("/api/applications/bulk", json={"action": "archive", "ids": [world["sent"]]}).json()["done"] == 1

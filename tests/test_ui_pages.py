@@ -765,3 +765,27 @@ def test_the_changelog_opens_folded_one_release_at_a_time_and_keeps_the_full_not
     page = site.go("/about/changelog", reload=True)      # a refresh: everything folded again
     assert page.evaluate(OPEN_ROWS) == []
     site.go("/about")      # (the next test starts where a person would)
+
+
+def test_parallel_rounds_in_list_and_pipeline(site):
+    """Parallel rounds fit in one row, and a user's confirmed completion remains separate from the outcome."""
+    aid = site.app_id(ui_data.CJK_COMPANY, "interview")
+    path = f"/api/applications/{aid}/rounds"
+    site.api(path, {"type": "online_assessment", "round_number": 2, "name": "Work simulation", "execution_status": "pending"})
+    site.api(path, {"type": "video_assessment", "round_number": 1, "execution_status": "completed"})
+    page = site.go("/applications?group=progress", reload=True)
+    cell = page.locator(".recruitment-cell-name").filter(has_text="Work simulation")
+    cell.get_by_role("button", name="Other active rounds").click()
+    popover = page.get_by_role("dialog", name="Other active rounds")
+    popover.get_by_text("Video assessment", exact=False).wait_for()
+    popover.get_by_role("link", name="Recruitment pipeline").click()
+    pipeline = page.locator(".recruitment-pipeline")
+    current = pipeline.locator(".recruitment-node").filter(has_text="Work simulation")
+    current.get_by_role("button", name="Manage round").click()
+    page.get_by_role("menuitem", name="Mark as completed").click()
+    current.get_by_text("Completed", exact=False).wait_for()
+    current.get_by_text("Awaiting feedback", exact=False).wait_for()
+    assert "Passed" not in current.inner_text()
+    pipeline.get_by_role("button", name="Add round").focus()
+    page.keyboard.press("Enter")
+    page.locator("#recruitment-round-form").get_by_text("Round type").wait_for()

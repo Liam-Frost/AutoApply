@@ -27,6 +27,13 @@ function shape(e) {
     const title = MAIL[e.category] && e.category !== 'other' ? e.label : T('application.tl.otherMail')      // (a mail about nothing in particular: said as a mail)
     return { icon, tone: off ? '' : tone, strong: strong && !off, title, sub: e.summary || e.subject, more: !!(e.subject || e.summary || e.sender) }
   }
+  if (e.kind === 'recruitment') {
+    const facts = e.after || {}
+    const sub = [facts.type ? T('recruitment.type.' + facts.type) : '', facts.name,
+      facts.execution_status ? T('recruitment.state.' + facts.execution_status) : '',
+      facts.outcome && facts.outcome !== 'unknown' ? T('recruitment.outcome.' + facts.outcome) : ''].filter(Boolean).join(' · ')
+    return { icon: 'branch', tone: 'info', strong: true, title: T('recruitment.audit.' + e.change), sub, more: false }
+  }
   if (e.kind === 'status') {
     const moved = e.old !== e.new
     const sub = [moved && e.from ? T('application.tl.fromStage', { from: e.old }) : '', e.by ? T('application.by', { who: e.by }) : '', moved ? e.note : ''].filter(Boolean).join(' · ')

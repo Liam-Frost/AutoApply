@@ -28,13 +28,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from . import db, directions, humanize, llm, metering, stages
-from .models import SENT, Application, ApplicationEvent, Draft, Job, LLMRequest, MailEvent, Run, Task
+from . import db, directions, humanize, llm, metering, recruitment, stages
+from .models import SENT, Application, ApplicationEvent, Draft, Job, LLMRequest, MailEvent, RecruitmentRound, Run, Task
 
 MIN_SAMPLE = 5          # a share over fewer applications than this is not shown as a percentage
 POSITIVE = ("assessment", "interview", "offer")
 DECISION_MAIL = ("rejection", "assessment", "interview", "offer")
 REPLIED = ("confirmed", *POSITIVE, "rejected")
+ROUND_INTERVIEWS = set(recruitment.TYPES) - recruitment.ASSESSMENTS - recruitment.INFORMATION - {"team_matching", "offer_discussion", "other"}
 
 
 # --- the time window ----------------------------------------------------------------------------
@@ -121,7 +122,7 @@ def _heard_from(s: Any) -> tuple[dict[int, list[tuple[str, datetime | None]]], d
     return mails, been
 
 
-def came_of(status: str, mine: list[tuple[str, datetime | None]], been: set[str]) -> dict[str, bool]:
+def came_of(status: str, mine: list[tuple[str, datetime | None]], been: set[str], *, round_progress: bool = False) -> dict[str, bool]:
     """The three things said about an application that was sent, wherever they are said (the overview, the analytics):
 
     - ``heard`` - 收到回执: anything came back, an automatic acknowledgement included;
@@ -129,9 +130,38 @@ def came_of(status: str, mine: list[tuple[str, datetime | None]], been: set[str]
     - ``progressed`` - 进入笔试/面试: it has been at an assessment, an interview or an offer - also when it was declined afterwards.
 
     "Has been": the status now, a status it had before, or a mail that says so."""
-    progressed = status in POSITIVE or bool(been & set(POSITIVE)) or any(c in POSITIVE for c, _ in mine)
+    progressed = round_progress or status in POSITIVE or bool(been & set(POSITIVE)) or any(c in POSITIVE for c, _ in mine)
     decided = progressed or status == "rejected"
     return {"progressed": progressed, "decided": decided, "heard": decided or status in REPLIED or any(c != "other" for c, _ in mine)}
+
+
+def _rounds_by_application(s: Any) -> dict[int, list[RecruitmentRound]]:
+    rounds: dict[int, list[RecruitmentRound]] = defaultdict(list)
+    for row in s.query(RecruitmentRound):
+        rounds[row.application_id].append(row)
+    return rounds
+
+
+def _had_recruitment_round(rows: list[RecruitmentRound]) -> bool:
+    return any(row.type in recruitment.ASSESSMENTS or row.type in ROUND_INTERVIEWS for row in rows)
+
+
+def _round_stats(rows: list[RecruitmentRound]) -> list[dict[str, Any]]:
+    """Round counts and distinct application counts for one submitted-application cohort."""
+    by_type: dict[str, list[RecruitmentRound]] = defaultdict(list)
+    for row in rows:
+        by_type[row.type].append(row)
+    result = []
+    for kind, group in sorted(by_type.items()):
+        completed = [r for r in group if r.execution_status == "completed"]
+        execution = {status: sum(r.execution_status == status for r in group) for status in sorted(recruitment.EXECUTIONS)}
+        outcomes = {outcome: sum(r.outcome == outcome for r in group) for outcome in sorted(recruitment.OUTCOMES)}
+        completed_outcomes = {outcome: sum(r.outcome == outcome for r in completed) for outcome in sorted(recruitment.OUTCOMES)}
+        known_completed = completed_outcomes["passed"] + completed_outcomes["failed"]
+        result.append({"type": kind, "applications": len({r.application_id for r in group}), "rounds": len(group),
+                       "execution": execution, "outcomes": outcomes, "completed_outcomes": completed_outcomes,
+                       "known_completed_pass_rate": completed_outcomes["passed"] / known_completed if known_completed else None})
+    return result
 
 
 def sent_summary() -> dict[str, int]:
@@ -141,9 +171,12 @@ def sent_summary() -> dict[str, int]:
     a mail, seen on the employer's site, marked by hand)."""
     with db.session() as s:
         mails, been = _heard_from(s)
+        rounds = _rounds_by_application(s)
         out = {"sent": 0, "dated": 0, "archived": 0, "heard": 0, "decided": 0, "progressed": 0}
         for a in s.query(Application).filter(Application.status.in_(SENT)):
-            got = came_of(a.status, mails.get(a.id, []), been[a.id])
+            life = recruitment.lifecycle_of(a, bool(rounds[a.id]))
+            outcome_status = {"accepted": "offer", "rejected": "rejected"}.get(life, a.status)
+            got = came_of(outcome_status, mails.get(a.id, []), been[a.id], round_progress=a.status in POSITIVE or _had_recruitment_round(rounds[a.id]))
             out["sent"] += 1
             out["dated"] += 1 if a.submitted_at is not None else 0
             out["archived"] += 1 if a.job is not None and a.job.archived_at is not None else 0
@@ -195,6 +228,8 @@ def applications(w: Window, bucket: str = "") -> dict[str, Any]:
     coverage = sent_summary()
     with db.session() as s:
         mails, been = _heard_from(s)
+        rounds = _rounds_by_application(s)
+        cohort_rounds, invite_waits = [], []
         apps, prev_n = [], 0
         for a in s.query(Application).filter(Application.submitted_at.isnot(None)):
             sub_at = _naive(a.submitted_at)
@@ -205,14 +240,21 @@ def applications(w: Window, bucket: str = "") -> dict[str, Any]:
             j = a.job
             mine = mails.get(a.id, [])
             decisions = sorted(t for c, t in mine if c in DECISION_MAIL + ("info_request",) and t is not None and t >= sub_at)   # an automatic receipt is not an answer
-            got = came_of(a.status, mine, been[a.id])
+            app_rounds = rounds[a.id]
+            cohort_rounds.extend(app_rounds)
+            invited = [_naive(r.invited_at) for r in app_rounds if r.invited_at is not None and _naive(r.invited_at) >= sub_at]
+            if invited:
+                invite_waits.append((min(invited) - sub_at).days)
+            life = recruitment.lifecycle_of(a, bool(app_rounds))
+            outcome_status = {"accepted": "offer", "rejected": "rejected"}.get(life, a.status)
+            got = came_of(outcome_status, mine, been[a.id], round_progress=a.status in POSITIVE or _had_recruitment_round(app_rounds))
             progressed, decided, heard = got["progressed"], got["decided"], got["heard"]
             apps.append({
-                "status": a.status, "score": j.score, "direction": j.direction if directions.valid(j.direction) else T("server.analytics.unlabeled"),
+                "status": outcome_status, "lifecycle": life, "score": j.score, "direction": j.direction if directions.valid(j.direction) else T("server.analytics.unlabeled"),
                 "channel": "UBC PD Portal" if (j.ats == "pdportal" or j.channel == "PD Portal") else (humanize.ats_name(j.ats) if j.ats and j.ats != "generic" else T("server.analytics.employerWebsite")),
                 "auto": bool(a.auto_approved), "wait": (decisions[0] - sub_at).days if decisions else None,
                 "lead": (sub_at - _naive(j.first_seen)).days if j.first_seen else None, "month": _local(sub_at).strftime("%Y-%m"), "at": sub_at,
-                "progressed": progressed, "decided": decided, "heard": heard, "offer": a.status == "offer" or "offer" in been[a.id]})
+                "progressed": progressed, "decided": decided, "heard": heard, "offer": outcome_status == "offer" or a.status == "offer" or "offer" in been[a.id]})
         # replies by the day they arrived (not by the day the application was sent)
         reply_months: dict[str, int] = defaultdict(int)
         reply_times: list[datetime] = []
@@ -257,13 +299,17 @@ def applications(w: Window, bucket: str = "") -> dict[str, Any]:
     state = lambda r: ("offer" if r["status"] == "offer" else "interview" if r["status"] == "interview" else "assessment" if r["status"] == "assessment"  # noqa: E731
                        else "rejected" if r["status"] == "rejected" else "other" if r["status"] not in ("submitted", "confirmed") else "receipt" if r["heard"] else "silent")
     states = defaultdict(int)
+    lifecycles = defaultdict(int)
     for r in apps:
         states[state(r)] += 1
+        lifecycles[r["lifecycle"]] += 1
     months = sorted({r["month"] for r in apps} | set(reply_months))
     per_month = {m["label"]: m for m in by(lambda r: r["month"])}
     return {
         "window": w.describe(), "total": total, "previous": {"n": prev_n} if w.prev_lo is not None else None, "min_sample": MIN_SAMPLE,
         "coverage": coverage,
+        "recruitment": {"cohort": "submitted_in_window", "lifecycle_counts": dict(lifecycles), "by_round_type": _round_stats(cohort_rounds),
+                        "first_invitation_wait_days": _median(invite_waits), "applications_with_dated_invitation": len(invite_waits)},
         # Each step is a part of the one before (sent > heard anything > a decision > got further > offer), so it can be drawn as a funnel.
         "funnel": [{"key": "sent", "label": T("server.analytics.sent"), "value": total["n"]}, {"key": "heard", "label": T("server.analytics.acknowledgedAConfirmationOr"), "value": total["replied"]},
                    {"key": "decided", "label": T("server.analytics.cameToSomethingWent"), "value": total["decided"]},

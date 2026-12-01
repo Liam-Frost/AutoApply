@@ -235,7 +235,7 @@ function acts(t) {
   const p = t.payload || {}
   const appId = (t.application && t.application.id) || p.application_id
   const away = A(T('todos.dismiss'), 'x', { go: () => dismiss(t) })
-  const openApp = (label) => (appId ? [A(label || T('todos.openThisApplication'), 'external', { to: '/applications/' + appId })] : [])
+  const openApp = (label) => (appId ? [A(label || T(t.round_id ? 'recruitment.pipeline' : 'todos.openThisApplication'), 'external', { to: '/applications/' + appId + (t.round_id ? '#pipeline' : '') })] : [])
   const draft = p.draft_id ? [A(T('todos.viewDraft'), 'draft', { to: '/drafts/' + p.draft_id })] : []
   const page = p.url ? [A(T('todos.openPage'), 'external', { href: p.url })] : []
   const goOn = (go) => A(T('todos.doneContinue'), 'check', { go })
@@ -261,7 +261,7 @@ function acts(t) {
   } else if (t.kind === 'checkin') {
     main = A(t.payload && t.payload.category === 'assessment' ? T('todos.checkin.didIt') : T('todos.checkin.hadIt'), 'check', { go: () => checkin(t, true) })
     beside = [A(t.payload && t.payload.category === 'assessment' ? T('todos.checkin.didNot') : T('todos.checkin.hadNot'), 'x', { go: () => checkin(t, false) })]
-    menu = [away]
+    menu = [...(t.round_id ? openApp() : []), away]
   } else if (t.kind === 'facts_changed') {
     const none = !factsPicked(t).length
     main = A(T('todos.prepareTheTickedOnes'), 'refresh', { go: () => factsDecide(t, 'redo'), disabled: none })

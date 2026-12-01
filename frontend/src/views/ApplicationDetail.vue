@@ -22,6 +22,8 @@ import { deadlineLabel, parseDeadline } from '../dates'
 import { renderMarkdown } from '../md'
 import { ask, fmtTime, run, toast } from '../ui'
 import ActivityTimeline from '../components/ActivityTimeline.vue'
+import RecruitmentPipeline from './RecruitmentPipeline.vue'
+import { actionName, nextAction } from '../recruitment'
 import AppPrepBlock from './prep/AppPrepBlock.vue'
 import { asDate, dateTimeOf, dayText, stampDay } from '../i18n/format'
 import { dirLabel } from '../directions'
@@ -48,13 +50,14 @@ async function load() {
 const act = (fn, ok, opts = {}) => run(fn, ok, load, { name: 'app', ...opts })
 
 // --- the tabs: the record, the agent, materials, mail, the story, the posting (the open one is in the address: #record)
-const TABS = ['record', 'agent', 'materials', 'mail', 'timeline', 'job']
+const TABS = ['record', 'agent', 'pipeline', 'materials', 'mail', 'timeline', 'job']
 const tab = ref('')
 const firstTab = () => {
   const h = (route.hash || '').slice(1)
   if (TABS.includes(h)) return h
   if (d.value && ['pending', 'approved'].includes(d.value.review_status)) return 'record'
   if (a.value && (a.value.running_task || a.value.run_expected)) return 'agent'
+  if (a.value?.recruitment?.rounds.length) return 'pipeline'
   return a.value && a.value.mails.length ? 'mail' : 'timeline'
 }
 function openTab(k) { tab.value = k; router.replace({ hash: '#' + k }) }
@@ -220,14 +223,16 @@ onMounted(async () => { await load(); tab.value = firstTab() })
     <!-- where it stands, whose move it is, and what can be done now -->
     <div class="card status-card" :class="'edge-' + (a.tone || 'none')">
       <div class="status-line">
-        <span v-if="EV[a.stage]" class="tag ev-tag" :class="EV[a.stage]">{{ a.stage_label }}</span>
+        <span v-if="a.recruitment?.rounds.length || ['accepted', 'closed'].includes(a.lifecycle)" class="tag" :class="a.tone">{{ $t('recruitment.lifecycle.' + a.lifecycle) }}</span>
+        <span v-else-if="EV[a.stage]" class="tag ev-tag" :class="EV[a.stage]">{{ a.stage_label }}</span>
         <span v-else class="tag" :class="a.tone">{{ a.stage_label }}</span>
         <span v-if="a.archived" class="meta">{{ $t('application.archived') }}</span>
         <span v-if="a.who" class="t-secondary">{{ $t('applications.owner', { who: $t(WHO[a.who]) }) }}</span>
         <span v-if="a.submitted_at" class="t-meta atomic">{{ $t('application.sentOn', { day: stampDay(a.submitted_at) }) }}</span>
         <span v-if="a.auto_approved" class="t-meta atomic">{{ $t('application.autoApproved') }}</span>
       </div>
-      <p v-if="a.next" class="status-next">{{ a.next }}</p>
+      <button v-if="nextAction(a)" class="sm ghost" @click="openTab('pipeline')">{{ actionName(nextAction(a)) }}</button>
+      <p v-else-if="a.next" class="status-next">{{ a.next }}</p>
       <p v-if="a.next_why" class="status-why">{{ a.next_why }}</p>
       <p v-if="a.explained.message" class="status-why">{{ a.explained.message }}</p>
       <TechDetails :text="a.explained.detail" />
@@ -283,15 +288,16 @@ onMounted(async () => { await load(); tab.value = firstTab() })
     </div>
 
     <!-- its hiring rounds being prepared for (the same sessions the calendar and the preparation page open) -->
-    <AppPrepBlock :key="a.id" :application-id="a.id" :offer="!!a.sent" />
+    <AppPrepBlock v-if="tab !== 'pipeline' || !a.recruitment?.rounds.length" :key="a.id" :application-id="a.id" :offer="!!a.sent" />
 
-    <Tabs class="app-tabs" :model-value="tab" :label="$t('application.tabsLabel')" :items="TABS.map((k) => ({ id: k, label: $t('application.tab.' + k), count: tabCount(k) || null }))" @update:model-value="openTab" />
+    <Tabs class="app-tabs" :model-value="tab" :label="$t('application.tabsLabel')" :items="TABS.map((k) => ({ id: k, label: $t(k === 'pipeline' ? 'recruitment.pipeline' : 'application.tab.' + k), count: tabCount(k) || null }))" @update:model-value="openTab" />
 
     <section v-if="tab === 'record'" id="record">
       <RecordPanel v-if="d" :d="d" @update="d = $event" @reload="load" />
       <div v-else class="card muted">{{ $t('application.noRecord') }}</div>
     </section>
 
+    <RecruitmentPipeline v-else-if="tab === 'pipeline'" :application="a" @changed="load" @open-mail="showMail" />
     <section v-else-if="tab === 'agent'">
       <AgentJournal :journal="a.journal || []" :spent="a.spent" :running-task="a.running_task || 0" :expected="!!a.run_expected" :application-id="a.id" :note="$t('application.journalNote')" @refresh="load" />
       <div v-if="!(a.journal || []).length && !a.running_task" class="card muted">{{ a.run_expected ? $t('application.agentQueued') : $t('application.agentNothing') }}</div>

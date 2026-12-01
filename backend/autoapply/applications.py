@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import db, humanize, i18n, lifecycle, messages
+from . import db, humanize, i18n, lifecycle, messages, recruitment
 from .discover import company_name
 from .models import SENT, UNKNOWN, Application, ApplicationEvent, Draft, Job, MailEvent, Run, Task, Todo, now
 from .say import Msg
@@ -234,7 +234,9 @@ def context(s: Any, *, dates: bool = True) -> dict[str, Any]:
                     nxt[aid] = {"kind": it.get("kind"), "title": it.get("title"), "start": it.get("start"), "all_day": bool(it.get("all_day"))}
         except Exception:  # noqa: BLE001 - a date the calendar cannot read leaves the column empty, not the page
             nxt = {}
-    return {"cards": cards, "work": work, "drafts": drafts, "next": nxt}
+    from . import clock
+
+    return {"cards": cards, "work": work, "drafts": drafts, "next": nxt, "recruitment": recruitment.context(s), "at": clock.now(), "zone": clock.zone_name()}
 
 
 def _iso(d: datetime | None) -> str | None:
@@ -254,13 +256,26 @@ def _row(a: Application, ctx: dict[str, Any] | None = None) -> dict[str, Any]:
     st = stage_of(a, j, waiting=bool(cards), budget="budget" in cards, work=ctx.get("work", {}).get(j.id, ""))
     draft = ctx.get("drafts", {}).get(a.id)
     todo, why = next_of(a.status, st)
+    data = ctx.get("recruitment", ({}, {}, {}, {}, set()))
+    lifecycle_status, rounds = recruitment.overview(a, data, at=ctx.get("at"), applicant_zone=ctx.get("zone"))
+    if rounds["rounds"] or lifecycle_status in recruitment.TERMINAL | {"in_process"}:
+        todo = why = ""
+    if lifecycle_status in recruitment.TERMINAL:
+        st = {**st, "group": "archived" if a.archived_at else "ended", "who": "", "act": ""}
+    elif rounds["rounds"] or lifecycle_status == "in_process":
+        owner = rounds["actions"][0]["owner"] if rounds["actions"] else ""
+        st = {**st, "group": "archived" if a.archived_at else "progress", "act": "",
+              "who": {"user": "me", "employer": "them", "agent": "agent"}.get(owner, "")}
     # (the company as it is shown everywhere else: without the fields of the posting some sources glue to it)
     return {"id": a.id, "job_id": j.id, "company": company_name(j.company), "title": j.title, "location": j.location, "apply_url": j.apply_url,
             "status": a.status, "status_label": humanize.APP_STATUS.get(a.status, a.status), **st,
+            "lifecycle": lifecycle_status, "lifecycle_reason": a.recruitment_end_reason,
+            "automation_status": None if a.status in SENT or a.status in ENDED else a.status,
+            "recruitment": rounds,
             "submitted_at": _iso(a.submitted_at), "created_at": _iso(a.created_at), "updated_at": _iso(a.updated_at),
             "last_event": explained(a.last_event)["message"] if a.last_event else "", "latest": latest(a.last_event) if a.last_event else "",
             "sent": a.status in SENT, "unknown": a.status == UNKNOWN,
-            "next": todo, "next_why": why, "deadline": "" if a.status in SENT else (j.deadline or ""), "next_date": ctx.get("next", {}).get(a.id),
+            "next": todo, "next_why": why, "deadline": "" if a.status in SENT else (j.deadline or ""), "next_date": None if lifecycle_status in recruitment.TERMINAL else ctx.get("next", {}).get(a.id),
             "archived": a.archived_at is not None, "note": a.note or "", "score": j.score, "ats_label": humanize.ats_name(j.ats) or "",
             "draft_id": draft[0] if draft else None, "draft_review": draft[1] if draft else ""}
 
@@ -276,7 +291,9 @@ def listing(*, dates: bool = True) -> list[dict[str, Any]]:
 
 def need_me() -> int:
     """How many applications wait for the applicant (the number on "Applications" in the menu)."""
-    return sum(1 for r in listing(dates=False) if r["group"] == "me")
+    return sum(1 for r in listing(dates=False) if r["group"] == "me" or (
+        r["group"] not in ("archived", "ended") and any(a["owner"] == "user" for a in r["recruitment"]["actions"])
+    ))
 
 
 def review(ids: list[int]) -> list[dict[str, Any]]:
@@ -383,10 +400,18 @@ def outcome(application_id: int, *, status: str, day: str = "", at: str = "", no
             raise NotAllowed(T("server.api.main.theDateIsNot")) from e
     said = " · ".join(x for x in ((f"{day[:10]} {at[:5]}".strip() if day else ""), (note or "").strip()[:240]) if x)
     out = correct(application_id, status=status, note=said)
-    if when is not None and status in ("assessment", "interview"):
-        label = STAGE[status][0]
-        agenda.add_own(T("server.applications.onTheCalendar", what=label, company=out.get("company", "")), when, all_day=not at,
-                       application_id=application_id, note=(note or "").strip())
+    if status in ("assessment", "interview"):
+        with db.session() as s:
+            a = s.get(Application, application_id)
+            row = recruitment.create(s, a, type="online_assessment" if status == "assessment" else "interview",
+                                     execution_status=("pending" if status == "assessment" else "scheduled") if when else "invited",
+                                     note=(note or "").strip()[:4000])
+            round_id = row.id
+        if when is not None:
+            label = STAGE[status][0]
+            agenda.add_own(T("server.applications.onTheCalendar", what=label, company=out.get("company", "")), when, all_day=not at,
+                           application_id=application_id, note=(note or "").strip(), recruitment_round_id=round_id,
+                           recruitment_event="deadline" if status == "assessment" else "meeting")
     return detail(application_id) or out
 
 
@@ -437,7 +462,7 @@ def detail(application_id: int) -> dict[str, Any] | None:
         mails = s.query(MailEvent).filter_by(application_id=a.id).order_by(MailEvent.received_at.desc().nullslast(), MailEvent.id.desc()).all()
         out["mails"] = [{"message_id": m.message_id, "received_at": _iso(m.received_at), "sender": m.sender, "subject": m.subject, "category": m.category,
                          "event": m.event or "new", "label": messages.mail_label(m.category, m.event or "new")[1], "summary": m.summary,
-                         "linked_by": m.linked_by or "", "is_evidence": m.message_id in out["evidence"]["mail_ids"]} for m in mails]
+                         "round_id": m.round_id, "linked_by": m.linked_by or "", "is_evidence": m.message_id in out["evidence"]["mail_ids"]} for m in mails]
         # the story of it: every change of where it stands, every time the form was worked on, every mail
         line: list[dict[str, Any]] = []
         for e in s.query(ApplicationEvent).filter_by(application_id=a.id):
@@ -456,7 +481,7 @@ def detail(application_id: int) -> dict[str, Any] | None:
             p = t.payload or {}
             for c in p.get("checkins") or ([p["checkin"]] if p.get("checkin") else []):      # (every time it was to take place)
                 line.append({"at": str(c.get("at") or ""), "kind": "checkin", "category": str(p.get("category") or ""), "done": bool(c.get("done")),
-                             "feeling": str(c.get("feeling") or ""), "note": str(c.get("note") or "")})
+                             "feeling": str(c.get("feeling") or ""), "note": str(c.get("note") or ""), **({"round_id": t.round_id} if t.round_id is not None else {})})
         # its preparation (prep/): the moments that mean something - a round researched, a debrief confirmed. (Read
         # from the sessions as they are: reading starts nothing.)
         from .models import PrepExperience, PrepSession
@@ -469,8 +494,17 @@ def detail(application_id: int) -> dict[str, Any] | None:
         ids = [p.id for p in preps]
         mine = (PrepExperience.application_id == a.id) | PrepExperience.session_id.in_(ids) if ids else PrepExperience.application_id == a.id
         for e in s.query(PrepExperience).filter(PrepExperience.confirmed_at.isnot(None), mine):
-            line.append({"at": _iso(e.confirmed_at), "kind": "prep", "what": "debrief", "session_id": e.session_id, "experience_id": e.id, "stage": e.stage})
+            line.append({"at": _iso(e.confirmed_at), "kind": "prep", "what": "debrief", "session_id": e.session_id, "experience_id": e.id, "stage": e.stage,
+                         "round_id": next((p.round_id for p in preps if p.id == e.session_id), None)})
+        round_mail_ids = set()
+        for e in recruitment.audit_entries(s, a.id):
+            e["by"] = SOURCE.get(e["source"], e["source"])
+            if e["source_mail_id"]:
+                round_mail_ids.add(e["source_mail_id"])
+            line.append(e)
         for m in mails:
+            if m.message_id in round_mail_ids:
+                continue
             line.append({"at": _iso(m.received_at), "kind": "mail", "label": messages.mail_label(m.category, m.event or "new")[1], "subject": m.subject, "message_id": m.message_id,
                          "category": m.category or "other", "event": m.event or "new", "summary": m.summary or "", "sender": m.sender or ""})
         out["timeline"] = sorted(line, key=lambda x: x["at"] or "", reverse=True)
@@ -524,7 +558,11 @@ def unlink_mail(application_id: int, message_id: str) -> bool:
         m = s.query(MailEvent).filter_by(message_id=message_id, application_id=application_id).first()
         if m is None:
             return False
-        m.application_id, m.linked_by = None, "user"
+        m.application_id, m.linked_by, m.round_id = None, "user", None
+        if m.recruitment_signal:
+            signal = dict(m.recruitment_signal)
+            signal.pop("reason", None)
+            m.recruitment_signal = {**signal, "disposition": "unplaced"}
         back = (m.message_id, m.subject or "", m.category, m.event or "new", m.summary or "") if m.category != "other" else None
         a = s.get(Application, application_id)
         ev = dict(a.evidence or {})

@@ -28,6 +28,7 @@ defineOptions({ inheritAttrs: false })
 const props = defineProps({
   modelValue: { type: String, default: '' },
   label: { type: String, default: '' },        // the field's name (default "Time zone")
+  emptyLabel: { type: String, default: '' },
   disabled: Boolean,
 })
 const emit = defineEmits(['update:modelValue', 'change'])
@@ -62,7 +63,12 @@ function names() {
 watch(() => lang.value, names)
 onBeforeUnmount(() => { if (typeof cancelIdleCallback === 'function') cancelIdleCallback(idle); else clearTimeout(idle) })
 
-const built = computed(() => (data.value ? buildOptions(data.value, { t: T, locale: tag(), recent: recent.value, generic: generic.value }) : { options: [], groups: [] }))
+const built = computed(() => {
+  if (!data.value) return { options: [], groups: [] }
+  const built = buildOptions(data.value, { t: T, locale: tag(), recent: recent.value, generic: generic.value })
+  if (props.emptyLabel) built.options[0] = { value: '', label: props.emptyLabel }
+  return built
+})
 const invalid = computed(() => !!data.value && !isValidZone(props.modelValue, data.value))
 const noted = computed(() => invalid.value || failed.value)
 
@@ -76,7 +82,7 @@ function pick(v) {
 <template>
   <div class="tzp">
     <Combobox v-bind="$attrs" :model-value="modelValue" :options="built.options" :groups="built.groups" :label="label || $t('tz.label')"
-      :placeholder="$t('tz.followComputer')" :invalid="invalid" :disabled="disabled" :empty-text="data ? $t('tz.none') : $t('tz.loading')"
+      :placeholder="emptyLabel || $t('tz.followComputer')" :invalid="invalid" :disabled="disabled" :empty-text="data ? $t('tz.none') : $t('tz.loading')"
       :search-placeholder="$t('tz.search')" :width="460" :aria-describedby="noted ? uid + '-note' : undefined" @update:model-value="pick" @open="load" />
     <p v-if="invalid" :id="uid + '-note'" class="cb-note bad">{{ $t('tz.invalid', { zone: modelValue }) }}</p>
     <p v-else-if="failed" :id="uid + '-note'" class="cb-note bad">{{ $t('tz.loadFailed') }}</p>

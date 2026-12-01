@@ -104,7 +104,7 @@ def tick(at: datetime | None = None) -> int:
     if not rows:
         return 0
     wanted = {r[1] for r in rows}
-    items = {x["id"]: x for x in agenda.items(today - timedelta(days=1), today + timedelta(days=62), kinds=agenda.KINDS[:7]) if x["id"] in wanted and not x["done"]}
+    items = {x["id"]: x for x in agenda.items(today - timedelta(days=1), today + timedelta(days=62), kinds=agenda.KINDS[:7]) if x["id"] in wanted and not x["done"] and x.get("reminders_active", True)}
     quiet_too = not db.get_setting("calendar.reminders_quiet")
     sent = 0
     for aid, item, before, sent_for in rows:
@@ -178,11 +178,11 @@ def recent(hours: int = 48) -> list[dict[str, Any]]:
     out = []
     for item, before, sent_for, sent_at in rows:
         x = items.get(item)
-        if x is not None and not x["done"] and x["start"] == sent_for and item not in {o["id"] for o in out} and f"{item}@{sent_for[:16]}" not in put_away:
+        if x is not None and not x["done"] and x.get("reminders_active", True) and x["start"] == sent_for and item not in {o["id"] for o in out} and f"{item}@{sent_for[:16]}" not in put_away:
             out.append({**x, "before": before, "sent_at": sent_at.isoformat(timespec="minutes"), "why": "alarm"})
     for item, start, at in arrived:      # (an event that arrived: shown once, under its reminder if that went off too)
         x = items.get(item)
-        if x is not None and not x["done"] and x["start"][:16] == start and item not in {o["id"] for o in out}:
+        if x is not None and not x["done"] and x.get("reminders_active", True) and x["start"][:16] == start and item not in {o["id"] for o in out}:
             out.append({**x, "sent_at": at.isoformat(timespec="minutes"), "why": "new"})
     return out
 

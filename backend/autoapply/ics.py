@@ -59,7 +59,7 @@ def build(items: list[dict[str, Any]], *, name: str = "AutoApply") -> str:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//AutoApply//Calendar//EN", "CALSCALE:GREGORIAN", f"X-WR-CALNAME:{_esc(name)}"]
     for x in items:
-        if x.get("done"):
+        if x.get("done") or x.get("reminders_active") is False:
             continue
         start = datetime.fromisoformat(x["start"])
         what = i18n.tr(KIND_LABEL.get(x["kind"], T("server.ics.calendar")))

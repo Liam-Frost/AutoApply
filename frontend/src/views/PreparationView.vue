@@ -74,12 +74,14 @@ const columns = computed(() => [
   { id: 'more', header: '', width: 44, align: 'end' },
 ])
 const linkOf = (r) => (r.session_id ? '/preparation/sessions/' + r.session_id : null)
+const roundOf = (r) => [T('prep.stage.' + r.stage), r.round_number ? T('recruitment.number', { n: r.round_number }) : '', r.round_name].filter(Boolean).join(' · ')
 
 // --- what a row does -------------------------------------------------------------------------------------------------------
 async function go(r) {
   const a = rowAction(r)
+  if (a.key === 'confirm_completion') return router.push('/applications/' + r.application_id + '#pipeline')
   if (a.key === 'start') {
-    const s = await run(() => api.post('/preparation/sessions', { todo_id: r.todo_id }), '', null, { name: 'start-' + r.key })
+    const s = await run(() => api.post('/preparation/sessions', r.round_id ? { round_id: r.round_id } : { todo_id: r.todo_id }), '', null, { name: 'start-' + r.key })
     if (s && s.id) router.push('/preparation/sessions/' + s.id)
     return
   }
@@ -93,7 +95,10 @@ async function go(r) {
   router.push(base + (a.tab ? '/' + a.tab : ''))
 }
 function menuOf(r) {
-  if (!r.session_id) return [{ id: 'calendar', label: T('prep.row.openCalendar'), icon: 'calendar' }]
+  if (!r.session_id) return [
+    ...(r.application_id ? [{ id: 'application', label: T(r.round_id ? 'recruitment.pipeline' : 'prep.row.openApplication'), icon: 'briefcase' }] : []),
+    ...(r.todo_id ? [{ id: 'calendar', label: T('prep.row.openCalendar'), icon: 'calendar' }] : []),
+  ]
   return [
     { id: 'open', label: T('prep.act.open'), icon: 'book' },
     ...(r.application_id ? [{ id: 'application', label: T('prep.row.openApplication'), icon: 'briefcase' }] : []),
@@ -105,7 +110,7 @@ function menuOf(r) {
 async function onMenu(r, id) {
   if (id === 'calendar') return router.push('/calendar')
   if (id === 'open') return router.push('/preparation/sessions/' + r.session_id)
-  if (id === 'application') return router.push('/applications/' + r.application_id)
+  if (id === 'application') return router.push('/applications/' + r.application_id + (r.round_id ? '#pipeline' : ''))
   if (id === 'archive' || id === 'unarchive') return run(() => api.patch('/preparation/sessions/' + r.session_id, { status: id === 'archive' ? 'archived' : 'active' }), id === 'archive' ? T('prep.archived') : T('prep.unarchived'), load)
   if (id === 'delete') {
     const name = T('prep.roundName', { company: r.company || r.role || '—', stage: T('prep.stage.' + r.stage) })
@@ -145,7 +150,7 @@ function made(s) { adding.value = false; if (s && s.id) router.push('/preparatio
       </div>
       <DataTable :columns="columns" :rows="shown" :row-key="keyOf" density="comfortable" clickable :label="$t('prep.hub.tab.' + tab)" @row="go">
         <template #cell-job="{ row }"><EntityCell :primary="row.company || row.role || '—'" :secondary="row.company ? row.role : ''" :to="linkOf(row)" /></template>
-        <template #cell-stage="{ row }"><Trunc class="tag ev-tag" :class="stageFamily(row.stage)" :text="$t('prep.stage.' + row.stage)" /></template>
+        <template #cell-stage="{ row }"><Trunc class="tag ev-tag" :class="stageFamily(row.stage)" :text="roundOf(row)" /></template>
         <template #cell-when="{ row }">
           <DateTimeCell v-if="whenOf(row.due_at, row.date_only)" v-bind="whenOf(row.due_at, row.date_only)" />
           <span v-else class="none">—</span>
@@ -159,7 +164,7 @@ function made(s) { adding.value = false; if (s && s.id) router.push('/preparatio
           <span v-else class="none">—</span>
         </template>
         <template #cell-next="{ row }">
-          <div class="next-step"><button class="sm ghost" @click.stop="go(row)">{{ $t('prep.hub.act.' + rowAction(row).key) }}</button></div>
+          <div class="next-step"><button class="sm ghost" @click.stop="go(row)">{{ $t(rowAction(row).key === 'confirm_completion' ? 'recruitment.action.confirm_completion' : 'prep.hub.act.' + rowAction(row).key) }}</button></div>
         </template>
         <template #cell-more="{ row }"><Menu :label="$t('prep.row.menu')" :items="menuOf(row)" @pick="(id) => onMenu(row, id)" /></template>
         <template #empty>

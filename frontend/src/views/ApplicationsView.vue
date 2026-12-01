@@ -18,6 +18,8 @@ import EmptyState from '../components/EmptyState.vue'
 import EntityCell from '../components/cells/EntityCell.vue'
 import Icon from '../components/Icon.vue'
 import Menu from '../components/Menu.vue'
+import Popover from '../components/Popover.vue'
+import { actionName, activeRounds, mainRound, nextAction, roundMatchesDates, roundMatchesTiming, roundName, roundState, ROUND_TYPES, ROUND_STATES, ROUND_OUTCOMES, ROUND_TIMES } from '../recruitment'
 import PageHead from '../components/PageHead.vue'
 import SideDrawer from '../components/SideDrawer.vue'
 import Status from '../components/Status.vue'
@@ -36,7 +38,35 @@ const rows = ref([])
 const GROUPS = ['me', 'agent', 'sent', 'progress', 'ended', 'archived']
 const WHO = { me: 'applications.who.me', agent: 'applications.who.agent', them: 'applications.who.them' }
 const ACT = { answer: 'applications.act.answer', approve: 'applications.act.approve', handle: 'applications.act.handle', rerun: 'applications.act.rerun', budget: 'applications.act.budget', check_mail: 'applications.act.checkMail' }
-const f = reactive({ group: '', q: '', who: '', ats: '' })
+const LIST0 = { group: '', q: '', who: '', ats: '', round: '', execution: '', outcome: '', timing: '', range: '', owner: '', history: false }
+const f = reactive({ ...LIST0 })
+const recruitmentFilters = [
+  { key: 'round', label: 'roundType', values: ROUND_TYPES, group: 'type' },
+  { key: 'execution', label: 'execution', values: ROUND_STATES, group: 'state' },
+  { key: 'outcome', label: 'result', values: ROUND_OUTCOMES, group: 'outcome' },
+  { key: 'timing', label: 'eventTime', values: ROUND_TIMES, group: 'time' },
+  { key: 'range', label: 'calendar', values: ['today', 'pastWeek', 'overdue', 'dateUnknown'] },
+  { key: 'owner', label: 'actionOwner', values: ['user', 'employer', 'agent', 'external_party', 'none'], group: 'owner' },
+]
+const filterLabel = ({ key, label }) => key === 'range' ? 'calendar.nav' : 'recruitment.' + label
+const rangeLabels = { today: 'recruitment.today', pastWeek: 'recruitment.pastWeek', overdue: 'recruitment.time.overdue', dateUnknown: 'recruitment.dateUnknown' }
+const filterOption = ({ group }, value) => group ? 'recruitment.' + group + '.' + value : rangeLabels[value]
+const filterCount = computed(() => recruitmentFilters.filter(({ key }) => f[key]).length + Number(f.history))
+const additionalRounds = (row) => activeRounds(row).filter((round) => round.id !== mainRound(row)?.id)
+const matchesOwner = (actions) => !f.owner || (f.owner === 'none' ? !actions.length : actions.some((action) => action.owner === f.owner))
+const applicationOwner = { me: 'user', agent: 'agent', them: 'employer' }
+function matchesRecruitment(row) {
+  const actions = row.recruitment?.actions || []
+  if (!(f.round || f.execution || f.outcome || f.timing || f.range)) {
+    const legacy = applicationOwner[row.who]
+    return matchesOwner(actions.length || !legacy ? actions : [{ owner: legacy }])
+  }
+  const scope = f.history ? row.recruitment?.rounds || [] : activeRounds(row)
+  return scope.some((round) => (!f.round || f.round === round.type) && (!f.execution || f.execution === round.execution_status)
+    && (!f.outcome || f.outcome === round.outcome) && (!f.timing || roundMatchesTiming(round, f.timing))
+    && (!f.range || roundMatchesDates(round, f.range, row.recruitment?.today))
+    && matchesOwner(actions.filter((action) => action.round_id === round.id)))
+}
 const picked = ref(new Set())
 
 async function read() { rows.value = (await api.get('/applications')).applications }
@@ -48,10 +78,13 @@ const whoOptions = computed(() => Object.keys(WHO).filter((k) => inGroup.value.s
 const shown = computed(() => {
   const needle = f.q.trim().toLowerCase()
   const out = inGroup.value.filter((r) => (!f.who || r.who === f.who) && (!f.ats || r.ats_label === f.ats)
-    && (!needle || `${r.company} ${r.title} ${r.location || ''}`.toLowerCase().includes(needle)))
+    && matchesRecruitment(r)
+    && (!needle || `${r.company} ${r.title} ${r.location || ''}`.toLowerCase().includes(needle) || (r.recruitment?.rounds || []).some((round) => roundName(round).toLowerCase().includes(needle))))
   // what waits for the applicant or the agent: the nearest deadline first; the rest: the latest change first
   const byDeadline = ['me', 'agent'].includes(f.group)
-  return out.sort((a, b) => (byDeadline ? (a.deadline || '9999').localeCompare(b.deadline || '9999') : 0) || (b.updated_at || '').localeCompare(a.updated_at || ''))
+  const due = (r) => nextAction(r)?.due_at || r.next_date?.start || (byDeadline ? r.deadline : '') || '9999'
+  const byRecruitment = f.group === 'progress' || byDeadline
+  return out.sort((a, b) => (byRecruitment ? due(a).localeCompare(due(b)) : 0) || (b.updated_at || '').localeCompare(a.updated_at || ''))
 })
 function pickGroup(g) { f.group = g; picked.value = new Set() }
 // (whose move it is says something only where the rows differ: when one owner has every row shown, the group says it)
@@ -78,7 +111,7 @@ const columns = computed(() => {
     : !latin ? [232, 96, 160, 140] : wide ? [240, 168, 172, 148] : [204, 120, 164, 144]
   return [
     { id: 'job', header: T('applications.col.job'), min: job, max: 360, flex: 4 },
-    { id: 'stage', header: T('applications.col.stage'), min: stage, max: latin ? 176 : 128, flex: 2 },      // (a stage cut short says little: it is next to take what room is left)
+    { id: 'stage', header: T('recruitment.progress'), min: stage, max: latin ? 176 : 128, flex: 2 },      // (a stage cut short says little: it is next to take what room is left)
     { id: 'next', header: T('applications.col.next'), min: next, max: 220, flex: 1 },
     { id: 'schedule', header: T('applications.col.schedule'), min: schedule, max: 168, flex: 1 },
     // (a group where nothing has gone out has no use for the day it went out: the room goes to the posting)
@@ -162,9 +195,9 @@ async function approveReviewed() {
 const mailNow = () => run(() => api.post('/tasks', { kind: 'mail' }), T('applications.checkingMailbox'))
 
 // --- what the list shows is in the address (?group=me&q=...) ----------------------------------------------------------
-const LIST0 = { group: '', q: '', who: '', ats: '' }
 function readAddress() {
-  const st = fromQuery(route.query, LIST0)
+  const allowed = Object.fromEntries(recruitmentFilters.map(({ key, values }) => [key, values]))
+  const st = fromQuery(route.query, LIST0, allowed)
   Object.assign(f, st)
   if (!GROUPS.includes(f.group)) f.group = ''
 }
@@ -193,6 +226,20 @@ onMounted(async () => {
       <input v-model="f.q" class="search" type="search" :placeholder="$t('applications.search')" :aria-label="$t('applications.search')" />
       <AaSelect v-if="whoOptions.length > 1 || f.who" v-model="f.who" :aria-label="$t('applications.whoFilter')"><option value="">{{ $t('applications.whoAll') }}</option><option v-for="k in Object.keys(WHO)" :key="k" :value="k">{{ $t(WHO[k]) }}</option></AaSelect>
       <AaSelect v-if="atsOptions.length > 1 || f.ats" v-model="f.ats" :aria-label="$t('applications.atsFilter')"><option value="">{{ $t('applications.atsAll') }}</option><option v-for="x in atsOptions" :key="x" :value="x">{{ x }}</option></AaSelect>
+      <Popover :label="$t('recruitment.filters')" :width="360">
+        <template #trigger="{ attrs, toggle }">
+          <button type="button" v-bind="attrs" @click="toggle">{{ $t('recruitment.filters') }}<span v-if="filterCount" class="count">{{ filterCount }}</span></button>
+        </template>
+        <div class="fields">
+          <label v-for="filter in recruitmentFilters" :key="filter.key" class="f all">{{ $t(filterLabel(filter)) }}
+            <AaSelect v-model="f[filter.key]">
+              <option value="">{{ $t('recruitment.any') }}</option>
+              <option v-for="value in filter.values" :key="value" :value="value">{{ $t(filterOption(filter, value)) }}</option>
+            </AaSelect>
+          </label>
+          <label class="check recruitment-history"><input v-model="f.history" type="checkbox" />{{ $t('recruitment.historicalRounds') }}</label>
+        </div>
+      </Popover>
       <span class="grow"></span>
       <span class="count">{{ $t('applications.count', { n: shown.length }, shown.length) }}</span>
     </div>
@@ -202,12 +249,32 @@ onMounted(async () => {
                :select-all-label="$t('applications.pickAll')" :select-label="(r) => $t('applications.pick', { name: r.company })" @row="(r) => router.push('/applications/' + r.id)">
       <template #cell-job="{ row }"><EntityCell :primary="row.company" :secondary="row.title" :to="'/applications/' + row.id" /></template>
       <template #cell-stage="{ row }">
-        <Trunc v-if="EV[row.stage]" class="tag ev-tag" :class="EV[row.stage]" :text="row.stage_label" />
+        <Status v-if="['accepted', 'closed', 'rejected', 'withdrawn'].includes(row.lifecycle)" :label="$t('recruitment.lifecycle.' + row.lifecycle)" :tone="row.tone" />
+        <div v-else-if="mainRound(row)" class="recruitment-cell">
+          <div class="recruitment-cell-name">
+            <Trunc :text="roundName(mainRound(row))" />
+            <Popover v-if="additionalRounds(row).length" :label="$t('recruitment.otherRounds')" :width="310">
+              <template #trigger="{ attrs, toggle }">
+                <button class="sm ghost" type="button" :aria-label="$t('recruitment.otherRounds')" v-bind="attrs" @click.stop="toggle">+{{ additionalRounds(row).length }}</button>
+              </template>
+              <div v-for="extra in additionalRounds(row)" :key="extra.id" class="recruitment-cell">
+                <Trunc :text="roundName(extra)" /><Trunc class="t-secondary" :text="roundState(extra)" />
+              </div>
+              <RouterLink :to="'/applications/' + row.id + '#pipeline'">{{ $t('recruitment.pipeline') }}</RouterLink>
+            </Popover>
+          </div>
+          <Trunc class="t-secondary" :text="roundState(mainRound(row))" />
+        </div>
+        <Trunc v-else-if="EV[row.stage]" class="tag ev-tag" :class="EV[row.stage]" :text="row.stage_label" />
         <Trunc v-else-if="LOUD.includes(row.stage)" class="tag" :class="row.tone" :text="row.stage_label" />
         <Status v-else :tone="row.tone" :label="row.stage_label" />
       </template>
       <template #cell-next="{ row }">
-        <div v-if="row.who && (row.next || row.act)" class="next-step">
+        <RouterLink v-if="nextAction(row)" class="recruitment-cell" :to="'/applications/' + row.id + '#pipeline'" @click.stop>
+          <Trunc :text="actionName(nextAction(row))" />
+          <Trunc class="t-secondary" :text="$t('recruitment.owner.' + nextAction(row).owner)" />
+        </RouterLink>
+        <div v-else-if="row.who && (row.next || row.act)" class="next-step">
           <button v-if="row.act && ACT[row.act]" class="sm ghost" @click.stop="press(row)">{{ $t(ACT[row.act]) }}</button>
           <Trunc v-else class="next-what" :text="row.next" />
           <span v-if="WHO[row.who] && !oneOwner" class="t-meta atomic">{{ $t('applications.owner', { who: $t(WHO[row.who]) }) }}</span>
@@ -224,7 +291,7 @@ onMounted(async () => {
       <template #cell-more="{ row }"><Menu :label="$t('applications.row.menu')" :items="menuOf(row)" @pick="(id) => onMenu(row, id)" /></template>
       <template #empty>
         <EmptyState v-if="!rows.length" icon="briefcase" :title="$t('applications.emptyTitle')" :text="$t('applications.emptyText')"><router-link to="/jobs" class="btn">{{ $t('applications.toPostings') }}</router-link></EmptyState>
-        <EmptyState v-else icon="check" :title="$t('applications.groupEmpty.' + f.group)" :text="f.q || f.who || f.ats ? $t('applications.filteredOut') : ''" />
+        <EmptyState v-else icon="check" :title="$t('applications.groupEmpty.' + f.group)" :text="f.q || f.who || f.ats || filterCount ? $t('applications.filteredOut') : ''" />
       </template>
     </DataTable>
     </div>
@@ -262,3 +329,11 @@ onMounted(async () => {
     </SideDrawer>
   </template>
 </template>
+
+<style scoped>
+
+.recruitment-cell { display: grid; align-content: center; min-width: 0; }
+.recruitment-cell-name { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.recruitment-cell-name > :first-child { min-width: 0; flex: 1; }
+.recruitment-history { grid-column: 1 / -1; }
+</style>

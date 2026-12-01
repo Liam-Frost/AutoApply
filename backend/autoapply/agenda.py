@@ -91,6 +91,10 @@ def items(start: date, end: date, *, kinds: tuple[str, ...] = SHOWN, states: tup
         links = list(((todo.payload or {}).get("links") or []) if todo is not None else [])
         name = company_name(job.company) if job else ""
         out.append({"id": id_, "kind": kind, "title": title, "start": _iso(at), "all_day": whole, "link": link, "links": links, "note": note[:300], "done": done,
+                    "round_id": todo.round_id if todo is not None else None,
+                    "event_status": ((todo.payload or {}).get("recruitment_event_status")
+                                     or ("cancelled" if (todo.payload or {}).get("cancelled") else None)) if todo is not None else None,
+                    "reminders_active": not (todo is not None and ((todo.payload or {}).get("recruitment_inactive") or (todo.payload or {}).get("cancelled"))),
                     "company": name, "subject": f"{name} · {job.title}" if job else "",
                     "state": state_of(app) if (job or app) else "", "score": job.score if job else None,
                     "priority": bool(job and employers.is_priority(job.company, job.source, named)),
@@ -125,15 +129,17 @@ def items(start: date, end: date, *, kinds: tuple[str, ...] = SHOWN, states: tup
             kind = NOTE if t.kind == NOTE else str(p.get("category") or "") if t.kind == "followup" else ""
             if kind == NOTE and "own" not in kinds or kind != NOTE and kind not in asked and not (t.kind == "followup" and p.get("contact_id") and "contact" in kinds):
                 continue
-            if t.status == "dismissed" or not within(t.due_at):
+            if t.status == "dismissed" or p.get("tracking_only") or not within(t.due_at):
                 continue
             a = s.get(Application, int(p["application_id"])) if p.get("application_id") else None
             j = a.job if a is not None else None
             if not keep(j, a):
                 continue
             k = "own" if kind == NOTE else "contact" if p.get("contact_id") else kind
+            fact = p.get("recruitment_event_status")
+            done = t.status == "done" if t.round_id is None else fact == "completed"
             add(f"todo:{t.id}", k, t.title, t.due_at, bool(p.get("date_only") or p.get("all_day")), job=j, app=a, todo=t, link=str(p.get("link") or ""),
-                note=t.body or "", contact_id=p.get("contact_id"), done=t.status == "done")
+                note=t.body or "", contact_id=p.get("contact_id"), done=done)
         if "contact" in kinds and not company and not states and not priority:
             carded = {t.ref for t in s.query(Todo).filter(Todo.kind == "followup", Todo.ref.like("contact:%"))}
             for c in s.query(Contact).filter(Contact.follow_up != ""):
@@ -176,7 +182,7 @@ def items(start: date, end: date, *, kinds: tuple[str, ...] = SHOWN, states: tup
 
 
 def add_own(title: str, when: datetime, *, all_day: bool, link: str = "", application_id: int | None = None, note: str = "",
-            kept: dict[str, Any] | None = None) -> int:
+            kept: dict[str, Any] | None = None, recruitment_round_id: int | None = None, recruitment_event: str = "") -> int:
     """The applicant's own dated item ("call back Acme's recruiter"): a card with its date, said the day before and on
     the day like any other."""
     payload: dict[str, Any] = {"all_day": all_day, "date_only": all_day, "link": link.strip()[:500], "date_by": "user"}
@@ -184,10 +190,12 @@ def add_own(title: str, when: datetime, *, all_day: bool, link: str = "", applic
         payload.update({k: v for k, v in kept.items() if k in ("end_at", "due_zone", "due_said", "zone_assumed", "due_text", "from_mail")})
     if application_id:
         payload["application_id"] = int(application_id)
+    if recruitment_round_id is not None:
+        payload.update(recruitment_event=recruitment_event, recruitment_event_status="scheduled")
     with db.session() as s:
         if application_id and s.get(Application, int(application_id)) is None:
             raise KeyError(application_id)
-        t = Todo(kind=NOTE, title=title.strip()[:200], body=note.strip()[:2000], payload=payload, due_at=when)
+        t = Todo(kind=NOTE, title=title.strip()[:200], body=note.strip()[:2000], payload=payload, due_at=when, round_id=recruitment_round_id)
         s.add(t)
         s.flush()
         t.ref = f"note:{t.id}"
