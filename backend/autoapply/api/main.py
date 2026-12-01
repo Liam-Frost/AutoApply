@@ -2254,6 +2254,13 @@ def _start_session(request, response) -> None:  # noqa: ANN001
                         secure=_who(request)["https"], path=(c["root_path"] or "") + "/")
 
 
+@app.get("/api/health")
+def health() -> dict[str, Any]:
+    """That the server answers, and which worker it is: for the tray, which asks it while the server may be busy.
+    Does no work (no database, no counting)."""
+    return {"ok": True, "worker": tasks.worker_id()}
+
+
 @app.get("/api/auth/state")
 def auth_state(request: Request) -> dict[str, Any]:
     """What the page needs before anyone has signed in: is there an account yet, is this visitor signed in."""
