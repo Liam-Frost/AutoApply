@@ -225,10 +225,21 @@ def _classify(err: Exception) -> tuple[bool, float]:
     if UNSUPPORTED.search(msg):                       # this service cannot do this kind of call; it is fine for others
         return True, 0
     if isinstance(err, LLMUnavailable):
-        return True, 30 if re.search(r"usage limit|limit reached|额度|欠费|quota|billing", msg, re.I) else 10
+        return True, 30 if re.search(r"usage limit|limit reached|额度|欠费|quota|billing|credit", msg, re.I) else 10
     if TRANSIENT.search(msg):
         return True, 2
     return False, 0
+
+
+def why_kind(why: str) -> str:
+    """credit | limit | rate | login | connection: what kind of failure took a service out, for the words the applicant reads."""
+    if re.search(r"credit|insufficient balance", why, re.I):
+        return "credit"
+    if re.search(r"usage limit|limit reached|额度|quota|欠费|billing", why, re.I):
+        return "limit"
+    if re.search(r"rate.?limit|429", why, re.I):
+        return "rate"
+    return "login" if re.search(r"login|key|authenticat|拒绝", why, re.I) else "connection"
 
 
 def rest(provider: str, until: float, why: str) -> None:
@@ -269,7 +280,8 @@ def failover_status() -> list[dict[str, Any]]:
         main, small = _models_of(e)
         out.append({"provider": e["provider"], "name": label(e["provider"]), "role": "primary" if i == 0 else "backup", "model": main, "small_model": small,
                     "set_model": e["model"], "set_small_model": e["small_model"], "state": "cooling" if until > now_ else "ok",
-                    "until": datetime.fromtimestamp(until).isoformat(timespec="minutes") if until > now_ else "", "reason": why if until > now_ else ""})
+                    "until": datetime.fromtimestamp(until).isoformat(timespec="minutes") if until > now_ else "", "reason": why if until > now_ else "",
+                    "kind": why_kind(why) if until > now_ else ""})
     return out
 
 
@@ -406,6 +418,10 @@ def _sdk(content: Any, *, small: bool, system: str | None, effort: str | None, *
             err: LLMError = LLMRefused(str(e))
         elif e.unavailable:
             err = LLMUnavailable(f"Claude subscription login is not usable ({e}). Run `autoapply claude-login` or check Settings.")
+        elif "credit balance" in str(e).lower():
+            # not the 5-hour / weekly allowance: the account's credit for use by a program is used up. It does not come
+            # back in minutes, so the service is left alone like one whose allowance is used up.
+            err = LLMUnavailable(f"Claude subscription has no credit left for use by a program: {e}")
         elif e.status == 429 or "limit" in str(e).lower():
             err = LLMUnavailable(f"Claude subscription usage limit reached: {e}")
         else:

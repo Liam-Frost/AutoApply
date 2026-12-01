@@ -1306,7 +1306,15 @@
       "simpleTasksModel": " · simple tasks: {model}",
       "apiKey": "API key",
       "inParens": " ({p0})",
-      "signOutAsk": "Sign out of ChatGPT? To use it again you sign in on OpenAI’s page."
+      "signOutAsk": "Sign out of ChatGPT? To use it again you sign in on OpenAI’s page.",
+      "why": {
+        "credit": "The account has no credit left for this use. For a Claude subscription this is the credit for use by programs: it is separate from the 5-hour and weekly allowance, and is shown on the usage page of your Claude account.",
+        "limit": "Its usage limit is reached.",
+        "rate": "Too many requests in a short time.",
+        "login": "Its sign-in or key was not accepted.",
+        "connection": "It could not be reached, or answered with an error."
+      },
+      "noFigureSince": "No figure since {p0}; this window has reset since then."
     },
     "mailbox": {
       "connected": "Connected",
@@ -1582,6 +1590,11 @@
       "braveHelp": "Stored like your other keys; the queries go to Brave.",
       "auto": "Research new invitations automatically",
       "autoHelp": "When an invitation to an interview or assessment arrives, a quick research of that round starts by itself. Off: you start it."
+    },
+    "secret": {
+      "clear": "Remove",
+      "clearAsk": "Remove what is stored here? It cannot be shown or brought back; you would have to enter it again.",
+      "cleared": "Removed"
     }
   },
   "files": {

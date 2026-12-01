@@ -269,8 +269,10 @@ def quota_low(name: str, lines: list[tuple[str, str]], *, out: bool, backup: str
 
 
 def llm_switched(frm: str, to: str, why: str, until: str) -> Card:
-    reason = (T("server.messages.usageLimitReached") if re.search(r"usage limit|limit reached|额度|quota|欠费|billing", why, re.I) else T("server.messages.tooManyRequestsRate") if re.search(r"rate.?limit|429", why, re.I)
-              else T("server.messages.signInOrKey") if re.search(r"login|key|authenticat|拒绝", why, re.I) else T("server.messages.cantConnectRightNow"))
+    from . import llm
+
+    reason = {"credit": T("server.messages.noCreditLeft"), "limit": T("server.messages.usageLimitReached"), "rate": T("server.messages.tooManyRequestsRate"),
+              "login": T("server.messages.signInOrKey")}.get(llm.why_kind(why)) or T("server.messages.cantConnectRightNow")
     return Card("🔁", T("server.messages.switchedToBackupAi"), fields=[(T("server.messages.previouslyUsed"), frm), (T("server.messages.nowUsing"), to), (T("server.messages.reason"), reason)],
                 hint=(T("server.messages.willRetryTheOriginal", p0=until) if until else "") + T("server.messages.switchesBackAutomaticallyOnce"), path="/settings/accounts/ai", link=T("server.messages.openSettings"))
 

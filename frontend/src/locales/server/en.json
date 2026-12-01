@@ -810,6 +810,7 @@
  "server.messages.newEmailReceived": "New email received",
  "server.messages.newHighScoringPostings": "{p0} new high-scoring postings",
  "server.messages.noBackupServiceSet": "No backup service set. When usage runs out, tasks that need AI will pause until the limit resets. You can add a backup in Settings → Accounts and connections → AI service.",
+ "server.messages.noCreditLeft": "No credit left on the account",
  "server.messages.noNewPostings": "No new postings.",
  "server.messages.noNewTaskWill": "No new task will start. It is safe to close or restart the app now; the queue resumes when it starts again.",
  "server.messages.notCompleted": "{p0} not completed",

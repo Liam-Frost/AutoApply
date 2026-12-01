@@ -810,6 +810,7 @@
  "server.messages.newEmailReceived": "收到新邮件",
  "server.messages.newHighScoringPostings": "{p0} 个新的高分岗位",
  "server.messages.noBackupServiceSet": "未设置备用服务：额度用完后，需要 AI 的任务会暂停，等额度恢复后继续。可以在“设置 → 账号与连接 → AI 服务”中添加备用服务。",
+ "server.messages.noCreditLeft": "账号余额（credit）已用完",
  "server.messages.noNewPostings": "没有新岗位。",
  "server.messages.noNewTaskWill": "不会再开始新任务。现在可以放心关闭或重启程序；重新启动后队列会继续。",
  "server.messages.notCompleted": "{p0}未完成",

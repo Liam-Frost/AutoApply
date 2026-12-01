@@ -186,6 +186,10 @@
 .set-val { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s1) var(--s2); min-width: 0; }
 .set-val > .hint, .set-val > .form-note { flex: 1 1 100%; margin: 0; }
 .set-val > .unit { color: var(--text-2); white-space: nowrap; }
+/* (a stored secret: the field, and beside it - never under it - the button that removes what is stored) */
+.set-val.secret { flex-wrap: nowrap; }
+.set-val.secret > input { flex: 1 1 auto; min-width: 0; }
+.set-val.secret > button { flex: none; }
 .set-val > label { display: inline-flex; align-items: center; gap: 6px; }
 .set-val > .sel { max-width: 100%; }
 .set-val > .form-note.bad { color: var(--bad); font-size: var(--fs-sm); }

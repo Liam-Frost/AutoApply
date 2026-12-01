@@ -4,12 +4,14 @@ import { onMounted, ref } from 'vue'
 import { api } from '../api'
 import { toast } from '../ui'
 import CardHead from './CardHead.vue'
+import ClearSecret from './ClearSecret.vue'
 import HelpPop from './HelpPop.vue'
 import Icon from './Icon.vue'
 import Status from './Status.vue'
 import Trunc from './Trunc.vue'
 
 const props = defineProps({ s: { type: Object, required: true }, sec: { type: Object, required: true }, hasPassword: Boolean })
+const emit = defineEmits(['changed'])
 const state = ref(null)
 const results = ref(null)
 const testing = ref(false)
@@ -38,7 +40,7 @@ defineExpose({ load })
         <label>{{ $t('settings.network.proxyAddress') }}<HelpPop :text="$t('settings.network.withoutAProtocolHttp')" /></label>
         <input v-model="props.s['proxy.url']" :placeholder="$t('settings.network.httpOrSocks')" />
         <label>{{ $t('settings.network.username') }}</label><input v-model="props.s['proxy.username']" :placeholder="$t('settings.network.leaveBlankIfNo')" autocomplete="off" />
-        <label>{{ $t('settings.network.password') }}</label><input v-model="props.sec.proxy_password" type="password" :placeholder="hasPassword ? $t('settings.network.savedLeaveBlankTo') : $t('settings.network.leaveBlankIfNo')" autocomplete="new-password" />
+        <label>{{ $t('settings.network.password') }}</label><div class="set-val secret"><input v-model="props.sec.proxy_password" type="password" :placeholder="hasPassword ? $t('settings.network.savedLeaveBlankTo') : $t('settings.network.leaveBlankIfNo')" autocomplete="new-password" /><ClearSecret name="proxy_password" :saved="hasPassword" @cleared="emit('changed')" /></div>
       </template>
       <label>{{ $t('settings.network.theseSitesSkipThe') }}<HelpPop :text="$t('settings.network.onlyAppliesWhenUsing')" /></label>
       <input v-model="props.s['proxy.bypass']" :placeholder="$t('settings.network.eGPdportalApsc')" />

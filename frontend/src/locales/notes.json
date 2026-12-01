@@ -3803,5 +3803,14 @@
   "prep.topic.preparation": "Heading of a group of statements about a hiring round: what helps to prepare.",
   "prep.topic.deadline": "Heading of a group of statements about a hiring round (an assessment's deadline, from the invitation).",
   "prep.topic.date": "Heading of a group of statements about a hiring round (when the interview is, from the invitation).",
-  "prep.topic.what_to_do": "Heading of a group of statements about a hiring round: what the invitation asks the applicant to do."
+  "prep.topic.what_to_do": "Heading of a group of statements about a hiring round: what the invitation asks the applicant to do.",
+  "settings.ai.why.credit": "Settings > AI, under a paused service: why it is paused. The service answered that the account's credit balance is too low. 'credit' is the provider's word for prepaid usage money.",
+  "settings.ai.why.limit": "Settings > AI, under a paused service: why it is paused (the usage allowance is used up).",
+  "settings.ai.why.rate": "Settings > AI, under a paused service: why it is paused (rate limited).",
+  "settings.ai.why.login": "Settings > AI, under a paused service: why it is paused (sign-in or API key refused).",
+  "settings.ai.why.connection": "Settings > AI, under a paused service: why it is paused (network failure or a server error).",
+  "settings.ai.noFigureSince": "Settings > AI, beside a usage bar whose last reading is older than the window's reset time. {p0} is the date and time of the last reading.",
+  "settings.secret.clear": "Button beside a field holding a stored secret (token, key, password) in the settings: removes the stored value.",
+  "settings.secret.clearAsk": "Confirmation before removing a stored secret (token, key, password) in the settings.",
+  "settings.secret.cleared": "Toast after a stored secret was removed in the settings."
 }
