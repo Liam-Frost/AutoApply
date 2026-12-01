@@ -270,6 +270,10 @@ def _utcnow() -> datetime:
     return now().replace(tzinfo=None)
 
 
+def _time_up(p: PrepPractice) -> bool:
+    return p.mode == "mock" and p.deadline_at is not None and _utcnow() > p.deadline_at
+
+
 def start(set_id: int, mode: str = "learning", *, question_ids: list[int] | None = None, minutes: int | None = None, fresh: bool = False,
           session_id: int | None = None) -> dict[str, Any]:
     """Start a practice of a question set (``set_id``: any version of it), or give the one still going of the same set
@@ -345,7 +349,8 @@ def shows_solutions(p: PrepPractice, answered: set[int]) -> set[int]:
 def get(practice_id: int) -> dict[str, Any]:
     """A practice as its page reads it: {practice, set: {id (its current version), root, title, intro, config,
     session_id} (null when the set was deleted), questions: [public, in the practice's order], attempts: {qid: the latest attempt (+ evaluating_task)},
-    solutions: {qid: solution} (only what shows_solutions allows), assist: {qid: [{action, text, at}]}, history:
+    solutions: {qid: solution} (only what shows_solutions allows), assist: {qid: [{action, text, at}]} (none in a mock
+    not finished), history:
     [the set's other practices, newest first]}. KeyError: no such practice."""
     from .questions import _set
 
@@ -363,7 +368,8 @@ def get(practice_id: int) -> dict[str, Any]:
         attempts = {str(q): {**attempt_json(a, hide_score=hide), "evaluating_task": busy.get(a.id)} for q, a in latest.items()}
         show = shows_solutions(p, set(latest))
         sess = s.get(PrepSession, p.session_id)
-        notes = ((sess.progress or {}).get("assist") or {}) if sess is not None else {}
+        # (a hint or an explanation is help, and a mock gives none until it is finished - the same rule as its solutions)
+        notes = ((sess.progress or {}).get("assist") or {}) if sess is not None and not hide else {}
         history = [practice_json(x) for x in s.query(PrepPractice).filter(PrepPractice.set_id == root, PrepPractice.id != p.id).order_by(PrepPractice.id.desc())]
         return {"practice": practice_json(p),
                 "set": {"id": cur.id, "root": root, "title": cur.title, "intro": (cur.content or {}).get("intro") or "", "config": (cur.content or {}).get("config") or {},
@@ -382,6 +388,8 @@ def autosave(practice_id: int, *, position: Any = None, drafts: Any = None, flag
         p = _practice(s, practice_id)
         if p.state != "active":
             return practice_json(p)
+        if _time_up(p):
+            drafts = None       # (a mock's drafts are final at its deadline: finish takes them as answers, so none may come after it)
         ids = [int(x) for x in p.question_ids or []]
         if position is not None:
             try:
@@ -423,7 +431,7 @@ def answer(practice_id: int, question_id: int, response: Any, seconds_used: Any 
             raise ValueError("this practice is not going any more")
         if int(question_id) not in [int(x) for x in p.question_ids or []]:
             raise ValueError("this question is not in this practice")
-        if p.mode == "mock" and p.deadline_at is not None and _utcnow() > p.deadline_at:
+        if _time_up(p):
             raise ValueError("the time of this mock is up: finish it to see how it went")
         q = s.get(PrepQuestion, int(question_id))
         if q is None:
@@ -477,8 +485,44 @@ def _result(s: Any, p: PrepPractice, at: datetime) -> dict[str, Any]:
             "weak": sorted(weak, key=lambda c: -weak[c])}
 
 
+def _drafts_as_answers(s: Any, p: PrepPractice, at: datetime) -> None:
+    """A mock's drafts become its answers at its finish: what was typed and autosaved in time counts even when the
+    page could not send it (the clock reached nought; an answer sent after the deadline is refused). Every draft kept
+    was saved before the deadline (autosave takes none after it). A draft that differs from the answer sent is the
+    latest answer - unless the set allows no going back; one the question cannot take (half a choice) is left out."""
+    if p.mode != "mock" or not p.drafts:
+        return
+    from .questions import _set
+
+    try:
+        cur, root = _set(s, p.set_id)
+    except KeyError:
+        return
+    back = (cur.content or {}).get("config", {}).get("allow_back", True)
+    latest = _latest(s, p.id)
+    when = min(at, p.deadline_at) if p.deadline_at is not None else at
+    for qid in [int(x) for x in p.question_ids or []]:
+        draft = (p.drafts or {}).get(str(qid))
+        q = s.get(PrepQuestion, qid)
+        if draft is None or q is None or (qid in latest and not back):
+            continue
+        try:
+            clean = C.check_response(q.qtype, q.payload or {}, draft)
+        except ValueError:
+            continue
+        if qid in latest and latest[qid].response == clean:
+            continue
+        s.add(PrepAttempt(session_id=p.session_id, artifact_id=root, kind="question", question_id=q.id, practice_id=p.id, question=(q.title or q.prompt or "")[:8000],
+                          response=clean, answer=C.answer_text(q.qtype, clean)[:ANSWER_MAX], mode="va" if q.qtype == "video" else "timed" if p.seconds_allowed else "text",
+                          seconds_allowed=p.seconds_allowed, seconds_used=None, started_at=p.started_at, submitted_at=when,
+                          evaluation=None, evaluations=[], score=C.score(q.qtype, q.payload or {}, q.solution or {}, clean)))
+    p.drafts = {}
+    s.flush()
+
+
 def finish(practice_id: int) -> dict[str, Any]:
-    """Finish a practice (also after a mock's time is up): its result {answered, total, points, max_points, scored,
+    """Finish a practice (also after a mock's time is up): a mock's drafts saved in time are taken as its answers
+    (_drafts_as_answers); its result {answered, total, points, max_points, scored,
     seconds, wrong: [qids answered wrong], weak: [competencies of those]} is kept; a mock's open answers are queued for
     feedback now; the plan's practice / mock task is ticked when its rule holds (sessions.sync_plan). A practice that
     is finished already gives its result again. Returns {practice, result, task_ids}. KeyError: no such practice;
@@ -493,6 +537,7 @@ def finish(practice_id: int) -> dict[str, Any]:
         if p.state == "finished":
             return {"practice": practice_json(p), "result": p.result, "task_ids": []}
         at = _utcnow()
+        _drafts_as_answers(s, p, at)
         p.result = _result(s, p, at)
         p.state, p.finished_at = "finished", at
         todo = [a.id for qid, a in _latest(s, p.id).items() if p.mode == "mock" and not a.evaluations and (a.answer or "").strip()

@@ -1281,8 +1281,10 @@ def _cited_claims(s: Any, session_id: int, ids: list[int]) -> list[dict[str, Any
     return out
 
 
-def artifact_detail(artifact_id: int, session_id: int | None = None) -> dict[str, Any]:
-    """A piece as its own page reads it - by any id of its family (its root, an older version): the current version.
+def artifact_detail(artifact_id: int, session_id: int | None = None, *, exact: bool = False) -> dict[str, Any]:
+    """A piece as its own page reads it - by any id of its family (its root, an older version): the current version;
+    ``exact``: that very version (an earlier one is read-only: ``artifact.current`` false - the versions drawer and
+    an earlier version opened from it; a set's questions are then those its keys name, as they are now).
     {artifact (artifact_json of the current version, with content), requested_id (the id asked for), questions: [public questions of a
     question set, in its order], progress (the study record, or the checklist's; null before any), claims: [cited
     claims, numbered], session: {id, company, role, stage, due_at, date_only}}; ``artifact.linked``: read for another
@@ -1296,9 +1298,17 @@ def artifact_detail(artifact_id: int, session_id: int | None = None) -> dict[str
         if a is None:
             raise KeyError(artifact_id)
         sess = planning_session(s, a, session_id)
-        a = _current_of(s, a)       # (a root or an older version leads to the current one: artifact.id is that one, root the family)
+        if not exact:
+            a = _current_of(s, a)       # (a root or an older version leads to the current one: artifact.id is that one, root the family)
         root = root_of(a)
-        qs = [C.public_question(q) for q in set_rows(s, a)] if a.ctype == "question_set" else []
+        if a.ctype != "question_set":
+            qs = []
+        elif exact and not a.current:
+            keys = [str(k) for k in (a.content or {}).get("question_keys") or []]
+            rows = {q.key: q for q in s.query(PrepQuestion).filter(PrepQuestion.key.in_(keys), PrepQuestion.current.is_(True))} if keys else {}
+            qs = [C.public_question(rows[k]) for k in keys if k in rows]
+        else:
+            qs = [C.public_question(q) for q in set_rows(s, a)]
         prog = progress_of(sess) if sess is not None else {"study": {}, "checklists": {}}
         rec = (prog["checklists"] if a.ctype == "checklist" else prog["study"]).get(str(root))
         ids = C.cited(a.content or {})

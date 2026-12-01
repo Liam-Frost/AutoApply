@@ -3,7 +3,7 @@
 // a draft is saved and sent.
 import { describe, expect, it } from 'vitest'
 import {
-  clockTone, crossed, draftsToSave, emptyResponse, evalState, forSubmit, isComplete, langKey, moveItem, optionVerdict, positionsRight, same,
+  atMoment, clockTone, crossed, draftsToSave, SAVE_AT, sendsBeforeFinish, sessionOf, showsAssist, emptyResponse, evalState, forSubmit, isComplete, langKey, moveItem, optionVerdict, positionsRight, same,
   secondsLeft, sjtPick, skewFromLeft, skewOf, starText, startingResponse, stateOf, summarise, switchLanguage, viewOf, wordCount,
 } from '../src/prep/questions/logic.js'
 
@@ -209,5 +209,26 @@ describe('the navigator', () => {
   })
   it('finds the editor’s language for the names questions use', () => {
     expect(['Python 3', 'java', 'JS', 'C++', 'cpp', 'PostgreSQL', 'go'].map(langKey)).toEqual(['python', 'java', 'javascript', 'cpp', 'cpp', 'sql', ''])
+  })
+})
+
+describe('the end of a mock and what it shows before it', () => {
+  it('saves the drafts a few seconds before the end and at nought only finishes (an answer after the deadline is refused)', () => {
+    expect(crossed(12, 9)).toBe(SAVE_AT)
+    expect(atMoment(crossed(12, 9))).toBe('save')
+    expect(atMoment(crossed(1, 0))).toBe('finish')
+    expect(atMoment(crossed(61, 60))).toBe('warn')
+    expect(sendsBeforeFinish(true)).toBe(false)
+    expect(sendsBeforeFinish(false)).toBe(true)
+  })
+  it('shows no help in a mock until it is finished', () => {
+    expect(showsAssist({ mode: 'mock', state: 'active' })).toBe(false)
+    expect(showsAssist({ mode: 'mock', state: 'finished' })).toBe(true)
+    expect(showsAssist({ mode: 'learning', state: 'active' })).toBe(true)
+  })
+  it("belongs to the practice's own session, also for a shared set of another one", () => {
+    expect(sessionOf({ session_id: 7 }, { session_id: 3 }, '9')).toBe('7')
+    expect(sessionOf({}, { session_id: 3 }, '9')).toBe('3')
+    expect(sessionOf(null, null, '9')).toBe('9')
   })
 })

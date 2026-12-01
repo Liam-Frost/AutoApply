@@ -7,8 +7,9 @@ import { t as T } from '../../i18n/catalog'
 // flags), so leaving or reloading the page comes back to exactly here; an answer that is sent is saved before any
 // model looks at it. Learning: the program's score, the reference and the AI's evaluation come at once (the page asks
 // again until the evaluation is there; when it failed the answer is kept and it can be asked for again). Mock: nothing
-// is said about an answer before the end; the clock counts from the server's deadline, warns at five minutes and at one,
-// and at nought sends what is answered and finishes. At the end: the result - the questions with a fixed answer scored by
+// is said about an answer (nor any help shown) before the end; the clock counts from the server's deadline, warns at five
+// minutes and at one, saves the drafts once more ten seconds before the end and at nought finishes (the server takes
+// the drafts saved in time as the answers: one sent after the deadline would be refused). At the end: the result - the questions with a fixed answer scored by
 // the program, the AI's evaluations listed apart - and what to do next.
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRouter } from 'vue-router'
@@ -25,7 +26,7 @@ import { duration } from '../../i18n/format'
 import { clockText } from '../../prep'
 import RichText from '../../prep/content/RichText.vue'
 import AnswerFeedback from '../../prep/questions/AnswerFeedback.vue'
-import { clockTone, crossed, draftsToSave, evalState, forSubmit, isComplete, isDeterministic, same, secondsLeft, skewFromLeft, skewOf, startingResponse, stateOf, summarise } from '../../prep/questions/logic'
+import { atMoment, clockTone, crossed, draftsToSave, sendsBeforeFinish, sessionOf, showsAssist, evalState, forSubmit, isComplete, isDeterministic, same, secondsLeft, skewFromLeft, skewOf, startingResponse, stateOf, summarise } from '../../prep/questions/logic'
 import { isWide, ownsPrompt, rendererFor } from '../../prep/questions/registry'
 import { ask, fmtTime, run, toast } from '../../ui'
 import '../../styles/prep-practice.css'
@@ -59,7 +60,8 @@ const allowBack = computed(() => {
   const c = (practice.value && practice.value.config) || set.value.config || {}
   return !mock.value || c.allow_back !== false
 })
-const sessionId = computed(() => set.value.session_id || props.id)
+// (the practice's own session: a shared set of another session is practised for this one)
+const sessionId = computed(() => sessionOf(practice.value, set.value, props.id))
 const attemptOf = (q) => (q ? attempts.value[q.id] ?? attempts.value[String(q.id)] ?? null : null)
 // (the assist actions exist when the server says what they gave: GET /practice returns `assist`)
 const hasAssist = computed(() => !!data.value && 'assist' in data.value)
@@ -208,12 +210,16 @@ let finishing = false
 watch(left, (v, before) => {
   const at = crossed(before ?? null, v)
   if (at === null) return
-  if (at === 300 || at === 60) { said.value = T('prep.practice.timer.left', { t: clockText(at) }); toast(said.value, 'warn') }
-  if (at === 0) { said.value = T('prep.practice.timer.up'); finish(true) }
+  const what = atMoment(at)
+  if (what === 'warn') { said.value = T('prep.practice.timer.left', { t: clockText(at) }); toast(said.value, 'warn') }
+  if (what === 'save') save()
+  if (what === 'finish') { said.value = T('prep.practice.timer.up'); finish(true) }
 })
 
 // --- finishing ------------------------------------------------------------------------------------------------------------------------
-// What is answered and not yet sent (a draft that can be sent, or an answer changed since it was sent) is sent first.
+// What is answered and not yet sent (a draft that can be sent, or an answer changed since it was sent) is sent first -
+// when the applicant finishes. When the time is up an answer is no longer taken: the drafts saved before it count
+// (the server's finish takes them as the answers).
 async function finish(auto = false) {
   if (finishing || !active.value) return
   if (!auto) {
@@ -223,7 +229,7 @@ async function finish(auto = false) {
   finishing = true
   try {
     tally()
-    for (const qq of questions.value) if (complete(qq) && !sent(qq) && !locked(qq)) await send(qq, true)
+    if (sendsBeforeFinish(auto)) for (const qq of questions.value) if (complete(qq) && !sent(qq) && !locked(qq)) await send(qq, true)
     await save()
     const r = await run(() => api.post(`/preparation/practice/${props.practiceId}/finish`), auto ? T('prep.practice.timer.finished') : '', load, { name: 'pq-finish', el: auto ? null : undefined })
     if (r) reviewing.value = false
@@ -257,7 +263,7 @@ watch(() => props.practiceId, () => { seeded = false; for (const k of Object.key
 
 // --- assist (learning) ------------------------------------------------------------------------------------------------------------------
 const assistWait = reactive({})      // question id -> { action, n: results before, at }
-const assistOf = (qid, d = data.value) => ((d && d.assist && (d.assist[qid] ?? d.assist[String(qid)])) || [])
+const assistOf = (qid, d = data.value) => ((d && showsAssist(d.practice) && d.assist && (d.assist[qid] ?? d.assist[String(qid)])) || [])
 const assistItems = computed(() => {
   const qq = q.value
   if (!qq || mock.value || !hasAssist.value) return []

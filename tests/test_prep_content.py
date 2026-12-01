@@ -271,6 +271,58 @@ def test_a_mock_hides_everything_until_it_is_finished_and_has_a_time_limit(app_e
     assert c.post(f"/api/preparation/practice/{p['id']}/abandon").json()["state"] == "finished"
 
 
+def test_a_mock_whose_time_ran_out_takes_the_drafts_saved_in_time_as_its_answers(app_env):
+    from autoapply.models import PrepPractice
+    from autoapply.prep import questions
+
+    sid, _, _ = _session_with_claims()
+    art = questions.add_set(sid, title="Mock", questions=[q_single(), q_open(), q_multi(), q_sjt()], config={"minutes": 15, "allow_back": True})
+    c = _client()
+    p = c.post(f"/api/preparation/sets/{art['id']}/practice", json={"mode": "mock"}).json()
+    q1, q2, q3, q4 = p["question_ids"]
+    c.post(f"/api/preparation/practice/{p['id']}/answer", json={"question_id": q1, "response": {"choice": "a"}})
+    # typed and autosaved before the deadline, never sent: q1 changed, q2 written, q3 half chosen (none: not an answer)
+    c.patch(f"/api/preparation/practice/{p['id']}", json={"drafts": {str(q1): {"choice": "b"}, str(q2): {"text": "I listened first."}, str(q3): {"choices": []}}})
+    with db.session() as s:
+        s.get(PrepPractice, p["id"]).deadline_at -= timedelta(minutes=20)
+    # after the deadline a draft is not taken any more (and an answer is refused)
+    assert c.patch(f"/api/preparation/practice/{p['id']}", json={"drafts": {str(q4): {"most": "a", "least": "d"}}}).json()["drafts"].get(str(q4)) is None
+    assert c.post(f"/api/preparation/practice/{p['id']}/answer", json={"question_id": q4, "response": {"most": "a", "least": "d"}}).status_code == 400
+    done = c.post(f"/api/preparation/practice/{p['id']}/finish").json()
+    assert done["result"]["answered"] == 2 and done["result"]["points"] == 1 and len(done["task_ids"]) == 1     # (q1's latest is b, the right one)
+    view = c.get(f"/api/preparation/practice/{p['id']}").json()
+    assert view["attempts"][str(q2)]["answer"] == "I listened first." and str(q3) not in view["attempts"] and view["practice"]["drafts"] == {}
+
+
+def test_a_mock_shows_no_help_until_it_is_finished(app_env):
+    from autoapply.prep import practice, questions
+
+    sid, _, _ = _session_with_claims()
+    art = questions.add_set(sid, title="Mock", questions=[q_single()], config={"minutes": 15})
+    p = practice.start(art["id"], "mock")
+    qid = p["question_ids"][0]
+    practice.note_assist(qid, "hint", "Think of the left table.")
+    assert practice.get(p["id"])["assist"] == {}
+    learning = practice.start(art["id"], "learning")
+    assert [x["text"] for x in practice.get(learning["id"])["assist"][str(qid)]] == ["Think of the left table."]
+    practice.finish(p["id"])
+    assert practice.get(p["id"])["assist"][str(qid)][0]["action"] == "hint"
+
+
+def test_an_earlier_version_is_read_as_it_was_when_asked_for_exactly(app_env):
+    from autoapply.prep import sessions
+
+    sid, _, _ = _session_with_claims()
+    mod = sessions.add_content(sid, "knowledge_module", title="Joins", content={"sections": [{"id": "s1", "title": "One", "blocks": [{"id": "a", "type": "markdown", "text": "v1"}]}]})
+    c = _client()
+    v2 = c.patch(f"/api/preparation/artifacts/{mod['id']}", json={"title": "Joins, again"}).json()
+    assert c.get(f"/api/preparation/artifacts/{mod['id']}").json()["artifact"]["id"] == v2["id"]          # (by default: the current one)
+    old = c.get(f"/api/preparation/artifacts/{mod['id']}?exact=1").json()["artifact"]
+    assert old["id"] == mod["id"] and old["title"] == "Joins" and old["current"] is False and old["root"] == mod["id"]
+    now = c.get(f"/api/preparation/artifacts/{v2['id']}?exact=1").json()["artifact"]
+    assert now["id"] == v2["id"] and now["current"] is True
+
+
 # --- progress, the plan, what to do next ---------------------------------------------------------------------------------
 
 def test_progress_ticks_the_plan_but_opening_a_piece_does_not(app_env):

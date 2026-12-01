@@ -228,6 +228,45 @@ def test_a_piece_the_plan_could_not_write_is_written_for_its_task_when_tried_aga
 
 # --- one piece --------------------------------------------------------------------------------------------------------------
 
+def test_a_piece_two_tasks_share_that_could_not_be_written_is_linked_to_both_when_tried_again(app_env, monkeypatch):
+    from autoapply.prep import materials, sessions
+
+    sid, c1, _ = _session()
+    model = Model([_task("Drill", "practice", 20, _spec("question_set", "Join drills", ["Write joins"], claim_ids=[c1])),
+                   _task("Drill under time", "mock", 20, _spec("question_set", "Join mock", ["Write joins"]))], broken=2)
+    monkeypatch.setattr(llm, "json", model)
+    out = materials.plan(sid)
+    [f] = out["failed"]
+    first, second = out["plan"]
+    assert first["activity"]["artifact_id"] is None and second["activity"]["artifact_id"] is None and len(model.pieces()) == 2    # (one piece, asked twice)
+    assert sessions.get(sid)["session"]["progress"]["pending"][first["id"]]["also"] == [second["id"]]
+    a = materials.generate(sid, f["kind"], f["objective"])
+    plan = sessions.get(sid)["session"]["plan"]
+    assert [(p["activity"]["artifact_id"], p["artifact_id"]) for p in plan] == [(a["root"], a["id"])] * 2
+    assert [p["activity"]["type"] for p in plan] == ["practice", "mock"] and sessions.get(sid)["session"]["progress"]["pending"] == {}
+
+
+def test_a_markdown_piece_is_offered_as_a_document_and_never_linked_as_a_set_to_practise(app_env, monkeypatch):
+    from autoapply.models import PrepArtifact
+    from autoapply.prep import materials
+
+    sid, _, _ = _session()
+    with db.session() as s:
+        old = PrepArtifact(session_id=sid, kind="questions", title="Join questions", objective="Write joins", body="## Questions\n1. A join.", version=1, current=True, by="model")
+        s.add(old)
+        s.flush()
+        old_id = old.id
+    model = Model([_task("Drill", "practice", 20, _spec("question_set", "Join drills", ["Write joins"])),
+                   _task("Read the old questions", "practice", 10, _spec("question_set", "Join questions", ["Something else"], reuse=old_id))])
+    monkeypatch.setattr(llm, "json", model)
+    out = materials.plan(sid)
+    assert f"id {old_id}: document (to study)" in model.calls[0]["prompt"]
+    drill, reread = out["plan"]
+    # the objective it covers does not stand in for a set: a set is written; reused by its id it is studied, not practised
+    assert drill["activity"]["type"] == "practice" and drill["activity"]["artifact_id"] != old_id and len(model.pieces()) == 1
+    assert reread["activity"] == {"type": "study", "artifact_id": old_id}
+
+
 def test_a_piece_gets_a_slim_context_and_is_stored_typed(app_env, monkeypatch):
     from autoapply import knowledge
     from autoapply.prep import materials, questions, sessions

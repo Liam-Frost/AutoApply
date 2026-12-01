@@ -107,6 +107,15 @@ export function editBody(a, m) {
 // Is the working copy changed (for "leave without saving?")
 export const isDirty = (a, m) => !!m && Object.keys(editBody(a, m)).length > 0
 
+// Where a piece is read: by default any id of its family gives the current version (a link from the hub or the plan
+// names the root); `exact` gives that very version (the versions drawer, an earlier version opened from it).
+export function artifactUrl(id, { sessionId = '', exact = false } = {}) {
+  const q = [sessionId ? 'session_id=' + encodeURIComponent(sessionId) : '', exact ? 'exact=1' : ''].filter(Boolean)
+  return '/preparation/artifacts/' + id + (q.length ? '?' + q.join('&') : '')
+}
+// The study page of one version: an earlier one opens as it was (read-only), the current one as usual.
+export const versionPath = (learnPath, v) => learnPath(v.id) + (v.current ? '' : '?exact=1')
+
 // The versions of a piece, newest first, by walking `replaces_id` back from the one shown (each read with `get(id)`,
 // which resolves to the artifact or throws when it is gone). At most `max` - the list is for opening an earlier one.
 export async function versionChain(a, get, max = 30) {

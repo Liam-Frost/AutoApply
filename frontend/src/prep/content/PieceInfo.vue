@@ -9,7 +9,7 @@ import { api } from '../../api'
 import { listed } from '../../i18n/format'
 import SideDrawer from '../../components/SideDrawer.vue'
 import { fmtTime } from '../../ui'
-import { versionChain } from './edit'
+import { artifactUrl, versionChain, versionPath } from './edit'
 import { ctypeOf } from './kinds'
 
 const props = defineProps({
@@ -33,14 +33,16 @@ const basis = computed(() => a.value.basis || {})
 const basisClaims = computed(() => (Array.isArray(basis.value.claims) ? basis.value.claims.length : 0))
 const basisMaterials = computed(() => (Array.isArray(basis.value.materials) ? basis.value.materials.filter((x) => typeof x === 'string') : []))
 
-// the versions: walked back from the current one (an earlier one is read by its id, GET /artifacts/{id})
+// the versions: walked back from the current one (each read as that very version: GET /artifacts/{id}?exact=1 - without
+// it any id of the family gives the current one)
 const versions = ref(null)
 const failed = ref('')
+const exactly = async (id) => (await api.get(artifactUrl(id, { exact: true }))).artifact
 onMounted(async () => {
   if (props.what !== 'versions') return
   try {
-    const start = props.latest && props.latest.id !== a.value.id ? (await api.get('/preparation/artifacts/' + props.latest.id)).artifact : a.value
-    versions.value = await versionChain(start, async (id) => (await api.get('/preparation/artifacts/' + id)).artifact)
+    const start = props.latest && props.latest.id !== a.value.id ? await exactly(props.latest.id) : a.value
+    versions.value = await versionChain(start, exactly)
   } catch (e) { failed.value = e.message || T('common.failed') }
 })
 </script>
@@ -52,7 +54,7 @@ onMounted(async () => {
       <p v-else-if="!versions" class="t-secondary" role="status">{{ $t('common.loading') }}</p>
       <ol v-else class="pc-versions">
         <li v-for="v in versions" :key="v.id" :class="{ on: v.id === a.id }">
-          <RouterLink :to="learnPath(v.id)" :aria-current="v.id === a.id ? 'page' : undefined" @click="emit('close')">{{ $t('prep.study.versionN', { v: v.version }) }}</RouterLink>
+          <RouterLink :to="versionPath(learnPath, v)" :aria-current="v.id === a.id ? 'page' : undefined" @click="emit('close')">{{ $t('prep.study.versionN', { v: v.version }) }}</RouterLink>
           <span class="t-meta">{{ by(v) }} · {{ fmtTime(v.created_at) }}</span>
           <span v-if="v.current" class="tag info">{{ $t('prep.study.currentTag') }}</span>
           <span v-else-if="v.id === a.id" class="tag">{{ $t('prep.study.shownTag') }}</span>

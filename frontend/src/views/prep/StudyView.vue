@@ -20,11 +20,12 @@ import { useUnsaved } from '../../dirty'
 import { ask, run, toast } from '../../ui'
 import ContentEditor from '../../prep/content/ContentEditor.vue'
 import PieceInfo from '../../prep/content/PieceInfo.vue'
+import { artifactUrl } from '../../prep/content/edit'
 import SetRef from '../../prep/content/blocks/SetRef.vue'
 import ContextRef from '../../prep/content/blocks/ContextRef.vue'
 import { plainText } from '../../prep/content/cite'
 import { ctypeOf, rendererKey, rendererOf, sectionsOf } from '../../prep/content/registry'
-import { neighbours, startSection, studyState } from '../../prep/content/progress'
+import { neighbours, sectionAfter, startSection, studyState } from '../../prep/content/progress'
 import { makeStudy, provideStudy } from '../../prep/content/study'
 
 const props = defineProps({ id: { type: String, default: '' }, artifactId: { type: String, default: '' } })
@@ -32,12 +33,14 @@ const route = useRoute()
 const router = useRouter()
 const sid = computed(() => String(props.id || route.params.id))
 const aid = computed(() => String(props.artifactId || route.params.artifactId))
+// (?exact=1: that very version - an earlier one opened from its versions; without it any id of the family opens the current one)
+const exact = computed(() => route.query.exact === '1')
 
 // --- reading: the piece (with its content, claims, progress) and the session (its date, assessment, pieces, notes) -------
 const page = ref(null)        // GET /artifacts/{id}
 const ws = ref(null)          // GET /sessions/{id}
 async function read() {
-  const [d, s] = await Promise.all([api.get(`/preparation/artifacts/${aid.value}?session_id=${sid.value}`), api.get('/preparation/sessions/' + sid.value).catch(() => null)])
+  const [d, s] = await Promise.all([api.get(artifactUrl(aid.value, { sessionId: sid.value, exact: exact.value })),api.get('/preparation/sessions/' + sid.value).catch(() => null)])
   page.value = d
   if (s) ws.value = s
 }
@@ -75,7 +78,7 @@ const tocOpen = ref(false)
 const main = ref(null)
 async function go(id) {
   tocOpen.value = false
-  if (id === cur.value) return
+  if (id === cur.value && route.query.s === id) return
   await router.replace({ query: { ...route.query, s: id } })
   await nextTick()
   const h = main.value && main.value.querySelector('.pc-section-title')
@@ -88,10 +91,12 @@ function applyProgress(r) {
   else return load()
 }
 async function markSection(done, thenNext = false) {
+  // (the next section is the one after this one now: with no section in the address the open one moves once it is done)
+  const next = sectionAfter(sections.value, String(route.query.s || ''), progress.value.sections)
   const r = await run(() => api.post(`/preparation/artifacts/${a.value.id}/progress`, { section_id: cur.value, section_done: done, session_id: Number(sid.value) }), '', null)
   if (r === false) return
   await applyProgress(r)
-  if (thenNext && near.value.next) go(near.value.next.id)
+  if (thenNext && next) go(next)
 }
 const moduleDone = computed(() => progress.value.done)
 // (a checklist is done by its items, a question set by its practice: neither has a "done" of its own here)
@@ -124,7 +129,7 @@ useUnsaved({ id: 'prep-study-notes', label: T('prep.study.notes'), dirty: notesD
 const editing = ref(false)
 const answers = ref(null)        // a legacy piece's answers, once revealed (the editor edits them there)
 const info = ref('')             // '' | details | versions
-watch(aid, () => { editing.value = false; info.value = ''; answers.value = null; load() })
+watch([aid, exact], () => { editing.value = false; info.value = ''; answers.value = null; load() })
 const menu = computed(() => [
   ...(readonly.value ? [] : [{ id: 'edit', label: T('prep.study.edit'), icon: 'edit' }, { id: 'regenerate', label: T('prep.mat.regenerate'), icon: 'refresh' }]),
   { id: 'versions', label: T('prep.study.versions'), icon: 'branch' },

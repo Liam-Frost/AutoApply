@@ -214,12 +214,30 @@ export function secondsLeft(deadlineIso, nowMs, skew = 0) {
 }
 // The clock's tone: warn under five minutes, bad under one.
 export const clockTone = (left) => (left === null ? '' : left <= 60 ? 'bad' : left <= 300 ? 'warn' : '')
-// The moment just passed between two readings, to be said once: 300 (five minutes left), 60 (one), 0 (time is up).
+// The moment just passed between two readings, to be acted on once: 300 (five minutes left), 60 (one), SAVE_AT (the
+// drafts go now), 0 (time is up).
+export const SAVE_AT = 10
 export function crossed(before, now) {
   if (before === null || now === null) return null
-  for (const at of [0, 60, 300]) if (before > at && now <= at) return at
+  for (const at of [0, SAVE_AT, 60, 300]) if (before > at && now <= at) return at
   return null
 }
+// What a mock's page does at a moment of its clock. An answer sent after the deadline is refused, so at nought nothing
+// is sent: the drafts autosaved before it are the answers (the server's finish takes them) - which is why they are
+// saved once more a few seconds before the end, and the end only finishes.
+export function atMoment(at) {
+  if (at === 300 || at === 60) return 'warn'
+  if (at === SAVE_AT) return 'save'
+  if (at === 0) return 'finish'
+  return ''
+}
+// Whether the answers not sent yet are sent before a finish: when the applicant finishes, yes; when the time is up, no.
+export const sendsBeforeFinish = (auto) => !auto
+// Help on a question (a hint, an explanation) shows like a solution: never in a mock that is not finished.
+export const showsAssist = (practice) => !practice || practice.mode !== 'mock' || practice.state === 'finished'
+// The session a practice belongs to: its own (a shared set is practised for the session whose plan links it), else
+// the set's, else the page's.
+export const sessionOf = (practice, set, fallback) => String((practice && practice.session_id) || (set && set.session_id) || fallback || '')
 
 // --- a question's state, for the navigator ---------------------------------------------------------------------------------------
 // correct / wrong only where it is known and may be shown (learning, or a finished practice); answered; draft;

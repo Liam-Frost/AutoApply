@@ -75,6 +75,13 @@ export function neighbours(sections, id) {
   return { prev: i > 0 ? sections[i - 1] : null, next: i >= 0 && i < sections.length - 1 ? sections[i + 1] : null }
 }
 
+// The section after the one open (by the address, else the first not done): read before a "done" is applied - once the
+// open section is done, an address without a section opens the next one not done, and its next would be one too far.
+export function sectionAfter(sections, asked, done) {
+  const n = neighbours(sections, startSection(sections, asked, done)).next
+  return n ? n.id : null
+}
+
 // The section to open: the one asked for (in the address) if it is there; else the first not done; else the first.
 export function startSection(sections, asked, done) {
   if (asked && sections.some((s) => s.id === asked)) return asked

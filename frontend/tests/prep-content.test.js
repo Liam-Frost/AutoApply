@@ -6,10 +6,10 @@ import { t } from '../src/i18n/catalog'
 import { whenOf } from '../src/prep.js'
 import { citedIds, citesOf, claimIndex, keepKnown, plainText, splitCites } from '../src/prep/content/cite.js'
 import { contextOf } from '../src/prep/content/context.js'
-import { editBody, editModel, editorOf, isDirty, newBlock, tidyContent, usedIds, versionChain } from '../src/prep/content/edit.js'
+import { artifactUrl, editBody, editModel, editorOf, isDirty, newBlock, tidyContent, usedIds, versionChain, versionPath } from '../src/prep/content/edit.js'
 import { blockKey, ctypeOf, hostOf, looseText, rendererKey, safeUrl, SCHEMA_VERSION, sectionsOf } from '../src/prep/content/kinds.js'
 import { htmlTree, inlineTree, mdTree, tableTree } from '../src/prep/content/mdtree.js'
-import { checklistCounts, checklistItems, checklistState, groupsOf, neighbours, startSection, studyState, withTick } from '../src/prep/content/progress.js'
+import { checklistCounts, checklistItems, checklistState, groupsOf, neighbours, sectionAfter, startSection, studyState, withTick } from '../src/prep/content/progress.js'
 
 const module_ = (content, extra = {}) => ({ id: 7, root: 5, ctype: 'knowledge_module', schema_version: 1, title: 'Window functions', content, ...extra })
 // every node of a tree, depth first
@@ -214,5 +214,24 @@ describe('editing', () => {
     const rows = { 3: { id: 3, replaces_id: 2, version: 3 }, 2: { id: 2, replaces_id: 1, version: 2 }, 1: { id: 1, replaces_id: null, version: 1 } }
     expect((await versionChain(rows[3], async (id) => rows[id])).map((v) => v.version)).toEqual([3, 2, 1])
     expect((await versionChain(rows[3], async () => { throw new Error('gone') })).length).toBe(1)
+  })
+})
+
+describe('an earlier version and the next section', () => {
+  it('reads a version exactly only when asked; a link from the hub or the plan gives the current one', () => {
+    expect(artifactUrl(5)).toBe('/preparation/artifacts/5')
+    expect(artifactUrl(5, { sessionId: '2' })).toBe('/preparation/artifacts/5?session_id=2')
+    expect(artifactUrl(5, { sessionId: '2', exact: true })).toBe('/preparation/artifacts/5?session_id=2&exact=1')
+    const path = (id) => '/preparation/sessions/2/learn/' + id
+    expect(versionPath(path, { id: 1, current: false })).toBe('/preparation/sessions/2/learn/1?exact=1')
+    expect(versionPath(path, { id: 3, current: true })).toBe('/preparation/sessions/2/learn/3')
+  })
+  it('goes on to the section after the one done, read before the done is applied', () => {
+    const sections = [{ id: 's1' }, { id: 's2' }, { id: 's3' }]
+    expect(sectionAfter(sections, '', [])).toBe('s2')
+    // (afterwards the open section of an address without one is s2, and its next s3 - one too far)
+    expect(neighbours(sections, startSection(sections, '', ['s1'])).next.id).toBe('s3')
+    expect(sectionAfter(sections, 's2', [])).toBe('s3')
+    expect(sectionAfter(sections, 's3', [])).toBe(null)
   })
 })

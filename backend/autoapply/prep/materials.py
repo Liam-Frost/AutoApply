@@ -355,7 +355,9 @@ def _pieces(session_id: int) -> list[dict[str, Any]]:
         out = []
         for a in s.query(PrepArtifact).filter_by(session_id=row.id, current=True).order_by(PrepArtifact.id):
             root = roots.get(a.id, a.id)
-            ctype = a.ctype or KIND_CTYPE.get(a.kind, "")
+            # (a Markdown piece from before typed content is offered as what it is - a document, studied - never as
+            # the type it would be written as now: a practice or a checklist task linked to it could not be done)
+            ctype = a.ctype or "legacy_document"
             done = bool((prog["study"].get(str(root)) or {}).get("done") or (prog["checklists"].get(str(root)) or {}).get("done"))
             out.append({"root": root, "id": a.id, "ctype": ctype, "legacy": not a.ctype, "title": a.title or "", "objectives": list(a.objectives or []) or ([a.objective] if a.objective else []),
                         "minutes": a.minutes, "component": a.component or "", "done": done})
@@ -408,7 +410,7 @@ def plan_facts(ctx: dict[str, Any], *, budget: int, kept: list[dict[str, Any]], 
                                                 f"Advice for next time: {e['advice']}" if e["advice"] else "", f"Topics: {', '.join(e['topics'])}" if e["topics"] else "") if x),
                          CAP["experience"])]
     out += ["", "# Content there is (this preparation; reuse one by its id)"]
-    out += [f"- id {p['root']}: {p['ctype'] or 'document'} \"{p['title']}\" - objectives: {'; '.join(p['objectives']) or '-'}" + (f"; part {p['component']}" if p["component"] else "")
+    out += [f"- id {p['root']}: {'document (to study)' if p['ctype'] == 'legacy_document' else p['ctype'] or 'document'} \"{p['title']}\" - objectives: {'; '.join(p['objectives']) or '-'}" + (f"; part {p['component']}" if p["component"] else "")
             + ("; done" if p["done"] else "") for p in pieces] or ["(none)"]
     out += ["", "# General modules that may be reused (from other preparations; reuse one by its id)"]
     out += [f"- id {p['root']}: {p['ctype']} \"{p['title']}\" - objectives: {'; '.join(p['objectives']) or '-'}" + (f"; language {p['language']}" if p["language"] else "")
@@ -473,8 +475,8 @@ def plan(session_id: int) -> dict[str, Any]:
             continue
         if spec["reuse"] in offered_roots:
             t["link"] = ("root", spec["reuse"])
-            got_ctype = offered_roots[spec["reuse"]]["ctype"]
-            t["activity"] = _activity({"activity": t["activity"]}, {**spec, "ctype": got_ctype if got_ctype in WRITTEN else spec["ctype"]})
+            # (the activity follows the piece linked, not the spec: only a typed set is practised, a document is studied)
+            t["activity"] = _activity({"activity": t["activity"]}, {**spec, "ctype": offered_roots[spec["reuse"]]["ctype"]})
             continue
         keys = [(spec["ctype"], _norm(o)) for o in spec["objectives"]]
         targets = {covered[k] for k in keys if k in covered}
@@ -515,6 +517,10 @@ def plan(session_id: int) -> dict[str, Any]:
             roots[n] = link[1]
         elif link is not None:
             roots[n] = roots.get(link[1])
+            first = items[link[1]]["id"]
+            if roots[n] is None and first in pending:
+                # (the piece it shares could not be written: "try again" links it to this task as well)
+                pending[first]["also"] = [*pending[first].get("also", []), it["id"]]
         else:
             spec = {**t["spec"], "title": t["spec"]["title"] or t["title"], "component": t["spec"]["component"] or t["component"]}
             try:
@@ -820,14 +826,17 @@ def generate(session_id: int, kind: str, objective: str = "") -> dict[str, Any]:
 
 
 def _link(session_id: int, item_id: str, root: int, current: int) -> None:
-    """A plan task gets the piece written for it after all (and its spec is no longer pending)."""
+    """A plan task gets the piece written for it after all (and its spec is no longer pending) - with the tasks of the
+    plan that share it (the spec's ``also``)."""
     with db.session() as s:
         row = s.get(PrepSession, int(session_id))
         if row is None:
             return
+        spec = ((row.progress or {}).get("pending") or {}).get(item_id) or {}
+        ids = {item_id, *(str(x) for x in spec.get("also") or [])}
         plan = []
         for p in row.plan or []:
-            if isinstance(p, dict) and str(p.get("id")) == item_id:
+            if isinstance(p, dict) and str(p.get("id")) in ids:
                 act = dict(p.get("activity") or {}) or {"type": "study"}
                 p = {**p, "artifact_id": current, "activity": {**act, "artifact_id": root}}
             plan.append(p)

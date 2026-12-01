@@ -4051,12 +4051,13 @@ def _prep_sid(value: Any) -> int | None:
 
 
 @app.get("/api/preparation/artifacts/{artifact_id}")
-def prep_artifact(artifact_id: int, session_id: str = "") -> dict[str, Any]:
-    """?session_id= (a shared piece another session's plan links to) -> {artifact (with content), questions: [public],
-    progress, claims: [cited, numbered], session} (sessions.artifact_detail)."""
+def prep_artifact(artifact_id: int, session_id: str = "", exact: str = "") -> dict[str, Any]:
+    """?session_id= (a shared piece another session's plan links to), ?exact=1 (that very version, not the current one
+    of its family) -> {artifact (with content), questions: [public], progress, claims: [cited, numbered], session}
+    (sessions.artifact_detail)."""
     from ..prep import sessions
 
-    return _prep(sessions.artifact_detail, artifact_id, _prep_sid(session_id))
+    return _prep(sessions.artifact_detail, artifact_id, _prep_sid(session_id), exact=exact.lower() in ("1", "true", "yes"))
 
 
 @app.patch("/api/preparation/artifacts/{artifact_id}")
