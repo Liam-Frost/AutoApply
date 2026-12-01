@@ -169,7 +169,8 @@ const past = (w) => !!w.resets_at && w.resets_at * 1000 < Date.now()      // (a 
 const WHY = { credit: () => T('settings.ai.why.credit'), limit: () => T('settings.ai.why.limit'), rate: () => T('settings.ai.why.rate'), login: () => T('settings.ai.why.login'),
   connection: () => T('settings.ai.why.connection') }
 const whyText = (c) => (WHY[c.kind] ? WHY[c.kind]() : '')      // (what took the service out, in the applicant's language; the service's own words are shown under it)
-const tokenCleared = async () => { emit('changed'); await load(pick.value); await loadFo() }      // (the sign-in shown is now the command line's own)
+// (the sign-in shown is now the command line's own. Only that is read again: what is being edited on this page - the service's form, the backups - stays)
+const tokenCleared = () => { emit('changed'); api.get('/settings/claude-status').then((c) => (claude.value = c)).catch(() => {}) }
 const winTone = (w) => (w.blocked || w.used >= 100 ? 'out' : w.used >= quota.value.warn_percent ? 'low' : '')
 const resetAt = (ts) => {      // "01:36" today, "Nov 18 22:36" on another day: figures only, the words around them are in the template
   if (!ts) return ''
