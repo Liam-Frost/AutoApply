@@ -2,7 +2,7 @@
 // source was read, conflicting reports, the plan's minutes, the main action of a round's page, a round's date with
 // its precision, and when the practice clock speaks.
 import { describe, expect, it } from 'vitest'
-import { byTopic, clockText, daysTo, evidenceOf, filterRows, localOf, mainAction, nextAction, nowSays, ownDebrief, planTotals, sayAt, stepParts, stepText, topicName, unknownText, whenOf, whyMatched, whyText } from '../src/prep.js'
+import { activityOf, artifactFor, assessmentOf, byTopic, clockText, compareRows, contentGroups, daysTo, evidenceOf, filterRows, hubTabOf, intelStatus, localOf, mainAction, nextAction, nextStep, nowSays, ownDebrief, planMinutes, planTotals, practiceFigures, practicesOf, roundParts, rowAction, rowPlan, sayAt, stepParts, stepText, studyProgress, summaryStale, topicName, unknownText, whenOf, whyMatched, whyText } from '../src/prep.js'
 
 describe('the hub', () => {
   it('offers one thing per row, by where it stands', () => {
@@ -81,6 +81,86 @@ describe('the plan and the main action', () => {
     expect(mainAction(s('in_progress', [{ minutes: 10, done: true }]), { ready: true })).toBe('')
     expect(mainAction(s('to_review'), { ready: true })).toBe('debrief')
     expect(mainAction(s('archived'), { ready: true })).toBe('')
+  })
+})
+
+describe('the workspace', () => {
+  it('puts a row of the hub on its tab', () => {
+    expect(hubTabOf({ prep_status: 'researching' })).toBe('active')
+    expect(hubTabOf({ prep_status: 'to_review' })).toBe('review')
+    expect(hubTabOf({ prep_status: 'done' })).toBe('archived')
+    expect(hubTabOf({ prep_status: 'archived' })).toBe('archived')
+  })
+  it('names a row’s one action from the server’s next step, and from the older rule without it', () => {
+    expect(rowAction({ session_id: null }).key).toBe('start')
+    expect(rowAction({ session_id: 2, prep_status: 'to_research', next_action: { kind: 'research' } })).toMatchObject({ key: 'research', tab: 'intel' })
+    expect(rowAction({ session_id: 2, prep_status: 'researching', next_action: { kind: 'research' } }).key).toBe('researching')
+    expect(rowAction({ session_id: 2, prep_status: 'in_progress', next_action: { kind: 'practice', artifact_id: 7 } })).toMatchObject({ key: 'practice', artifactId: 7 })
+    expect(rowAction({ session_id: 2, prep_status: 'to_review', next_action: { kind: 'review' } }).tab).toBe('review')
+    expect(rowAction({ session_id: 2, prep_status: 'to_review' }).key).toBe('review')      // (no next_action yet)
+    expect(rowAction({ session_id: 2, prep_status: 'in_progress' }).key).toBe('continue')
+  })
+  it('reads a row’s plan from the server, or the older progress', () => {
+    expect(rowPlan({ plan: { done: 2, total: 5, minutes: 90, minutes_left: 40 } })).toEqual({ done: 2, total: 5, minutesLeft: 40 })
+    expect(rowPlan({ progress: { done: 1, total: 3 } })).toEqual({ done: 1, total: 3, minutesLeft: null })
+    expect(rowPlan({ progress: { done: 0, total: 0 } })).toBe(null)
+  })
+  it('knows what a plan item opens, also for an older item', () => {
+    expect(activityOf({ activity: { type: 'mock', artifact_id: 4 } })).toMatchObject({ type: 'mock', root: 4 })
+    expect(activityOf({ artifact_id: 9 })).toMatchObject({ type: 'study', root: 9 })
+    expect(activityOf({ title: 'Call the recruiter' }).type).toBe('custom')
+    expect(planMinutes([{ minutes: 20, done: true }, { minutes: 15 }, 'x'])).toEqual({ done: 20, left: 15 })
+    const arts = [{ id: 12, root: 10 }, { id: 11, root: 11 }]
+    expect(artifactFor(10, arts).id).toBe(12)
+    expect(artifactFor(11, arts).id).toBe(11)
+    expect(artifactFor(99, arts)).toBe(null)
+  })
+  it('takes the next step from the server, and falls back to research, plan, the first open task', () => {
+    const plan = [{ id: 'a', title: 'Read', minutes: 10, done: true, artifact_id: 3 }, { id: 'b', title: 'Practise SQL', minutes: 25, activity: { type: 'practice', artifact_id: 5 } }]
+    expect(nextStep({ plan, research: {}, next_action: { kind: 'practice', plan_item_id: 'b', artifact_id: 5 } })).toMatchObject({ kind: 'practice', artifactId: 5, minutes: 25 })
+    expect(nextStep({ plan, research: {}, next_action: { kind: 'done' } })).toBe(null)
+    expect(nextStep({ plan, research: { state: 'running' }, next_action: { kind: 'research' } }).kind).toBe('researching')
+    expect(nextStep({ prep_status: 'to_research', plan: [], research: {}, budget_minutes: 60 }, { ready: true }).kind).toBe('research')
+    expect(nextStep({ prep_status: 'in_progress', plan, research: {}, budget_minutes: 60 }, { ready: true })).toMatchObject({ kind: 'practice', artifactId: 5 })
+    expect(nextStep({ prep_status: 'to_review', plan, research: {} }, { ready: true }).kind).toBe('review')
+  })
+  it('says practice results as figures, scored only when answers were scored exactly', () => {
+    expect(practiceFigures({ result: { answered: 4, total: 5, points: 3, max_points: 4, scored: 4 } })).toEqual({ answered: 4, total: 5, points: 3, max: 4 })
+    expect(practiceFigures({ result: { answered: 2, total: 2, points: 0, max_points: 0, scored: 0 } })).toEqual({ answered: 2, total: 2, points: null, max: null })
+    expect(practiceFigures({ result: null })).toBe(null)
+    const ps = [{ id: 1, set_id: 7, started_at: '2026-11-01T10:00:00' }, { id: 2, set_id: 7, started_at: '2026-11-02T10:00:00' }, { id: 3, set_id: 8 }]
+    expect(practicesOf(ps, 7).map((p) => p.id)).toEqual([2, 1])
+  })
+  it('groups the content by type, the older documents last', () => {
+    const g = contentGroups([{ id: 1, ctype: '' }, { id: 2, ctype: 'question_set' }, { id: 3, ctype: 'knowledge_module' }, { id: 4, ctype: 'company_brief' }])
+    expect(g.map((x) => x.group)).toEqual(['modules', 'sets', 'guides', 'legacy'])
+    expect(studyProgress({ study: { 3: { sections: ['a', 'b'], done: false } } }, 3)).toEqual({ kind: 'study', n: 2, done: false })
+    expect(studyProgress({ checklists: { 6: { checked: ['x'], done: true } } }, 6)).toEqual({ kind: 'checklist', n: 1, done: true })
+    expect(studyProgress({}, 3)).toBe(null)
+  })
+  it('reads the summary defensively and knows when it is older than the findings', () => {
+    expect(assessmentOf({}).overview).toEqual([])
+    const a = assessmentOf({ assessment: { made_at: '2026-11-30T10:00:00', overview: [{ field: 'format', value: 'HackerRank', status: 'confirmed' }], components: [], unknown: ['scoring'] } })
+    expect(a.overview.length).toBe(1)
+    expect(summaryStale(a, [{ created_at: '2026-11-30T09:00:00' }])).toBe(false)
+    expect(summaryStale(a, [{ created_at: '2026-11-30T11:00:00' }])).toBe(true)
+    expect(summaryStale(a, [{ created_at: '2026-11-30T09:00:00', correction: { at: '2026-11-30T12:00:00' } }])).toBe(true)
+    expect(summaryStale(assessmentOf({}), [{ created_at: '2026-11-30T09:00:00' }])).toBe(true)
+    expect(summaryStale(assessmentOf({}), [])).toBe(false)
+    expect(intelStatus('nonsense')).toBe('unknown')
+  })
+  it('lists the round’s parts from the summary, or the guessed kinds before there is one', () => {
+    expect(roundParts({ assessment: { components: [{ key: 'sql', name: 'SQL', minutes: 30, status: 'reported' }] } })[0]).toMatchObject({ key: 'sql', minutes: 30, generic: false })
+    const g = roundParts({ components: ['sql'] })
+    expect(g[0]).toMatchObject({ key: 'sql', generic: true })
+    expect(g[0].name).toBe('SQL')
+  })
+  it('sets what was known before beside what happened, leaving out empty rows', () => {
+    const a = assessmentOf({ assessment: { overview: [{ label: 'Platform', value: 'HackerRank' }], components: [{ name: 'SQL', areas: ['joins'] }], unknown: [] } })
+    const rows = compareRows(a, [{ title: 'Practise joins' }], { facts: 'Two SQL questions\nOne on joins', topics: ['joins'], advice: '' })
+    expect(rows.map((r) => r.key)).toEqual(['format', 'areas', 'prep'])
+    expect(rows[0]).toEqual({ key: 'format', before: ['Platform: HackerRank'], after: ['Two SQL questions', 'One on joins'] })
+    expect(rows[1].before).toEqual(['SQL: joins'])
   })
 })
 

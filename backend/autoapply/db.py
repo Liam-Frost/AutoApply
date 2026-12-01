@@ -115,7 +115,12 @@ _NEW_COLUMNS = {"jobs": {"brief": "TEXT DEFAULT ''", "duplicate_of": "INTEGER", 
                 "applications": {"note": "TEXT DEFAULT ''", "archived_at": "DATETIME"},
                 "mail_events": {"event": "VARCHAR DEFAULT 'new'", "linked_by": "VARCHAR DEFAULT ''", "asks": "JSON", "thread_id": "VARCHAR DEFAULT ''"},
                 "todos": {"due_at": "DATETIME", "snoozed_until": "DATETIME"}, "notifications": {"held": "INTEGER DEFAULT 0", "pushed": "JSON", "todo_id": "INTEGER"}, "application_events": {"source": "VARCHAR DEFAULT ''", "note": "VARCHAR DEFAULT ''"},
-                "tasks": {"stages": "JSON", "due_at": "DATETIME"}, "answer_cache": {"origin": "VARCHAR DEFAULT ''"}, "runs": {"spans": "JSON", "site": "VARCHAR", "learned": "JSON"}}
+                "tasks": {"stages": "JSON", "due_at": "DATETIME"}, "answer_cache": {"origin": "VARCHAR DEFAULT ''"}, "runs": {"spans": "JSON", "site": "VARCHAR", "learned": "JSON"},
+                # the preparation's typed content (prep/content.py): rows from before read as a legacy document / a free-text answer
+                "prep_sessions": {"assessment": "JSON DEFAULT '{}'", "progress": "JSON DEFAULT '{}'", "languages": "JSON DEFAULT '{}'"},
+                "prep_artifacts": {"ctype": "VARCHAR DEFAULT ''", "schema_version": "INTEGER DEFAULT 0", "summary": "TEXT DEFAULT ''", "objectives": "JSON DEFAULT '[]'",
+                                   "content": "JSON", "minutes": "INTEGER", "language": "VARCHAR DEFAULT ''", "component": "VARCHAR DEFAULT ''", "shared": "BOOLEAN DEFAULT 0"},
+                "prep_attempts": {"kind": "VARCHAR DEFAULT 'custom'", "question_id": "INTEGER", "practice_id": "INTEGER", "response": "JSON", "score": "JSON"}}
 
 
 def _add_missing_columns() -> None:

@@ -35,6 +35,16 @@ checked: <n> verified, time_limit, no_search: <why code>, cancel_asked (written 
 Modes: quick (about 2 searches / 3 pages / a minute and a half), standard (about 4 searches / 8 pages / four minutes).
 Costs go through metering (feature prep_research). Between steps it looks whether the session's research.state became
 "cancelled" and stops if so, keeping what was stored.
+
+A research of one part (``focus``: {component?, claim_id?, text?}) searches for that part only - a part of the round
+as the summary names it, whether one claim holds, or what the applicant typed - and adds what it finds to the claims
+there are (none is replaced, a claim already there is not added twice; only the new ones are checked); what was
+unknown and the searches before stay listed.
+
+The summary (``synthesize``): one structured call over the claims (an applicant's correction wins) and what is unknown,
+written to ``PrepSession.assessment`` - the overview of the round, its parts when the claims show parts, each value
+citing its claims, conflicting claims as status "conflict". It runs at the end of every research that finished (a
+failure there is logged: the research is done either way) and on its own from the route.
 """
 from __future__ import annotations
 
@@ -379,6 +389,10 @@ class _Run:
         self.snippets: dict[str, search.Result] = {}    # _key(url) -> a search result that was not read
         self.queries: list[str] = []
         self.unknown: list[str] = []
+        # a research of one part: what it looks for, what was listed before it (kept), the claims it added (checked)
+        self.focus = ""
+        self.was: dict[str, list[str]] = {"queries": [], "unknown": []}
+        self.new_ids: set[int] = set()
         self._asked = 0.0
         self._was = False
 
@@ -416,12 +430,41 @@ def _iso() -> str:
     return now().isoformat(timespec="seconds")
 
 
-def run(session_id: int, mode: str = "quick") -> dict[str, Any]:
-    """The body of a ``prep_research`` task: research the session's round in ``mode`` ("quick" | "standard").
+def _focus_of(s: Any, row: PrepSession, focus: Any) -> tuple[str, str]:
+    """What a research of one part looks for, as the model reads it, and a few words of it for a plain query."""
+    if not isinstance(focus, dict):
+        return "", ""
+    parts, words = [], []
+    key = str(focus.get("component") or "")
+    if key:
+        part = next((p for p in (row.assessment or {}).get("components") or [] if isinstance(p, dict) and p.get("key") == key), None)
+        if part is not None:
+            parts.append(f"the part \"{part.get('name')}\" of the round (format: {part.get('format') or 'unknown'}; areas: {', '.join(part.get('areas') or []) or 'unknown'})")
+            words.append(str(part.get("name") or ""))
+        else:
+            parts.append(f"the part \"{key.replace('-', ' ')}\" of the round")
+            words.append(key.replace("-", " "))
+    if str(focus.get("claim_id") or "").isdigit():
+        c = s.get(PrepClaim, int(focus["claim_id"]))
+        if c is not None and c.session_id == row.id:
+            said = str((c.correction or {}).get("statement") or c.statement or "")
+            parts.append(f"whether this holds, and the details of it: {c.topic}: {said}")
+            words.append(c.topic or "")
+    text = " ".join(str(focus.get("text") or "").split())[:500]
+    if text:
+        parts.append(text)
+        words.append(text[:60])
+    return "; ".join(parts), " ".join(w for w in words if w)[:80]
+
+
+def run(session_id: int, mode: str = "quick", focus: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The body of a ``prep_research`` task: research the session's round in ``mode`` ("quick" | "standard") - or,
+    with ``focus`` ({component?, claim_id?, text?}), only that part of it.
 
     Writes the session's research record as it goes (state "running" -> "done" | "failed" | "cancelled", provider,
     started_at, finished_at, steps, queries, unknown, error) and the PrepSource / PrepClaim rows (a second run replaces
-    what an earlier run found, keeping the claims the applicant corrected).
+    what an earlier run found, keeping the claims the applicant corrected; a run of one part adds to them). A run that
+    finished ends with the summary of the claims (``synthesize``).
 
     Returns (the task's result) {"session_id": int, "state": "done" | "failed" | "cancelled", "provider": str,
     "sources": <number of sources>, "claims": <number of claims>, "verified": <claims whose quote was found>,
@@ -435,11 +478,18 @@ def run(session_id: int, mode: str = "quick") -> dict[str, Any]:
         if sessions.research_of(row)["state"] == "cancelled":       # cancelled while it waited in the queue
             return _result(sid, "cancelled", sessions.research_of(row).get("provider") or "")
         inv_source, inv_claims, summary = _invitation(s, row)
-        facts = {"round": _round_text(row), "company": row.company or "", "role": row.role or "", "stage": row.stage}
+        facts = {"round": _round_text(row), "company": row.company or "", "role": row.role or "", "stage": row.stage, "focus_words": ""}
+        looks_for, facts["focus_words"] = _focus_of(s, row, focus) if focus else ("", "")
+        was = sessions.research_of(row)
     st = search.state()
     provider = st["provider"] if st["ready"] else "none"
     r = _Run(sid, mode)
-    sessions.note_research(sid, state="running", mode=mode, provider=provider, started_at=_iso(), finished_at=None, error="", steps=[], queries=[], unknown=[])
+    if looks_for:
+        r.focus = looks_for
+        r.was = {"queries": _strings(was.get("queries")), "unknown": _strings(was.get("unknown"), 60, 500)}
+        facts["round"] += f"\nThis research looks ONLY for: {looks_for}. Leave everything else of the round aside."
+    sessions.note_research(sid, state="running", mode=mode, provider=provider, started_at=_iso(), finished_at=None, error="", steps=[],
+                           **({} if r.focus else {"queries": [], "unknown": []}))
     r.step("started", f"{mode} {provider}")
     r.step("invitation", len(inv_claims))
     known = _known_text(inv_claims, summary)
@@ -469,11 +519,18 @@ def run(session_id: int, mode: str = "quick") -> dict[str, Any]:
     if r.cancelled():
         _store(sid, inv_source, inv_claims, [], r, replace_web=False)
         return _finish(r, "cancelled", provider)
-    _store(sid, inv_source, inv_claims, found, r, replace_web=True)
+    _store(sid, inv_source, inv_claims, found, r, replace_web=not r.focus)
     _check(r, provider)
     if r.cancelled():
         return _finish(r, "cancelled", provider)
-    return _finish(r, "done", provider)
+    out = _finish(r, "done", provider)
+    try:
+        synthesize(sid)
+    except KeyError:
+        pass        # (the session was deleted meanwhile)
+    except Exception:  # noqa: BLE001 - the research is done whatever the summary does; the page offers to sum it up again
+        log.exception("could not sum up the research of session %s", sid)
+    return out
 
 
 def _result(sid: int, state: str, provider: str) -> dict[str, Any]:
@@ -487,14 +544,17 @@ def _result(sid: int, state: str, provider: str) -> dict[str, Any]:
 
 
 def _finish(r: _Run, state: str, provider: str, *, error: str = "") -> dict[str, Any]:
+    # (a research of one part keeps what the whole one listed, and adds its own)
+    queries = list(dict.fromkeys([*r.was["queries"], *r.queries]))[-40:]
+    unknown = list(dict.fromkeys([*r.was["unknown"], *r.unknown]))[:60]
     try:
         if state == "cancelled":
             r.step("cancelled")
-            sessions.note_research(r.sid, state="cancelled", finished_at=_iso(), queries=r.queries[:40], unknown=r.unknown[:60])
+            sessions.note_research(r.sid, state="cancelled", finished_at=_iso(), queries=queries, unknown=unknown)
         else:
             if state == "done":
                 r.step("done")
-            sessions.note_research(r.sid, state=state, finished_at=_iso(), error=error[:500], queries=r.queries[:40], unknown=r.unknown[:60])
+            sessions.note_research(r.sid, state=state, finished_at=_iso(), error=error[:500], queries=queries, unknown=unknown)
     except KeyError:
         return {"session_id": r.sid, "state": state, "provider": provider, "sources": 0, "claims": 0, "verified": 0, "unknown": 0}
     return _result(r.sid, state, provider)
@@ -573,6 +633,8 @@ def _queries(r: _Run, facts: dict[str, Any], known: str) -> list[str]:
     words = STAGE_WORDS.get(facts["stage"], "interview")
     plain = [f"{facts['company']} {words}", f"{facts['company']} {facts['role']} {words} experience", f"{facts['company']} {facts['role']} interview questions",
              f"{facts['company']} {words} reddit"]
+    if facts.get("focus_words"):        # (a research of one part: the plain queries ask for that part)
+        plain = [f"{facts['company']} {words} {facts['focus_words']}", f"{facts['company']} {facts['focus_words']} reddit"]
     out: list[str] = []
     allowed = f"{facts['company']} {facts['role']}"
     for q in asked + plain:
@@ -660,6 +722,10 @@ def _extract(r: _Run, facts: dict[str, Any], known: str, material: list[str]) ->
 
 # --- storing and checking -----------------------------------------------------------------------------------------------
 
+def _n(text: Any) -> str:
+    return " ".join(str(text or "").split()).casefold()
+
+
 def _excerpt(page: search.Page | None, quotes: list[str]) -> str:
     if page is None or page.read != "ok":
         return ""
@@ -675,11 +741,14 @@ def _excerpt(page: search.Page | None, quotes: list[str]) -> str:
 
 def _store(sid: int, inv_source: dict[str, Any] | None, inv_claims: list[dict[str, Any]], found: list[dict[str, Any]], r: _Run, *, replace_web: bool) -> None:
     """Write the invitation's claims (always anew) and - with ``replace_web`` - the web's, replacing the earlier
-    research's. A claim the applicant corrected is kept, with its source."""
+    research's; a research of one part (``r.focus``) adds the web's to those there are instead (a source already there
+    is used again, a claim already there is not added twice; ``r.new_ids`` are the ones added). A claim the applicant
+    corrected is kept, with its source."""
     company = ""
     with db.session() as s:
         row = s.get(PrepSession, sid)
         company = row.company if row is not None else ""
+        before = {(_n(c.topic), _n(c.statement)) for c in s.query(PrepClaim).filter_by(session_id=sid)}
         kept = s.query(PrepClaim).filter(PrepClaim.session_id == sid, PrepClaim.correction.isnot(None)).all()
         kept_sources = {c.source_id for c in kept if c.source_id}
         kept_texts = {(c.topic, c.statement) for c in kept}
@@ -711,10 +780,14 @@ def _store(sid: int, inv_source: dict[str, Any] | None, inv_claims: list[dict[st
                 # (the program read the invitation itself: a quote taken from it is verified)
                 s.add(PrepClaim(session_id=sid, topic=c["topic"], statement=c["statement"], status="confirmed", source_id=src.id, quote=c["quote"],
                                 verified=bool(c["quote"]), scope="", said_on=c.get("said_on") or ""))
-        if not replace_web:
+        if not replace_web and not r.focus:
             return
         by_key: dict[str, PrepSource] = {}
         by_page: dict[int, PrepSource] = {}
+        if not replace_web:
+            for x in sources:       # (the web's sources stay: a page read again is the same source)
+                if x.url:
+                    by_key.setdefault(_key(x.url), x)
 
         def source_for(url: str, kind: str) -> PrepSource:
             k = _key(url)
@@ -745,11 +818,18 @@ def _store(sid: int, inv_source: dict[str, Any] | None, inv_claims: list[dict[st
         for page in {id(p): p for p in r.pages.values()}.values():
             if page.extra.get("url"):
                 source_for(page.extra["url"], str(page.extra.get("kind") or ""))
+        added = []
         for c in found:
+            if not replace_web and (_n(c["topic"]), _n(c["statement"])) in before:
+                continue        # (a research of one part found what is known already)
             src = source_for(c["url"], c["source_kind"]) if c["url"].startswith(("http://", "https://")) else None
-            s.add(PrepClaim(session_id=sid, topic=c["topic"], statement=c["statement"], status=c["status"], source_id=src.id if src is not None else None,
-                            quote=c["quote"], verified=False, scope=c["scope"], said_on=c["said_on"]))
-    r.step("stored", f"{len(found)} claims")
+            row_c = PrepClaim(session_id=sid, topic=c["topic"], statement=c["statement"], status=c["status"], source_id=src.id if src is not None else None,
+                              quote=c["quote"], verified=False, scope=c["scope"], said_on=c["said_on"])
+            s.add(row_c)
+            added.append(row_c)
+        s.flush()
+        r.new_ids = {c.id for c in added}
+    r.step("stored", f"{len(added)} claims")
 
 
 def _check(r: _Run, provider: str) -> None:
@@ -762,7 +842,7 @@ def _check(r: _Run, provider: str) -> None:
         todo = []
         for c in claims:
             x = sources.get(c.source_id)
-            if x is not None and c.correction is None:
+            if x is not None and c.correction is None and (not r.focus or c.id in r.new_ids):     # (a research of one part checks what it added)
                 todo.append((c.id, x.id, x.url, c.quote or ""))
     # (the pages of quotes first: those are what the check is for; the others are read to say what they are, when time is left)
     wanted = list(dict.fromkeys([url for _, _, url, q in todo if q and _key(url) not in r.pages] + [url for _, _, url, q in todo if _key(url) not in r.pages]))
@@ -824,3 +904,116 @@ def cancel(session_id: int) -> dict[str, Any]:
         except (KeyError, ValueError):      # (tasks.NotNow is a ValueError: it is running already, or it has ended)
             pass
     return {"state": "cancelled", "task_cancelled": done}
+
+
+# --- what the claims add up to -----------------------------------------------------------------------------------------------
+
+FIELDS = ("format", "platform", "structure", "count", "duration", "scoring", "areas", "language", "other")
+
+
+def _synth_schema() -> dict[str, Any]:
+    from .. import llm
+    from .content import STATUSES
+
+    ids = {"type": "array", "items": {"type": "integer"}}
+    status = {"type": "string", "enum": list(STATUSES)}
+    return llm.obj({
+        "overview": {"type": "array", "items": llm.obj({"field": {"type": "string", "enum": list(FIELDS)}, "label": {"type": "string"}, "value": {"type": "string"},
+                                                         "status": status, "claim_ids": ids})},
+        "components": {"type": "array", "items": llm.obj({"key": {"type": "string"}, "name": {"type": "string"}, "summary": {"type": "string"}, "format": {"type": "string"},
+                                                           "minutes": {"type": ["integer", "null"]}, "areas": {"type": "array", "items": {"type": "string"}},
+                                                           "status": status, "claim_ids": ids})},
+        "unknown": {"type": "array", "items": {"type": "string"}}})
+
+
+def assessment_of(got: Any, claim_ids: set[int]) -> dict[str, Any]:
+    """The model's summary, checked: every value cites claims of the session (an id of none is dropped; a value left
+    citing nothing is dropped, unless it says "unknown"); a part needs a name and a claim; keys are slugs, once each;
+    sizes capped. ValueError: not a summary at all. Returns {overview, components, unknown} (made_at and from_claims are
+    the caller's)."""
+    from .content import STATUSES, _slug
+
+    if not isinstance(got, dict) or not ({"overview", "components"} & set(got)):
+        raise ValueError("the model's answer is not a summary of the claims")
+
+    def cites(v: Any) -> list[int]:
+        return [c for c in dict.fromkeys(int(x) for x in (v if isinstance(v, list) else []) if str(x).lstrip("-").isdigit()) if c in claim_ids]
+
+    def line(v: Any, n: int = 500) -> str:
+        return " ".join(str(v if v is not None else "").split())[:n]
+
+    overview = []
+    for o in (got.get("overview") if isinstance(got.get("overview"), list) else [])[:20]:
+        if not isinstance(o, dict) or not line(o.get("value")):
+            continue
+        status, ids = (o.get("status") if o.get("status") in STATUSES else "unknown"), cites(o.get("claim_ids"))
+        if not ids and status != "unknown":
+            continue
+        overview.append({"field": o.get("field") if o.get("field") in FIELDS else "other", "label": line(o.get("label"), 80) or str(o.get("field") or "other"),
+                         "value": line(o.get("value")), "status": status, "claim_ids": ids})
+    components, keys = [], set()
+    for p in (got.get("components") if isinstance(got.get("components"), list) else [])[:12]:
+        if not isinstance(p, dict) or not line(p.get("name"), 120):
+            continue
+        ids = cites(p.get("claim_ids"))
+        if not ids:
+            continue        # (a part no claim shows is not a part of this round)
+        key = _slug(p.get("key")) or _slug(p.get("name")) or f"part-{len(components) + 1}"
+        while key in keys:
+            key += "-2"
+        keys.add(key)
+        try:
+            minutes = int(p["minutes"]) if p.get("minutes") not in (None, "") else None
+        except (TypeError, ValueError):
+            minutes = None
+        components.append({"key": key, "name": line(p.get("name"), 120), "summary": line(p.get("summary")), "format": line(p.get("format"), 200),
+                           "minutes": minutes if minutes is not None and 0 < minutes <= 600 else None,
+                           "areas": [x for x in (line(a, 120) for a in (p.get("areas") if isinstance(p.get("areas"), list) else [])[:10]) if x],
+                           "status": p.get("status") if p.get("status") in STATUSES else "unknown", "claim_ids": ids})
+    unknown = [x for x in (line(u, 300) for u in (got.get("unknown") if isinstance(got.get("unknown"), list) else [])[:20]) if x]
+    return {"overview": overview, "components": components, "unknown": unknown}
+
+
+def synthesize(session_id: int) -> dict[str, Any]:
+    """Sum up what the session's claims say about the round (a task body; also the end of every research that
+    finished): PrepSession.assessment = {made_at, from_claims: [the claim ids given], overview, components, unknown}
+    (assessment_of). The model gets the round's kind, every claim (an applicant's correction over the original, the
+    claim's status, scope, date and kind of source) and what was not found - nothing else. Without claims nothing is
+    asked: the summary says what is unknown. Returns {"session_id", "assessment"}. KeyError: no such session;
+    ValueError: an answer that is not a summary; llm.LLMError: the model could not be reached."""
+    from .. import llm
+    from ..say import language_name
+    from . import prompts
+
+    sid = int(session_id)
+    with db.session() as s:
+        row = s.get(PrepSession, sid)
+        if row is None:
+            raise KeyError(session_id)
+        rounds = _round_text(row)
+        unknown = _strings(sessions.research_of(row).get("unknown"), 60, 500)
+        sources = {x.id: x for x in s.query(PrepSource).filter_by(session_id=sid)}
+        claims = []
+        for c in s.query(PrepClaim).filter_by(session_id=sid).order_by(PrepClaim.id):
+            corr = c.correction or {}
+            src = sources.get(c.source_id) if c.source_id else None
+            claims.append((c.id, f"- [{c.id}] {corr.get('status') or c.status}{' (corrected by the applicant)' if corr else ''} - {c.topic}: "
+                                 f"{' '.join(str(corr.get('statement') or c.statement or '').split())[:400]}"
+                                 + (f" (applies to: {c.scope})" if c.scope else "") + (f" (said on: {c.said_on})" if c.said_on else "")
+                                 + (f" (source: {src.kind})" if src is not None else "")))
+    ids = {i for i, _ in claims}
+    if not claims:
+        got = {"overview": [], "components": [], "unknown": unknown[:20]}
+    else:
+        lang = language_name(str(db.get_setting("ui.lang") or "zh"))
+        prompt = "\n".join(["# The round", rounds, "", "# The claims", *[t for _, t in claims], "", "# Looked for and not found", *([f"- {u}" for u in unknown] or ["(nothing listed)"]),
+                            "", "# Language", f"Write labels, values, summaries and what is unknown in {lang}; keep names, technical terms and the platform's own words as they are."])
+        got = assessment_of(llm.json(prompt, _synth_schema(), system=prompts.SYNTH_SYSTEM, max_tokens=6000), ids)
+    out = {"made_at": _iso(), "from_claims": sorted(ids), **got}
+    with db.session() as s:
+        row = s.get(PrepSession, sid)
+        if row is None:
+            raise KeyError(session_id)      # (deleted while it was being written)
+        row.assessment = out
+        row.updated_at = now()
+    return {"session_id": sid, "assessment": out}

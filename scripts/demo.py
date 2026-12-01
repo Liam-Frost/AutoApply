@@ -305,6 +305,7 @@ def seed_prep(s, now: datetime, apps: dict) -> None:  # noqa: ANN001
         s.add(x)
         s.flush()
         src[key] = x.id
+    claim_ids = []
     for topic, statement, status, key, quote, verified, scope, said_on, correction in [
         ("format", "About 75 minutes, in sections; you can pause between sections but not within one.", "confirmed", "employer",
          "Our online assessment for analyst roles takes about 75 minutes.", True, "Analyst roles", "2026-09-14", None),
@@ -315,9 +316,15 @@ def seed_prep(s, now: datetime, apps: dict) -> None:  # noqa: ANN001
         ("sql", "Window functions such as RANK are expected.", "inferred", "platform", "window functions are always required", False, "", "",
          {"statement": "Window functions are supported; whether they are needed is not known.", "status": "inferred", "reason": "The platform's page only says they are supported.", "at": at(60)}),
         ("time", "Most candidates ran short of time in the last section.", "reported", "guide", "", False, "", "", None),
+        ("situational", "A section of workplace scenarios: pick the most and the least effective response.", "reported", "forum", "", False, "2026", "", None),
+        ("games", "It opens with a short pattern game of about ten minutes.", "reported", "blog", "", False, "2026", "2026-03-02", None),
     ]:
-        s.add(PrepClaim(session_id=oa.id, topic=topic, statement=statement, status=status, source_id=src.get(key) if key else None, quote=quote, verified=verified, scope=scope,
-                        said_on=said_on, correction=correction))
+        c = PrepClaim(session_id=oa.id, topic=topic, statement=statement, status=status, source_id=src.get(key) if key else None, quote=quote, verified=verified, scope=scope,
+                      said_on=said_on, correction=correction)
+        s.add(c)
+        s.flush()
+        claim_ids.append(c.id)
+    seed_prep_typed(s, now, oa, claim_ids)
 
     # a recorded video assessment entered by hand: a plan, material, practice
     va = PrepSession(key="manual:demo-video-assessment", company="Aurora Robotics", role="Operations Analyst", stage="va", components=["behavioral", "motivation", "communication"],
@@ -347,6 +354,7 @@ def seed_prep(s, now: datetime, apps: dict) -> None:  # noqa: ANN001
                       body="Original practice questions - not the real ones.\n\n1. Tell us about a time you improved a process.\n2. Describe a disagreement with a colleague and how it ended.\n3. What would you look at first in a warehouse's pick times?")
     s.add(q2)
     s.flush()
+    seed_prep_guide(s, va)
     va.plan = [{"id": "t1", "title": "Read how the video assessment works", "why": "The invitation gives 30 s to prepare and 2 min to answer; done when you can say the shape of an answer.", "minutes": 10,
                 "artifact_id": guide.id, "done": True},
                {"id": "t2", "title": "Practise three answers against the clock", "why": "The posting asks for clear communication; done when each answer fits in 2 minutes.", "minutes": 25,
@@ -396,6 +404,289 @@ def seed_prep(s, now: datetime, apps: dict) -> None:  # noqa: ANN001
                payload={"what": "artifact", "session_id": va.id, "kind": "checklist", "objective": "What to check before recording"},
                error="LLMUnavailable: the AI service could not be reached", created_at=now - timedelta(minutes=95), started_at=now - timedelta(minutes=95),
                finished_at=now - timedelta(minutes=94)))
+
+
+# --- the preparation's typed content (prep/content.py): written here as the model would, and checked the same way ---------
+
+def _demo_piece(s, session, ctype: str, title: str, content: dict, claims: list[int], **kw):  # noqa: ANN001, ANN201
+    """A typed piece of the demo, checked by the program's own check (the demo's content passes it as written)."""
+    from autoapply.models import PrepArtifact
+    from autoapply.prep import content as C
+
+    clean, problems = C.validate_content(ctype, content, claim_ids=set(claims))
+    assert not problems, problems
+    a = PrepArtifact(session_id=session.id, kind=ctype, ctype=ctype, schema_version=1, title=title, content=clean, version=1, current=True, by="model",
+                     basis={"claims": [c for c in C.cited(clean) if c in claims], "materials": ["posting"]}, **kw)
+    s.add(a)
+    s.flush()
+    return a
+
+
+def _demo_set(s, session, title: str, questions: list[dict], claims: list[int], *, intro: str = "", config: dict | None = None, **kw):  # noqa: ANN001, ANN201
+    """A question set and its questions (each checked by content.validate_question)."""
+    from autoapply.models import PrepArtifact, PrepQuestion
+    from autoapply.prep import content as C
+
+    a = PrepArtifact(session_id=session.id, kind="question_set", ctype="question_set", schema_version=1, title=title, content={}, version=1, current=True, by="model",
+                     basis={"claims": [], "materials": []}, **kw)
+    s.add(a)
+    s.flush()
+    rows = []
+    for n, q in enumerate(questions, 1):
+        clean, problems = C.validate_question(q, claim_ids=set(claims))
+        assert clean is not None and not problems, (q.get("title"), problems)
+        r = PrepQuestion(session_id=session.id, set_id=a.id, key=f"demo{a.id}q{n}", version=1, current=True, **clean)
+        s.add(r)
+        rows.append(r)
+    s.flush()
+    a.content, _ = C.validate_content("question_set", {"intro": intro, "question_keys": [r.key for r in rows], "config": config or {}, "module_ids": []}, claim_ids=set(claims))
+    return a, rows
+
+
+def _opts(*texts: str) -> list[dict]:
+    return [{"id": chr(97 + i), "text": t} for i, t in enumerate(texts)]
+
+
+SJT = [  # (title, scenario, prompt, options, most, least, why most, why least)
+    ("A report due today", "Your manager asks for a branch report by 5 pm. At 3 pm you find that one branch's figures are missing from the source table.",
+     "What would you do?", ("Tell your manager now, say what is missing and when you can have it", "Send the report on time without that branch and say nothing",
+                            "Estimate the branch from last month and mark it as an estimate", "Wait until 5 pm in case the data arrives"), "a", "b",
+     "It keeps the manager able to decide, with the facts.", "A report that silently leaves out a branch misleads whoever reads it."),
+    ("A colleague's query", "A colleague's query that feeds a weekly dashboard double-counts refunds. They are on holiday this week.",
+     "What would you do?", ("Fix it in the shared code without telling anyone", "Tell the dashboard's owner, propose the fix and note it for your colleague",
+                            "Leave it until your colleague is back", "Post about the error in the team chat with a screenshot of their code"), "b", "d",
+     "The owner decides; the fix is not lost; your colleague learns of it.", "It points at a person instead of solving the problem."),
+    ("Unclear request", "A stakeholder asks for 'the numbers on customer churn' with no more detail.", "What would you do?",
+     ("Ask two or three questions on the period, the definition and the use", "Send every churn table you can find", "Pick the definition you like best and send it",
+      "Wait for them to send a clearer request"), "a", "d", "A short question saves a wrong answer.", "Nothing moves and the stakeholder does not know why."),
+    ("Two deadlines", "Two managers each ask for a task by Friday. You can only finish one well.", "What would you do?",
+     ("Do both quickly and hope nobody notices the quality", "Tell both, and ask your own manager which comes first", "Do the one for the more senior manager",
+      "Do the one you find more interesting"), "b", "a", "The trade-off is made by the person who can make it.", "Work of poor quality is a hidden cost for both."),
+    ("Sensitive data", "You receive a spreadsheet with customer account numbers by mistake.", "What would you do?",
+     ("Delete it and tell the sender and the data protection contact", "Keep it in case it is useful later", "Forward it to the person it was meant for",
+      "Delete it and say nothing"), "a", "b", "It follows the rule and lets the sender fix the cause.", "Keeping data you should not have is the worst risk."),
+    ("Feedback in a meeting", "In a team meeting a senior colleague says your analysis is wrong. You believe it is right.", "What would you do?",
+     ("Insist in the meeting until they agree", "Say what your figures rest on and offer to go through it together afterwards",
+      "Say nothing and change the analysis", "Complain to your manager after the meeting"), "b", "c", "It keeps the discussion on the evidence.",
+     "Changing a right analysis to avoid friction gives the team a wrong one."),
+    ("A tool you do not know", "Your team moves its reports to a tool you have not used.", "What would you do?",
+     ("Wait for formal training", "Take a short course and rebuild one small report in it this week", "Keep using the old tool for your own reports",
+      "Ask a colleague to build your reports in the new tool"), "b", "c", "Learning by doing one real piece is the fastest.", "It splits the team's reports in two."),
+    ("An error you made", "After sending a report you notice that one total in it is wrong.", "What would you do?",
+     ("Send a corrected version at once and say what changed", "Correct it quietly in next week's report", "Wait to see if anyone notices",
+      "Ask a colleague whether it matters"), "a", "c", "People may act on the figure: they need the right one now.", "Hoping nobody notices is the opposite of owning it."),
+]
+
+
+def _sjt_questions(component: str, claim: int) -> list[dict]:
+    out = []
+    for n, (title, scenario, prompt, options, most, least, why_most, why_least) in enumerate(SJT):
+        out.append({"qtype": "sjt", "title": title, "prompt": prompt + (f" {{{{claim:{claim}}}}}" if n == 0 else ""), "difficulty": "medium", "minutes": 2,
+                    "competencies": ["judgement", "communication" if n % 2 else "ownership"], "component": component, "provenance": "original_reported_topic",
+                    "provenance_note": "Original practice, based on the reported topic: workplace scenarios.",
+                    "payload": {"scenario": scenario, "options": _opts(*options), "ask": "most_least"},
+                    "solution": {"most": most, "least": least, "why": [{"id": most, "text": why_most}, {"id": least, "text": why_least}],
+                                 "explanation": "The reference judgement here is the AI's, not the employer's key."}})
+    return out
+
+
+def _tech_questions(claims: list[int]) -> list[dict]:
+    starter_py = "def longest_rise(balances: list[int]) -> int:\n    # return the length of the longest run of strictly rising balances\n    pass\n"
+    starter_java = "class Solution {\n    int longestRise(int[] balances) {\n        // the length of the longest run of strictly rising balances\n        return 0;\n    }\n}\n"
+    ref_py = ("def longest_rise(balances: list[int]) -> int:\n    best = run = 1 if balances else 0\n    for prev, cur in zip(balances, balances[1:]):\n"
+              "        run = run + 1 if cur > prev else 1\n        best = max(best, run)\n    return best\n")
+    ref_java = ("class Solution {\n    int longestRise(int[] b) {\n        if (b.length == 0) return 0;\n        int best = 1, run = 1;\n"
+                "        for (int i = 1; i < b.length; i++) {\n            run = b[i] > b[i - 1] ? run + 1 : 1;\n            best = Math.max(best, run);\n        }\n        return best;\n    }\n}\n")
+    return [
+        {"qtype": "single_choice", "title": "Filtering groups", "prompt": "Which clause keeps only the groups whose total is above 1,000?", "difficulty": "easy", "minutes": 1,
+         "competencies": ["sql aggregation"], "component": "sql-tasks", "provenance": "original",
+         "payload": {"options": _opts("WHERE", "HAVING", "GROUP BY", "ORDER BY")},
+         "solution": {"correct": "b", "why": [{"id": "a", "text": "WHERE filters rows before they are grouped."}, {"id": "b", "text": "HAVING filters after aggregation."}],
+                      "explanation": "Aggregates exist only after GROUP BY, so the condition on them goes in HAVING."}},
+        {"qtype": "single_choice", "title": "ROW_NUMBER", "prompt": f"What does `ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC) = 1` keep? {{{{claim:{claims[5]}}}}}",
+         "difficulty": "medium", "minutes": 2, "competencies": ["window functions"], "component": "sql-tasks", "provenance": "original_reported_topic",
+         "provenance_note": "Original practice, based on the reported topic: window functions.",
+         "payload": {"options": _opts("The first order of each customer", "The latest order of each customer", "Every order of the latest customer", "One random order per customer")},
+         "solution": {"correct": "b", "why": [{"id": "b", "text": "Descending order puts the newest first in each partition."}], "explanation": "Row 1 of each partition, newest first."}},
+        {"qtype": "multiple_choice", "title": "Measures of spread", "prompt": "Which of these describe how spread out a set of values is?", "difficulty": "easy", "minutes": 1,
+         "competencies": ["statistics"], "component": "data-questions", "provenance": "original",
+         "payload": {"options": _opts("Standard deviation", "Interquartile range", "Median", "Variance"), "min": 1},
+         "solution": {"correct": ["a", "b", "d"], "why": [{"id": "c", "text": "The median is a measure of the centre."}], "explanation": "Spread: standard deviation, IQR, variance."}},
+        {"qtype": "coding", "title": "Longest rise", "prompt": "Given a customer's daily balances, return the length of the longest run of strictly rising balances.",
+         "difficulty": "medium", "minutes": 15, "competencies": ["arrays", "loops"], "component": "sql-tasks", "provenance": "original",
+         "payload": {"languages": ["python", "java"], "starter": [{"language": "python", "code": starter_py}, {"language": "java", "code": starter_java}],
+                     "input": "A list of integers (may be empty).", "output": "An integer.",
+                     "examples": [{"input": "[3, 4, 5, 2, 3]", "output": "3", "explanation": "3, 4, 5 rise three days in a row."},
+                                  {"input": "[5, 5, 5]", "output": "1", "explanation": "Equal is not rising."}],
+                     "constraints": ["0 <= n <= 100000", "-10^9 <= balance <= 10^9"]},
+         "solution": {"approach": "One pass: count the current run, reset it when the balance does not rise, keep the best.",
+                      "code": [{"language": "python", "code": ref_py}, {"language": "java", "code": ref_java}], "complexity": {"time": "O(n)", "space": "O(1)"},
+                      "tests": [{"input": "[]", "output": "0"}, {"input": "[1]", "output": "1"}, {"input": "[1, 2, 1, 2, 3, 4]", "output": "4"}],
+                      "points": ["handles the empty list", "strictly rising: equal resets the run", "a single pass"]}},
+        {"qtype": "sql", "title": "Deposits by branch", "prompt": f"For each branch, the total of the deposits (positive amounts) in March 2026, highest first. {{{{claim:{claims[4]}}}}}",
+         "difficulty": "medium", "minutes": 10, "competencies": ["sql joins", "sql aggregation"], "component": "sql-tasks", "provenance": "original_reported_topic",
+         "provenance_note": "Original practice, based on the reported topic: SQL tasks on a sample database.",
+         "payload": {"dialect": "Standard SQL", "expected_columns": ["branch", "total"],
+                     "tables": [{"name": "accounts", "columns": [{"name": "account_id", "type": "INTEGER"}, {"name": "branch", "type": "TEXT"}],
+                                 "rows": [[1, "Harbourside"], [2, "Old Town"], [3, "Harbourside"]]},
+                                {"name": "transactions", "columns": [{"name": "txn_id", "type": "INTEGER"}, {"name": "account_id", "type": "INTEGER"},
+                                                                     {"name": "amount", "type": "DECIMAL"}, {"name": "txn_date", "type": "DATE"}],
+                                 "rows": [[10, 1, 500, "2026-03-02"], [11, 1, -120, "2026-03-05"], [12, 2, 300, "2026-03-09"], [13, 3, 250, "2026-03-15"],
+                                          [14, 2, 80, "2026-04-01"]]}]},
+         "solution": {"query": "SELECT a.branch, SUM(t.amount) AS total\nFROM transactions t\nJOIN accounts a ON a.account_id = t.account_id\n"
+                               "WHERE t.amount > 0 AND t.txn_date >= DATE '2026-03-01' AND t.txn_date < DATE '2026-04-01'\nGROUP BY a.branch\nORDER BY total DESC;",
+                      "result": {"columns": ["branch", "total"], "rows": [["Harbourside", "750"], ["Old Town", "300"]]},
+                      "explanation": "Join to get the branch, keep March's positive amounts, group by branch.",
+                      "points": ["joins on account_id", "a half-open date range", "filters amount > 0 before summing"]}},
+        {"qtype": "behavioral", "title": "An error in someone's data", "prompt": "Tell us about a time you found an error in data that other people relied on.",
+         "difficulty": "medium", "minutes": 5, "competencies": ["ownership", "communication"], "component": "", "provenance": "original_posting",
+         "provenance_note": "Original practice, based on the posting's 'attention to detail'.", "payload": {"star": True, "context": "Answer in about two minutes."},
+         "solution": {"points": ["what the error was and how you noticed", "what you did yourself", "who you told and how", "what changed afterwards"],
+                      "outline": "Situation in one sentence; the check that found it; the fix and who you told; a result you can stand behind.",
+                      "follow_ups": ["How did you make sure it did not happen again?"], "pitfalls": ["blaming the colleague", "no result"]}},
+    ]
+
+
+def seed_prep_typed(s, now: datetime, oa, claims: list[int]) -> None:  # noqa: ANN001
+    """The researched online assessment, as the workspace shows it: the summary of what is known (components, one
+    conflict, what is unknown), a module, two question sets, a checklist, a finished practice and a mock still going, and
+    a plan whose tasks lead to them. ``claims``: the session's claim ids in the order seed_prep adds them."""
+    from autoapply.models import PrepAttempt, PrepPractice
+    from autoapply.prep import content as C
+
+    at = lambda minutes: (now - timedelta(minutes=minutes)).isoformat(timespec="seconds")  # noqa: E731
+    fmt, sql_run, three, two, sjt, game = claims[0], claims[4], claims[2], claims[3], claims[7], claims[8]
+    oa.assessment = {"made_at": at(120), "from_claims": list(claims),
+                     "overview": [{"field": "format", "label": "Format", "value": "Online, in sections; a pause is possible between sections only", "status": "confirmed", "claim_ids": [fmt]},
+                                  {"field": "duration", "label": "Duration", "value": "About 75 minutes", "status": "confirmed", "claim_ids": [fmt]},
+                                  {"field": "platform", "label": "Platform", "value": "The assessment platform; queries run against a sample database", "status": "confirmed",
+                                   "claim_ids": [claims[1], sql_run]},
+                                  {"field": "count", "label": "SQL tasks", "value": "Three SQL tasks - or two, with ten multiple-choice questions", "status": "conflict",
+                                   "claim_ids": [three, two]},
+                                  {"field": "structure", "label": "Order", "value": "A pattern game first, then scenarios, then the SQL tasks", "status": "reported", "claim_ids": [game, sjt]},
+                                  {"field": "scoring", "label": "Scoring", "value": "Not known", "status": "unknown", "claim_ids": []}],
+                     "components": [{"key": "pattern-game", "name": "Pattern game", "summary": "A short game of spotting rules in shapes and sequences.", "format": "Game-based, timed",
+                                     "minutes": 10, "areas": ["pattern recognition", "speed"], "status": "reported", "claim_ids": [game]},
+                                    {"key": "work-scenarios", "name": "Work scenarios", "summary": "Workplace situations: the most and the least effective response.",
+                                     "format": "Situational judgement", "minutes": 20, "areas": ["judgement", "communication"], "status": "reported", "claim_ids": [sjt]},
+                                    {"key": "sql-tasks", "name": "SQL tasks", "summary": "Queries written and run against a sample database.", "format": "Coding (SQL)",
+                                     "minutes": 40, "areas": ["joins", "aggregation", "window functions"], "status": "conflict", "claim_ids": [three, two, sql_run]},
+                                    {"key": "data-questions", "name": "Data questions", "summary": "Multiple-choice questions on statistics and data handling.",
+                                     "format": "Multiple choice", "minutes": None, "areas": ["statistics"], "status": "reported", "claim_ids": [two]}],
+                     "unknown": ["How many attempts are allowed", "Whether the webcam is on during the assessment", "How the pattern game is scored"]}
+    sjt_set, sjt_rows = _demo_set(s, oa, "Work scenarios: most and least effective", _sjt_questions("work-scenarios", sjt), claims,
+                                  intro=f"Eight original scenarios in the style reported for this assessment {{{{claim:{sjt}}}}}. The reference judgement is the AI's, not the employer's key.",
+                                  config={"minutes": 16, "allow_back": True}, summary="Practise choosing the most and the least effective response.", minutes=16,
+                                  component="work-scenarios", objectives=["Explain why one response works better than another"])
+    tech_set, tech_rows = _demo_set(s, oa, "SQL and data: a mixed set", _tech_questions(claims), claims, intro="Two quick checks, a statistics question, a coding task, an SQL task and one behavioural question.",
+                                    config={"minutes": 30, "allow_back": True}, summary="A mock of the technical part.", minutes=30, component="sql-tasks")
+    sql_key = next(r.key for r in tech_rows if r.qtype == "sql")
+    module = _demo_piece(s, oa, "knowledge_module", "Window functions for the SQL tasks", {
+        "prerequisites": ["SELECT, WHERE, GROUP BY"], "set_ids": [tech_set.id], "sections": [
+            {"id": "s1", "title": "What the SQL part looks like", "blocks": [
+                {"id": "s1a", "type": "context_ref", "what": "due"},
+                {"id": "s1b", "type": "markdown", "text": f"You write queries against a sample database and can run them as often as you like before you submit {{{{claim:{sql_run}}}}}. "
+                                                         f"Reports differ on how many tasks there are {{{{claim:{three}}}}} {{{{claim:{two}}}}}."},
+                {"id": "s1c", "type": "context_ref", "what": "component", "component": "sql-tasks"},
+                {"id": "s1d", "type": "table", "caption": "What each report says", "columns": ["Source", "SQL tasks", "Other questions"],
+                 "rows": [["A candidate's forum post", "3", "-"], ["A candidate's blog", "2", "10 multiple choice"]]},
+                {"id": "s1e", "type": "takeaway", "text": "Prepare for three tasks; if there are two, you have time left for checking."}]},
+            {"id": "s2", "title": "Window functions in one page", "blocks": [
+                {"id": "s2a", "type": "definition", "term": "Window function", "text": "A function computed over a set of rows related to the current row, without collapsing them into one."},
+                {"id": "s2b", "type": "code", "language": "sql", "caption": "The latest order of each customer",
+                 "code": "SELECT *\nFROM (\n  SELECT o.*, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC) AS rn\n  FROM orders o\n) x\nWHERE rn = 1;"},
+                {"id": "s2c", "type": "example", "title": "Ranking branches", "problem": "Rank branches by deposits within each region.",
+                 "steps": ["Sum deposits per branch", "RANK() OVER (PARTITION BY region ORDER BY total DESC)", "Ties share a rank"], "result": "One row per branch with its rank in its region."},
+                {"id": "s2d", "type": "pitfalls", "items": ["Filtering on a window function in WHERE: use a subquery", "ROW_NUMBER vs RANK on ties", "Forgetting PARTITION BY"]}]},
+            {"id": "s3", "title": "Reading a task before writing a query", "blocks": [
+                {"id": "s3a", "type": "steps", "items": [{"title": "Name the output", "text": "Which columns, one row per what?"},
+                                                         {"title": "Find the tables", "text": "Which tables hold them, and how are they joined?"},
+                                                         {"title": "Write and run small", "text": "Run the join first, then add the filter and the grouping."}]},
+                {"id": "s3b", "type": "question_ref", "key": sql_key},
+                {"id": "s3c", "type": "resource", "title": "SQL tasks - candidate guide", "url": "https://support.assess.example/candidates/sql-tasks", "note": "The platform's own page."}]},
+            {"id": "s4", "title": "Check yourself", "blocks": [
+                {"id": "s4a", "type": "markdown", "text": "Try the mixed set below in learning mode, then once as a timed mock."},
+                {"id": "s4b", "type": "set_ref", "set_id": tech_set.id},
+                {"id": "s4c", "type": "takeaway", "text": "Most candidates ran short of time in the last section: keep ten minutes for it."}]}]},
+        claims, summary="Enough window functions for the SQL tasks, with what is known about them.", minutes=25, component="sql-tasks",
+        objectives=["Write ROW_NUMBER and RANK queries", "Read a task before writing the query"])
+    tech_set.content = {**tech_set.content, "module_ids": [module.id]}
+    checklist = _demo_piece(s, oa, "checklist", "Before the assessment", {"items": [
+        {"id": "power", "text": "Laptop charged and on mains power", "required": True, "group": "The day before"},
+        {"id": "room", "text": "A quiet room for 90 minutes", "required": True, "group": "The day before"},
+        {"id": "check", "text": "Run the platform's system check", "required": True, "claim_ids": [claims[1]], "group": "The day before"},
+        {"id": "pause", "text": "Plan the pause between sections", "required": False, "claim_ids": [fmt], "group": "On the day"},
+        {"id": "paper", "text": "Scratch paper and a pen", "required": False, "group": "On the day"}]}, claims, summary="What to have ready.", minutes=5)
+    oa.progress = {"study": {str(module.id): {"sections": ["s1", "s2"], "done": False, "at": at(90)}},
+                   "checklists": {str(checklist.id): {"checked": ["power", "paper"], "extra": [{"id": "xwater", "text": "A glass of water"}], "done": False,
+                                                      "history": []}}}
+    # a finished learning practice of the scenarios: every one answered, two wrong
+    started = now - timedelta(minutes=180)
+    lp = PrepPractice(session_id=oa.id, set_id=sjt_set.id, mode="learning", question_ids=[r.id for r in sjt_rows], state="finished", position=7, drafts={}, flags=[],
+                      started_at=started, finished_at=started + timedelta(minutes=19))
+    s.add(lp)
+    s.flush()
+    points, wrong = 0, []
+    for n, r in enumerate(sjt_rows):
+        resp = {"most": r.solution["most"], "least": r.solution["least"]} if n not in (2, 5) else {"most": r.solution["most"], "least": "c" if r.solution["least"] != "c" else "b"}
+        sc = C.score("sjt", r.payload, r.solution, resp)
+        points += sc["points"]
+        if not sc["correct"]:
+            wrong.append(r.id)
+        s.add(PrepAttempt(session_id=oa.id, artifact_id=sjt_set.id, kind="question", question_id=r.id, practice_id=lp.id, question=r.title, response=resp, answer="", score=sc,
+                          mode="text", started_at=started, submitted_at=started + timedelta(minutes=2 * n + 2), evaluations=[]))
+    lp.result = {"answered": 8, "total": 8, "points": points, "max_points": 16, "scored": 8, "seconds": 19 * 60, "wrong": wrong, "weak": ["judgement", "communication"]}
+    # a mock of the mixed set still going: one answer given (its score not shown yet), a draft of the coding task, one flagged
+    mstart = now - timedelta(minutes=8)
+    mock = PrepPractice(session_id=oa.id, set_id=tech_set.id, mode="mock", question_ids=[r.id for r in tech_rows], state="active", position=3, flags=[tech_rows[1].id],
+                        drafts={str(tech_rows[3].id): {"language": "python", "code": "def longest_rise(balances):\n    best = 0\n"}},
+                        seconds_allowed=30 * 60, started_at=mstart, deadline_at=mstart + timedelta(minutes=30))
+    s.add(mock)
+    s.flush()
+    first = tech_rows[0]
+    s.add(PrepAttempt(session_id=oa.id, artifact_id=tech_set.id, kind="question", question_id=first.id, practice_id=mock.id, question=first.title, response={"choice": "b"},
+                      answer="", score=C.score("single_choice", first.payload, first.solution, {"choice": "b"}), mode="timed", seconds_allowed=30 * 60, seconds_used=50,
+                      started_at=mstart, submitted_at=mstart + timedelta(minutes=1), evaluations=[]))
+    act = lambda kind, art=None: {"type": kind, "artifact_id": art}  # noqa: E731
+    oa.plan = [{"id": "p1", "title": "Read what is known about the assessment", "summary": "The summary, the conflict on the SQL tasks and what nobody says.",
+                "why": "Two candidates' reports disagree.", "minutes": 10, "artifact_id": None, "done": True, "done_when": "You can say the parts in order.",
+                "basis": "employer_ask", "locked": False, "activity": act("intel")},
+               {"id": "p2", "title": "Study window functions", "summary": "Two sections of four read.", "why": "Window functions are supported on the platform.", "minutes": 25,
+                "artifact_id": module.id, "done": False, "done_when": "Every section marked done.", "basis": "unverified_topic", "locked": False, "activity": act("study", module.id)},
+               {"id": "p3", "title": "Practise the work scenarios", "summary": "", "why": "A scenarios section is reported.", "minutes": 20, "artifact_id": sjt_set.id, "done": True,
+                "done_when": "A practice with every scenario answered.", "basis": "unverified_topic", "locked": False, "activity": act("practice", sjt_set.id)},
+               {"id": "p4", "title": "Take the technical mock", "summary": "Timed, 30 minutes.", "why": "Most candidates ran short of time.", "minutes": 30, "artifact_id": tech_set.id,
+                "done": False, "done_when": "A mock finished.", "basis": "employer_ask", "locked": True, "activity": act("mock", tech_set.id)},
+               {"id": "p5", "title": "Get ready the day before", "summary": "", "why": "The platform asks for a system check.", "minutes": 5, "artifact_id": checklist.id,
+                "done": False, "done_when": "Every required item ticked.", "basis": "final_check", "locked": False, "activity": act("checklist", checklist.id)}]
+
+
+def seed_prep_guide(s, va) -> None:  # noqa: ANN001
+    """The recorded video assessment (a business role, nothing technical): an interview guide and a set of timed video
+    questions beside its older Markdown pieces."""
+    video = [{"qtype": "video", "title": t, "prompt": p, "difficulty": "medium", "minutes": 3, "competencies": c, "component": "", "provenance": "original_posting",
+              "provenance_note": "Original practice, based on the posting.", "payload": {"prep_seconds": 30, "answer_seconds": 120},
+              "solution": {"points": pts, "outline": "Situation, your action, a result, a close.", "follow_ups": [], "pitfalls": ["reading a script", "no result"]}}
+             for t, p, c, pts in (("Why operations", "Why do you want to work in operations analysis at Aurora Robotics?", ["motivation"], ["two reasons from the posting", "one from your own work"]),
+                                  ("A process you improved", "Tell us about a time you improved a process using data.", ["ownership"], ["the problem in one sentence", "what you did", "a figure"]),
+                                  ("Pressure", "Describe a week when several deadlines met. What did you do?", ["prioritisation"], ["how you chose", "who you told", "what you learned"]))]
+    vset, _ = _demo_set(s, va, "Video questions, timed", video, [], intro="Thirty seconds to prepare, two minutes to answer - as the invitation says.",
+                        config={"minutes": None, "allow_back": False}, summary="Three questions with the real timing.", minutes=10)
+    _demo_piece(s, va, "interview_guide", "The recorded video assessment", {
+        "format": [{"label": "Format", "value": "Recorded video, one take per question", "status": "confirmed", "claim_ids": []},
+                   {"label": "Timing", "value": "30 seconds to prepare, 2 minutes to answer", "status": "confirmed", "claim_ids": []},
+                   {"label": "Number of questions", "value": "Not known", "status": "unknown", "claim_ids": []}],
+        "set_ids": [vset.id], "sections": [
+            {"id": "g1", "title": "When it is due", "blocks": [{"id": "g1a", "type": "context_ref", "what": "due"},
+                                                               {"id": "g1b", "type": "markdown", "text": "Record when you are rested: the link stays open until the deadline."}]},
+            {"id": "g2", "title": "Using the 30 seconds", "blocks": [
+                {"id": "g2a", "type": "steps", "items": [{"title": "Pick the story", "text": "One example, not two."}, {"title": "Three words", "text": "Situation, action, result."},
+                                                         {"title": "Look at the lens", "text": "Start when the timer starts."}]},
+                {"id": "g2b", "type": "table", "caption": "Two minutes, roughly", "columns": ["Part", "Seconds"], "rows": [["Situation", "15"], ["Action", "60"], ["Result", "30"], ["Close", "15"]]}]},
+            {"id": "g3", "title": "On camera", "blocks": [{"id": "g3a", "type": "checklist", "items": ["Camera at eye level", "Light in front of you", "Notifications off"]},
+                                                          {"id": "g3b", "type": "pitfalls", "items": ["Reading from the screen", "Ending without a result"]},
+                                                          {"id": "g3c", "type": "set_ref", "set_id": vset.id}]}]},
+        [], summary="How this round works and how to practise it.", minutes=10, objectives=["Answer in two minutes with a result"])
 
 
 SERVE = """

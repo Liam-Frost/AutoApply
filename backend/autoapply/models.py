@@ -580,6 +580,12 @@ class PrepSession(Base):
     # the research of the round: {state: none|queued|running|done|failed|cancelled, mode, provider, started_at, finished_at,
     # error, steps: [{at, text}], queries: [...], unknown: [...], task_id}
     research: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    # what the research adds up to, written from the claims only: {made_at, from_claims, overview, components, unknown}
+    assessment: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=dict)
+    # how far the applicant got, per piece (by the id of its first version, stable across versions):
+    # {study: {<root>: {sections, done, at}}, checklists: {<root>: {checked, extra, done, history}}, assist: {<key>: [...]}}
+    progress: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=dict)
+    languages: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=dict)     # {study, practice}: "" = the setting's
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
 
@@ -647,6 +653,69 @@ class PrepArtifact(Base):
     basis: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)             # what it was made from: {claims: [ids], materials: [names]}
     revealed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    # typed content (prep/content.py). A row from before has ctype "" (a Markdown document in body / answers) and keeps it.
+    ctype: Mapped[str] = mapped_column(String, default="")                        # prep.content.CTYPES ("" = legacy_document)
+    schema_version: Mapped[int] = mapped_column(Integer, default=0)               # 0: legacy; typed content starts at 1
+    summary: Mapped[str] = mapped_column(Text, default="")
+    objectives: Mapped[list[str] | None] = mapped_column(JSON, default=list)
+    content: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)   # never the solutions of questions (prep_questions.solution)
+    minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    language: Mapped[str] = mapped_column(String, default="")
+    component: Mapped[str] = mapped_column(String, default="")                    # the key of a component of the assessment synthesis
+    shared: Mapped[bool] = mapped_column(Boolean, default=False)                  # general knowledge, not about this employer
+
+
+class PrepQuestion(Base):
+    """A practice question with an identity. A change is a new row of the same ``key`` (the family); an answer keeps the
+    exact id it answered, so an edit never changes what an old answer was an answer to. ``solution`` stays here and is
+    sent to the page only when the practice allows it."""
+
+    __tablename__ = "prep_questions"
+    __table_args__ = (Index("ix_prep_questions_session", "session_id"), Index("ix_prep_questions_set", "set_id"), Index("ix_prep_questions_key", "key"))
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    session_id: Mapped[int | None] = mapped_column(ForeignKey("prep_sessions.id", ondelete="SET NULL"), nullable=True)
+    set_id: Mapped[int | None] = mapped_column(Integer, nullable=True)            # the root (first version id) of the set it was made for
+    key: Mapped[str] = mapped_column(String, default="")                          # the family: the same across versions
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    replaces_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    current: Mapped[bool] = mapped_column(Boolean, default=True)
+    qtype: Mapped[str] = mapped_column(String, default="open")                    # prep.content.QTYPES
+    title: Mapped[str] = mapped_column(String, default="")
+    prompt: Mapped[str] = mapped_column(Text, default="")                         # Markdown; may cite claims
+    payload: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=dict)    # what the page shows
+    solution: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=dict)   # kept back
+    difficulty: Mapped[str] = mapped_column(String, default="")
+    minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    competencies: Mapped[list[str] | None] = mapped_column(JSON, default=list)
+    component: Mapped[str] = mapped_column(String, default="")
+    provenance: Mapped[str] = mapped_column(String, default="original")           # prep.content.PROVENANCE
+    provenance_note: Mapped[str] = mapped_column(Text, default="")
+    language: Mapped[str] = mapped_column(String, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class PrepPractice(Base):
+    """One run through a question set: in learning mode each solution shows once answered; a mock is timed and shows
+    nothing until it is finished. The question ids are frozen at the start."""
+
+    __tablename__ = "prep_practice"
+    __table_args__ = (Index("ix_prep_practice_session", "session_id"), Index("ix_prep_practice_set", "set_id"))
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    session_id: Mapped[int] = mapped_column(ForeignKey("prep_sessions.id", ondelete="CASCADE"))
+    set_id: Mapped[int] = mapped_column(Integer)                                  # the root of the set
+    mode: Mapped[str] = mapped_column(String, default="learning")                 # learning | mock
+    question_ids: Mapped[list[int] | None] = mapped_column(JSON, default=list)
+    state: Mapped[str] = mapped_column(String, default="active")                  # active | finished | abandoned
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    drafts: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=dict)     # {qid: response} not answered yet
+    flags: Mapped[list[int] | None] = mapped_column(JSON, default=list)           # marked for review
+    seconds_allowed: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=now)           # UTC, as every time the program keeps
+    deadline_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
 
 class PrepAttempt(Base):
@@ -668,6 +737,13 @@ class PrepAttempt(Base):
     # the latest: {by: model|self, at, summary, items: [{point, quote, feedback}], limits}
     evaluation: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     evaluations: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)   # every one, newest last
+    # an answer to a bank question (kind "question"): the exact question, the practice it was given in, the response as
+    # the question type has it, and the program's own score (choice questions only). "custom": the free-text practice.
+    kind: Mapped[str] = mapped_column(String, default="custom")
+    question_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    practice_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    response: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    score: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
 
 class PrepExperience(Base):

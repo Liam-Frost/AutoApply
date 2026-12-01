@@ -1,0 +1,130 @@
+/* The preparation workspace (views/PrepSession.vue and its tabs: prep/OverviewPanel, IntelPanel, PlanPanel, StudyPanel,
+   ReviewPanel, EvidenceDrawer) and the hub's plan column. Tokens only. Lists are lines, not a card per fact: a card holds
+   one section, its rows are as tall as what they say, nothing is stretched to match its neighbour. */
+
+/* --- the head ---------------------------------------------------------------------------------------------------------- */
+.app-sub > .prep-budget { flex: none; }
+
+/* --- Overview: two columns where there is room, the main one first -------------------------------------------------------- */
+.prep-ov { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--s4); align-items: start; }
+.prep-ov-main, .prep-ov-side { display: grid; gap: var(--s4); min-width: 0; }
+.prep-ov .card { margin: 0; }
+@media (max-width: 1180px) { .prep-ov { grid-template-columns: minmax(0, 1fr); } }
+
+.prep-next { border-left: 3px solid var(--primary); }
+.prep-next-label { margin-bottom: var(--s1); text-transform: none; }
+.prep-next-line { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; min-width: 0; }
+.prep-next-what { min-width: 12rem; }
+.prep-next-title { font-size: var(--fs-lg); font-weight: var(--fw-medium); color: var(--text); overflow-wrap: anywhere; }
+.prep-next-line > button { flex: none; }
+
+/* the plan's progress: a thin bar and its figures in words */
+.prep-meter { height: 6px; border-radius: var(--r-pill); background: var(--neutral-soft); overflow: hidden; margin: var(--s1) 0 var(--s2); }
+.prep-meter > span { display: block; height: 100%; background: var(--primary); border-radius: inherit; transition: width var(--dur) var(--ease); }
+.prep-figs { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--s1) var(--s4); font-size: var(--fs-sm); }
+.prep-figs b { font-weight: var(--fw-semibold); }
+.prep-path-figs { margin: 0 0 var(--s2); }
+.prep-figs .prep-over { margin: 0; }
+
+/* the parts of the round, one line each */
+.prep-parts { list-style: none; margin: 0; padding: 0; display: grid; }
+.prep-parts > li { display: flex; align-items: center; gap: var(--s2) var(--s3); min-height: var(--row-compact); border-bottom: 1px solid var(--border); min-width: 0; }
+.prep-parts > li:last-child { border-bottom: 0; }
+.prep-parts > li > .cut { flex: 0 1 auto; }
+.prep-parts > li > .tag, .prep-parts > li > .num { flex: none; }
+
+/* a definition list: field | value and how sure it is */
+.prep-dl { display: grid; grid-template-columns: minmax(6em, max-content) minmax(0, 1fr); gap: 0 var(--s4); margin: 0; }
+.prep-dl > dt, .prep-dl > dd { padding: var(--s2) 0; border-bottom: 1px solid var(--border); min-width: 0; }
+.prep-dl > dt:nth-last-of-type(1), .prep-dl > dd:last-of-type { border-bottom: 0; }
+.prep-dl > dt { color: var(--text-2); font-size: var(--fs-sm); max-width: 16em; }
+.prep-dl > dd { margin: 0; display: flex; align-items: baseline; gap: var(--s2) var(--s3); flex-wrap: wrap; }
+.prep-dl-val { flex: 1 1 12em; min-width: 0; overflow-wrap: anywhere; line-height: 1.5; }
+.prep-dl-end { display: inline-flex; align-items: center; gap: var(--s2); flex: none; }
+.tag.prep-st.warn { box-shadow: none; }
+.prep-dl > dd > .prep-brief { flex: 1 1 100%; }
+.prep-brief-line { font-size: var(--fs-md); color: var(--text); }
+.prep-brief-line:hover { color: var(--primary); }
+
+/* --- Intelligence: the research bar ------------------------------------------------------------------------------------------- */
+.prep-rbar { padding-top: var(--s3); padding-bottom: var(--s3); }
+.prep-rbar-line { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; min-width: 0; }
+.prep-rbar-line > svg { width: 16px; height: 16px; flex: none; color: var(--text-3); }
+.prep-rbar-line > .grow { min-width: 10rem; }
+.prep-rbar-line > button { flex: none; }
+.prep-rbar-sub { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--s1) var(--s3); margin-top: var(--s1); padding-left: calc(16px + var(--s2)); }
+.prep-rbar-fail { margin: var(--s2) 0 0; }
+.prep-rbar-steps { padding-left: calc(16px + var(--s2)); }
+.prep-rbar-steps .prep-steps { margin-top: var(--s2); }
+
+/* the parts of the round: a line each, opened in place */
+.prep-comps-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.prep-comp { border-bottom: 1px solid var(--border); min-width: 0; }
+.prep-comp:last-child { border-bottom: 0; }
+.prep-comp-head { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: var(--s3); width: 100%; min-height: var(--row-compact); padding: var(--s1) var(--s1); cursor: pointer; border-radius: var(--r-sm); min-width: 0; }
+.prep-comp-head:hover { background: var(--surface-2); }
+.prep-comp-head:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.prep-comp-chev { width: 14px; height: 14px; flex: none; color: var(--text-3); transition: transform var(--dur-fast) var(--ease); }
+.prep-comp.open .prep-comp-chev { transform: rotate(90deg); }
+.prep-comp-name { flex: 0 1 auto; min-width: 6em; max-width: 34%; display: inline-flex; }
+.prep-comp-sum { flex: 1 1 auto; min-width: 0; }
+.prep-comp-fmt, .prep-comp-head > .tag { flex: none; }
+.prep-comp-body { display: grid; gap: var(--s2); padding: 0 var(--s1) var(--s3) calc(14px + var(--s3) + var(--s1)); }
+.prep-comp-row { display: grid; grid-template-columns: minmax(6em, max-content) minmax(0, 1fr); gap: var(--s3); align-items: baseline; }
+.prep-comp-k { padding-top: 2px; }
+.prep-chips { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s2); }
+.prep-chips > .meta { padding: 1px var(--s2); border-radius: var(--r-pill); background: var(--neutral-soft); }
+.prep-cited { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s1); min-width: 0; }
+.prep-cited > li { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.prep-cited > li > .link-btn { flex: 0 1 auto; }
+.prep-cited > li > :not(.link-btn) { flex: none; }
+
+/* --- Plan: the learning path ----------------------------------------------------------------------------------------------- */
+.prep-path { list-style: none; margin: 0; padding: 0; display: grid; }
+.prep-step { display: flex; align-items: flex-start; gap: var(--s3); padding: var(--s2) 0; border-bottom: 1px solid var(--border); min-width: 0; }
+.prep-step:last-child { border-bottom: 0; }
+.prep-step-mark { flex: none; margin-top: 3px; }
+.prep-step-main { flex: 1 1 auto; min-width: 0; display: grid; gap: 2px; }
+.prep-step-line { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.prep-step-n { flex: none; min-width: 1.4em; }
+.prep-step-title { flex: 0 1 auto; font-weight: var(--fw-medium); }
+.prep-step-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 2px var(--s3); padding-left: calc(1.4em + var(--s2)); }
+.prep-step-main > .t-secondary { padding-left: calc(1.4em + var(--s2)); }
+.prep-step-detail { padding: var(--s1) 0 0 calc(1.4em + var(--s2)); display: grid; gap: 2px; }
+.prep-step-detail p { margin: 0; overflow-wrap: anywhere; }
+.prep-step-act { flex: none; display: flex; align-items: center; min-height: var(--h-sm); }
+.prep-step.done .prep-step-title { color: var(--text-3); text-decoration: line-through; }
+.prep-step-meta .link-btn { font-size: inherit; }
+
+/* --- Study & practice: content by kind ---------------------------------------------------------------------------------------- */
+.prep-group + .prep-group { margin-top: var(--s4); }
+.prep-group-name { margin: 0 0 var(--s1); font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--text-2); display: flex; align-items: baseline; gap: var(--s2); }
+.prep-content > .r > .entity { flex: 1 1 14em; }
+.prep-content-meta { flex: 0 1 auto; display: inline-flex; align-items: center; justify-content: flex-end; gap: var(--s3); min-width: 0; max-width: 36%; }
+.prep-content-meta > .cut { flex: 0 1 auto; max-width: 14em; }
+.prep-content > .r > .end.row-acts { margin-left: 0; }
+.prep-custom-att { margin-top: var(--s5); }
+
+/* --- Review: what was known before, beside what happened -------------------------------------------------------------------- */
+.prep-cmp { display: grid; }
+.prep-cmp-row { display: grid; grid-template-columns: minmax(7em, 12em) minmax(0, 1fr) minmax(0, 1fr); gap: var(--s4); padding: var(--s2) 0; border-bottom: 1px solid var(--border); min-width: 0; }
+.prep-cmp-row:last-child { border-bottom: 0; }
+.prep-cmp-head { font-size: var(--fs-xs); font-weight: var(--fw-semibold); color: var(--text-3); padding-top: 0; }
+.prep-cmp-k { color: var(--text-2); font-size: var(--fs-sm); font-weight: var(--fw-medium); }
+.prep-cmp-list { margin: 0; padding-left: 18px; display: grid; gap: 2px; font-size: var(--fs-sm); overflow-wrap: anywhere; }
+@media (max-width: 760px) { .prep-cmp-row { grid-template-columns: minmax(0, 1fr); gap: var(--s1); } .prep-cmp-head { display: none; } }
+
+/* --- the evidence drawer ------------------------------------------------------------------------------------------------------ */
+.prep-ev-seg { margin-bottom: var(--s3); }
+h4.prep-topic-name { margin: 0; }
+.drawer .prep-topic:first-of-type { border-top: 0; padding-top: 0; }
+.prep-claim:focus { outline: none; }
+.prep-claim.focus { box-shadow: -3px 0 0 var(--primary); padding-left: var(--s2); }
+.prep-source:focus { outline: none; }
+
+@media (max-width: 640px) {
+  .prep-comp-name { max-width: 50%; }
+  .prep-comp-sum { display: none; }
+  .prep-content-meta { display: none; }
+}
+.drawer .prep-claim { scroll-margin-top: var(--s4); }
