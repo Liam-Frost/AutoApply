@@ -168,7 +168,8 @@ def test_the_program_searches_reads_and_asks_any_model_for_the_claims(app_env, m
     asked: list = []
 
     def fake_json(prompt, schema, **kw):
-        asked.append((prompt, kw))
+        if "claims" in schema["properties"]:        # (the summary of the claims, asked after this, is not what this test reads)
+            asked.append((prompt, kw))
         if "queries" in schema["properties"]:
             return {"queries": ["Acme Robotics online assessment", "Acme Robotics Test Applicant", "Acme Robotics intern OA reddit"]}
         return {"claims": [{"topic": "format", "statement": "Two coding questions and one SQL question.", "status": "confirmed",

@@ -132,6 +132,10 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "prep.search.engine": "bing",
     "prep.search.searxng_url": "",
     "prep.auto_research": False,
+    # the language of the study material and of practice questions ("" | zh | en | fr; "": the interface's). A session
+    # may say its own (PrepSession.languages).
+    "prep.study_language": "",
+    "prep.practice_language": "",
     # the applicant's time zone (IANA name, "Asia/Shanghai"); "": the computer's. Times an employer's mail gives in its
     # own zone are turned into this one (clock.py).
     "time.zone": "",

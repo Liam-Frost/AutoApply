@@ -13,6 +13,7 @@ import './styles/controls.css'
 import './styles/about.css'
 import './styles/changelog.css'
 import './styles/prep.css'
+import './styles/prep-workspace.css'
 import { tip } from './tip'
 import { loadPersona, persona, session } from './ui'
 import { followServerLang, initI18n } from './i18n'
@@ -73,9 +74,17 @@ const router = createRouter({
     } },
     { path: '/todos', component: TodosView },
     { path: '/calendar', component: CalendarView },
-    // preparation for a hiring round: the hub and its two tabs, and one round's page with its three (the tab is in the path)
-    { path: '/preparation/sessions/:id/:tab(materials|review)?', component: PrepSession, props: (r) => ({ id: String(r.params.id) }), meta: { tabs: true } },
-    { path: '/preparation/:tab(experiences)?', component: PreparationView, meta: { tabs: true } },
+    // preparation for a hiring round: the hub and its tabs, one round's workspace with its five (the tab is in the path),
+    // and - each on a page of its own - studying a piece and a practice. (The older addresses still lead somewhere:
+    // /materials is the study tab, a piece in it opens in the study page; /prepare is the overview.)
+    { path: '/preparation/sessions/:id/learn/:artifactId', component: () => import('./views/prep/StudyView.vue'), props: true },
+    { path: '/preparation/sessions/:id/practice/:practiceId', component: () => import('./views/prep/PracticeView.vue'), props: true },
+    { path: '/preparation/sessions/:id/materials', redirect: (to) => (to.query.artifact
+      ? { path: `/preparation/sessions/${to.params.id}/learn/${to.query.artifact}` }
+      : { path: `/preparation/sessions/${to.params.id}/study`, query: to.query }) },
+    { path: '/preparation/sessions/:id/prepare', redirect: (to) => ({ path: `/preparation/sessions/${to.params.id}`, query: to.query }) },
+    { path: '/preparation/sessions/:id/:tab(overview|intel|plan|study|review)?', component: PrepSession, props: (r) => ({ id: String(r.params.id) }), meta: { tabs: true } },
+    { path: '/preparation/:tab(active|review|archived|experiences)?', component: PreparationView, meta: { tabs: true } },
     { path: '/mail/:id', component: MailOut, props: true },
     { path: '/accounts', component: AccountsView },
     { path: '/profile', component: ProfileView },

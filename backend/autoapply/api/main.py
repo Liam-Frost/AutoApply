@@ -3901,6 +3901,12 @@ def _prep_setting(key: str, value: Any) -> Any:
             raise HTTPException(400, "prep.search.searxng_url is an http(s) address")
     if key == "prep.auto_research":
         value = bool(value)
+    if key in ("prep.study_language", "prep.practice_language"):
+        from ..prep import LANGUAGES
+
+        value = str(value or "")
+        if value not in LANGUAGES:
+            raise HTTPException(400, f"{key} is one of {', '.join(repr(x) for x in LANGUAGES)}")
     return value
 
 
@@ -3973,14 +3979,26 @@ def prep_for_application(application_id: int) -> dict[str, Any]:
 
 @app.post("/api/preparation/sessions/{session_id}/research", status_code=202)
 def prep_research(session_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
-    """{mode: quick|standard} -> 202 {task_id}: the research is queued."""
+    """{mode: quick|standard, focus?: {component?, claim_id?, text?}} -> 202 {task_id}: the research (of the whole
+    round, or of the part named by focus) is queued."""
     from .. import prep
     from ..prep import sessions
 
     mode = str(body.get("mode") or "quick")
     if mode not in prep.RESEARCH_MODES:
         raise HTTPException(400, f"mode is one of {', '.join(prep.RESEARCH_MODES)}")
-    return {"task_id": _prep(sessions.queue_research, session_id, mode)}
+    _prep(sessions.require, session_id)
+    return {"task_id": _prep(sessions.queue_research, session_id, mode, body.get("focus") or None)}
+
+
+@app.post("/api/preparation/sessions/{session_id}/synthesize", status_code=202)
+def prep_synthesize(session_id: int) -> dict[str, Any]:
+    """-> 202 {task_id}: what the claims add up to (session.assessment) is written again in the background."""
+    from .. import prep
+    from ..prep import sessions
+
+    _prep(sessions.require, session_id)
+    return {"task_id": tasks.enqueue("prep_generate", ref=prep.ref_synthesize(session_id), payload={"what": "synthesize", "session_id": session_id}, priority=60)}
 
 
 @app.post("/api/preparation/sessions/{session_id}/research/cancel")
@@ -4023,12 +4041,145 @@ def prep_artifact_new(session_id: int, body: dict[str, Any] = Body(default={})) 
     return {"task_id": tasks.enqueue("prep_generate", ref=prep.ref_artifact(session_id, kind), payload=payload, priority=50)}
 
 
+def _prep_sid(value: Any) -> int | None:
+    """The planning session a shared piece of another session is worked through for (?session_id= or body session_id)."""
+    if value in (None, ""):
+        return None
+    if not str(value).isdigit():
+        raise HTTPException(400, "session_id is a number")
+    return int(value)
+
+
+@app.get("/api/preparation/artifacts/{artifact_id}")
+def prep_artifact(artifact_id: int, session_id: str = "", exact: str = "") -> dict[str, Any]:
+    """?session_id= (a shared piece another session's plan links to), ?exact=1 (that very version, not the current one
+    of its family) -> {artifact (with content), questions: [public], progress, claims: [cited, numbered], session}
+    (sessions.artifact_detail)."""
+    from ..prep import sessions
+
+    return _prep(sessions.artifact_detail, artifact_id, _prep_sid(session_id), exact=exact.lower() in ("1", "true", "yes"))
+
+
 @app.patch("/api/preparation/artifacts/{artifact_id}")
 def prep_artifact_edit(artifact_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
-    """{title?, body?, answers?} -> the new version (by the applicant)."""
-    from ..prep import materials
+    """A typed piece: {title?, summary?, objectives?, content?}; a Markdown one: {title?, body?, answers?} -> the new
+    version (by the applicant)."""
+    from ..models import PrepArtifact
+    from ..prep import materials, sessions
 
-    return _prep(materials.edit, artifact_id, **{str(k): v for k, v in body.items()})
+    with db.session() as s:
+        row = _404(s.get(PrepArtifact, artifact_id), "not-found")
+        typed = bool(row.ctype)
+    fields = {str(k): v for k, v in body.items()}
+    return _prep(sessions.edit_content if typed else materials.edit, artifact_id, **fields)
+
+
+@app.post("/api/preparation/artifacts/{artifact_id}/progress")
+def prep_artifact_progress(artifact_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    """{section_id?, section_done?, done?, session_id?} -> {root, progress: {sections, done, at}, plan}."""
+    from ..prep import sessions
+
+    return _prep(sessions.study_progress, artifact_id, section_id=body.get("section_id"), section_done=body.get("section_done"), done=body.get("done"),
+                 session_id=_prep_sid(body.get("session_id")))
+
+
+@app.post("/api/preparation/artifacts/{artifact_id}/checklist")
+def prep_artifact_checklist(artifact_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    """{item_id, checked} | {add: text} | {remove: item_id}, and session_id? -> {root, progress: {checked, extra, done, history}, items, plan}."""
+    from ..prep import sessions
+
+    return _prep(sessions.checklist, artifact_id, item_id=body.get("item_id"), checked=body.get("checked"), add=body.get("add"), remove=body.get("remove"),
+                 session_id=_prep_sid(body.get("session_id")))
+
+
+@app.post("/api/preparation/artifacts/{artifact_id}/convert", status_code=202)
+def prep_artifact_convert(artifact_id: int) -> dict[str, Any]:
+    """-> 202 {task_id}: a Markdown piece is made typed (a new version) in the background."""
+    from .. import prep
+    from ..models import PrepArtifact
+
+    with db.session() as s:
+        if _404(s.get(PrepArtifact, artifact_id), "not-found").ctype:
+            raise HTTPException(400, "this piece is typed already")
+    return {"task_id": tasks.enqueue("prep_generate", ref=prep.ref_convert(artifact_id), payload={"what": "convert", "artifact_id": artifact_id}, priority=50)}
+
+
+@app.post("/api/preparation/assist", status_code=202)
+def prep_assist(body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    """{action: hint|explain|similar|deepen|examples|more_practice|analyse, question_id | artifact_id | attempt_id} ->
+    202 {task_id}: the help is written in the background (prep.assist)."""
+    from .. import prep
+    from ..models import PrepArtifact, PrepAttempt, PrepQuestion
+
+    action = str(body.get("action") or "")
+    if action not in prep.ASSIST_ACTIONS:
+        raise HTTPException(400, f"action is one of {', '.join(prep.ASSIST_ACTIONS)}")
+    given = [(k, m) for k, m in (("question_id", PrepQuestion), ("artifact_id", PrepArtifact), ("attempt_id", PrepAttempt)) if body.get(k) not in (None, "")]
+    if len(given) != 1:
+        raise HTTPException(400, "give one of question_id, artifact_id, attempt_id")
+    key, model = given[0]
+    try:
+        target = int(body[key])
+    except (TypeError, ValueError):
+        raise HTTPException(400, f"{key} is a number") from None
+    with db.session() as s:
+        sid = _404(s.get(model, target), "not-found").session_id
+    payload = {"what": "assist", "action": action, key: target, "session_id": sid}
+    return {"task_id": tasks.enqueue("prep_generate", ref=prep.ref_assist(action, f"{key}:{target}"), payload=payload, priority=45)}
+
+
+@app.post("/api/preparation/sets/{set_id}/practice")
+def prep_practice_start(set_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    """{mode: learning|mock, question_ids?, minutes?, fresh?, session_id?} -> the practice (the one still going of this set and mode,
+    unless fresh)."""
+    from ..prep import practice
+
+    ids = body.get("question_ids")
+    if ids is not None and (not isinstance(ids, list) or not all(str(x).isdigit() for x in ids)):
+        raise HTTPException(400, "question_ids is a list of question ids")
+    return _prep(practice.start, set_id, str(body.get("mode") or "learning"), question_ids=[int(x) for x in ids or []] or None, minutes=body.get("minutes"),
+                 fresh=bool(body.get("fresh")), session_id=_prep_sid(body.get("session_id")))
+
+
+@app.get("/api/preparation/practice/{practice_id}")
+def prep_practice_get(practice_id: int) -> dict[str, Any]:
+    """{practice, set, questions (public), attempts, solutions (only what the practice may show), assist, history}."""
+    from ..prep import practice
+
+    return _prep(practice.get, practice_id)
+
+
+@app.patch("/api/preparation/practice/{practice_id}")
+def prep_practice_save(practice_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    """{position?, drafts?, flags?} -> the practice (autosave; a practice not going keeps what it had)."""
+    from ..prep import practice
+
+    return _prep(practice.autosave, practice_id, position=body.get("position"), drafts=body.get("drafts"), flags=body.get("flags"))
+
+
+@app.post("/api/preparation/practice/{practice_id}/answer")
+def prep_practice_answer(practice_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    """{question_id, response, seconds_used?} -> {attempt, solution? (learning), task_id}."""
+    from ..prep import practice
+
+    if not str(body.get("question_id") or "").isdigit():
+        raise HTTPException(400, "question_id is a number")
+    return _prep(practice.answer, practice_id, int(body["question_id"]), body.get("response"), body.get("seconds_used"))
+
+
+@app.post("/api/preparation/practice/{practice_id}/finish")
+def prep_practice_finish(practice_id: int) -> dict[str, Any]:
+    """-> {practice, result, task_ids (the mock's open answers queued for feedback)}."""
+    from ..prep import practice
+
+    return _prep(practice.finish, practice_id)
+
+
+@app.post("/api/preparation/practice/{practice_id}/abandon")
+def prep_practice_abandon(practice_id: int) -> dict[str, Any]:
+    from ..prep import practice
+
+    return _prep(practice.abandon, practice_id)
 
 
 @app.delete("/api/preparation/artifacts/{artifact_id}")

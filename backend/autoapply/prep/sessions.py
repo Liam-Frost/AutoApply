@@ -18,15 +18,16 @@ from __future__ import annotations
 import logging
 import re
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import object_session
 
 from .. import clock, db
-from ..models import (EVENT_FOLLOWUPS, Application, MailEvent, PrepArtifact, PrepAttempt, PrepClaim, PrepExperience, PrepSession, PrepSource, Task, Todo,
-                      now)
-from . import CLAIM_STATUSES, COMPONENTS, LEVELS, ROLE_FAMILIES, SESSION_STATUSES, STAGES
+from ..models import (EVENT_FOLLOWUPS, Application, MailEvent, PrepArtifact, PrepAttempt, PrepClaim, PrepExperience, PrepPractice, PrepQuestion, PrepSession,
+                      PrepSource, Task, Todo, now)
+from . import ACTIVITY_TYPES, CLAIM_STATUSES, COMPONENTS, LANGUAGES, LEVELS, ROLE_FAMILIES, SESSION_STATUSES, STAGES
 
 log = logging.getLogger("autoapply.prep")
 
@@ -70,6 +71,27 @@ def progress(row: PrepSession) -> dict[str, int]:
     return {"done": sum(1 for p in plan if p.get("done")), "total": len(plan)}
 
 
+def language_of(row: PrepSession, which: str) -> str:
+    """The language a session's study material (``which`` "study") or practice ("practice") is written in: the
+    session's own choice, else the setting prep.<which>_language, else the interface's (ui.lang)."""
+    return str((row.languages or {}).get(which) or db.get_setting(f"prep.{which}_language") or db.get_setting("ui.lang") or "zh")
+
+
+def plan_progress(row: PrepSession) -> dict[str, int]:
+    """{done, total, minutes (of every task), minutes_left (of the tasks not done)}."""
+    plan = [p for p in (row.plan or []) if isinstance(p, dict)]
+    mins = [int(p.get("minutes") or 0) for p in plan]
+    return {**progress(row), "minutes": sum(mins), "minutes_left": sum(m for m, p in zip(mins, plan) if not p.get("done"))}
+
+
+def progress_of(row: PrepSession) -> dict[str, Any]:
+    """The session's progress record with its parts there: {study: {}, checklists: {}, ...}."""
+    p = dict(row.progress or {})
+    p.setdefault("study", {})
+    p.setdefault("checklists", {})
+    return p
+
+
 def prep_status(row: PrepSession, *, has_work: bool, due: datetime | None = None, date_only: bool = False, at: datetime | None = None) -> str:
     """What the hub shows for a session (prep.PREP_STATUSES):
 
@@ -97,10 +119,12 @@ def session_json(s: Any, row: PrepSession, *, has_work: bool | None = None) -> d
 
     {id, key, application_id, todo_id, message_id, job_id, company, role, stage, components, role_family, level,
      due_at ("YYYY-MM-DDTHH:MM" local, or null), date_only, category ("interview"|"assessment"|"" - of its calendar
-     item), link (the item's link, "" when none), status, budget_minutes, notes, plan: [{id, title, why, minutes,
-     artifact_id, done}], research: {state, mode, provider, started_at, finished_at, error, steps: [{at, text}],
-     queries, unknown, task_id}, prep_status, progress: {done, total}, invitation: {message_id, subject, summary,
-     received_at, due_text} or null, created_at, updated_at}"""
+     item), link (the item's link, "" when none), status, budget_minutes, notes, plan: [{id, title, summary, why,
+     minutes, artifact_id, done, done_when, basis, locked, activity}], research: {state, mode, provider, started_at,
+     finished_at, error, steps: [{at, text}], queries, unknown, task_id}, prep_status, assessment (the synthesis, {}
+     before one), progress: {study, checklists} (what the applicant got through, per piece), plan_progress: {done,
+     total, minutes, minutes_left}, languages: {study, practice}, next_action: {kind, ...} (next_action), invitation:
+     {message_id, subject, summary, received_at, due_text} or null, created_at, updated_at}"""
     due, date_only, todo = _when(s, row)
     if has_work is None:
         has_work = bool(s.query(PrepArtifact.id).filter_by(session_id=row.id).first() or s.query(PrepAttempt.id).filter_by(session_id=row.id).first())
@@ -113,7 +137,9 @@ def session_json(s: Any, row: PrepSession, *, has_work: bool | None = None) -> d
             "components": list(row.components or []), "role_family": row.role_family, "level": row.level,
             "due_at": _iso(due), "date_only": date_only, "category": str(p.get("category") or ""), "link": str(p.get("link") or ""),
             "status": row.status, "budget_minutes": row.budget_minutes, "notes": row.notes or "", "plan": list(row.plan or []),
-            "research": research_of(row), "prep_status": prep_status(row, has_work=has_work, due=due, date_only=date_only), "progress": progress(row),
+            "research": research_of(row), "prep_status": prep_status(row, has_work=has_work, due=due, date_only=date_only), "assessment": dict(row.assessment or {}),
+            "progress": progress_of(row), "plan_progress": plan_progress(row), "languages": {"study": "", "practice": "", **(row.languages or {})},
+            "next_action": next_action(s, row, due=due, date_only=date_only),
             "invitation": ({"message_id": m.message_id, "subject": m.subject or "", "summary": m.summary or "", "received_at": _iso(m.received_at),
                             "due_text": str(p.get("due_text") or (m.asks or {}).get("due_text") or "")} if m is not None else None),
             "created_at": _iso(row.created_at, "seconds"), "updated_at": _iso(row.updated_at, "seconds")}
@@ -136,23 +162,65 @@ def claim_json(row: PrepClaim, source: PrepSource | None = None) -> dict[str, An
                        if source is not None else None)}
 
 
-def artifact_json(row: PrepArtifact, *, answers: bool = False) -> dict[str, Any]:
-    """{id, session_id, kind, title, objective, body, has_answers, revealed_at, version, replaces_id, current, by, basis,
-    created_at} - and ``answers`` only when asked for (``answers=True``: the reveal)."""
-    out = {"id": row.id, "session_id": row.session_id, "kind": row.kind, "title": row.title, "objective": row.objective or "", "body": row.body or "",
-           "has_answers": bool((row.answers or "").strip()), "revealed_at": _iso(row.revealed_at, "seconds"), "version": row.version,
+def root_of(row: PrepArtifact) -> int:
+    """The id of a piece's first version: what stays the same across its versions (progress, plan activities and
+    questions are filed under it). Read through the row's own database session; a detached row answers its own id."""
+    s = object_session(row)
+    if s is None:
+        return row.id
+    seen, at = {row.id}, row
+    while at.replaces_id and at.replaces_id not in seen:
+        before = s.get(PrepArtifact, at.replaces_id)
+        if before is None:
+            break
+        seen.add(before.id)
+        at = before
+    return at.id
+
+
+def artifact_json(row: PrepArtifact, *, answers: bool = False, content: bool = False, root: int | None = None) -> dict[str, Any]:
+    """{id, session_id, kind, ctype ("legacy_document" for a Markdown piece), schema_version, title, summary,
+    objectives, objective, minutes, language, component, shared, root, body, has_answers, revealed_at, version,
+    replaces_id, current, by, basis, created_at} - ``answers`` only when asked for (``answers=True``: the reveal),
+    ``content`` (the typed payload) only with ``content=True``."""
+    out = {"id": row.id, "session_id": row.session_id, "kind": row.kind, "ctype": row.ctype or "legacy_document", "schema_version": row.schema_version or 0,
+           "title": row.title, "summary": row.summary or "", "objectives": list(row.objectives or []), "objective": row.objective or "", "minutes": row.minutes,
+           "language": row.language or "", "component": row.component or "", "shared": bool(row.shared), "root": root if root is not None else root_of(row),
+           "body": row.body or "", "has_answers": bool((row.answers or "").strip()), "revealed_at": _iso(row.revealed_at, "seconds"), "version": row.version,
            "replaces_id": row.replaces_id, "current": bool(row.current), "by": row.by, "basis": row.basis or {}, "created_at": _iso(row.created_at, "seconds")}
     if answers:
         out["answers"] = row.answers or ""
+    if content:
+        out["content"] = row.content if row.ctype else None
     return out
 
 
-def attempt_json(row: PrepAttempt) -> dict[str, Any]:
-    """{id, session_id, artifact_id, question, mode, seconds_allowed, seconds_used, answer, started_at, submitted_at,
-    evaluation: {by, at, summary, items: [{point, quote, feedback}], limits} | null, evaluations: [...]}"""
-    return {"id": row.id, "session_id": row.session_id, "artifact_id": row.artifact_id, "question": row.question or "", "mode": row.mode,
+def attempt_json(row: PrepAttempt, *, hide_score: bool = False) -> dict[str, Any]:
+    """{id, session_id, artifact_id, kind ("custom" | "question"), question_id, practice_id, question, response, score,
+    mode, seconds_allowed, seconds_used, answer, started_at, submitted_at, evaluation: {by, at, summary, items: [{point,
+    quote, feedback}], limits} | null, evaluations: [...]}. ``hide_score``: a mock not finished yet - its score and
+    feedback are not shown."""
+    return {"id": row.id, "session_id": row.session_id, "artifact_id": row.artifact_id, "kind": row.kind or "custom", "question_id": row.question_id,
+            "practice_id": row.practice_id, "question": row.question or "", "response": row.response, "score": None if hide_score else row.score, "mode": row.mode,
             "seconds_allowed": row.seconds_allowed, "seconds_used": row.seconds_used, "answer": row.answer or "", "started_at": _iso(row.started_at, "seconds"),
-            "submitted_at": _iso(row.submitted_at, "seconds"), "evaluation": row.evaluation, "evaluations": list(row.evaluations or [])}
+            "submitted_at": _iso(row.submitted_at, "seconds"), "evaluation": None if hide_score else row.evaluation,
+            "evaluations": [] if hide_score else list(row.evaluations or [])}
+
+
+def _utc(dt: datetime | None) -> str | None:
+    """A time the program keeps (UTC without a zone) with its zone said, for a page that counts down to it."""
+    return dt.replace(tzinfo=timezone.utc).isoformat(timespec="seconds") if dt is not None and dt.tzinfo is None else _iso(dt, "seconds")
+
+
+def practice_json(row: PrepPractice) -> dict[str, Any]:
+    """{id, session_id, set_id, mode, question_ids, state, position, drafts, flags, seconds_allowed, started_at,
+    deadline_at, finished_at (UTC, with the zone), seconds_left (a timed one still going; else null), result}"""
+    left = None
+    if row.deadline_at is not None and row.state == "active":
+        left = max(0, int((row.deadline_at - now().replace(tzinfo=None)).total_seconds()))
+    return {"id": row.id, "session_id": row.session_id, "set_id": row.set_id, "mode": row.mode, "question_ids": list(row.question_ids or []), "state": row.state,
+            "position": row.position or 0, "drafts": dict(row.drafts or {}), "flags": list(row.flags or []), "seconds_allowed": row.seconds_allowed,
+            "started_at": _utc(row.started_at), "deadline_at": _utc(row.deadline_at), "finished_at": _utc(row.finished_at), "seconds_left": left, "result": row.result}
 
 
 def experience_json(row: PrepExperience) -> dict[str, Any]:
@@ -290,10 +358,11 @@ def hub() -> dict[str, Any]:
     """The hub: every session, and every round on the calendar that has no session yet. Reading it writes nothing.
 
     Returns {rows: [{session_id (null for a round without a session), key, company, role, stage, due_at, date_only,
-    application_id, todo_id, category, status (the session's, "" without one), prep_status, progress: {done, total}}],
-    experiences: <number of confirmed experiences>}. A round without a session has key "todo:<id>", the guessed stage,
-    prep_status "to_research" and progress {0, 0}. Order: what is still to come first (soonest first, undated after),
-    then what is over, then done and archived sessions."""
+    application_id, todo_id, category, status (the session's, "" without one), prep_status, progress: {done, total},
+    plan: {done, total, minutes, minutes_left}, next_action: {kind, ...}}], experiences: <number of confirmed
+    experiences>}. A round without a session has key "todo:<id>", the guessed stage, prep_status "to_research",
+    progress {0, 0} and next_action {kind: "research"}. Order, by urgency: what is still to come first (soonest first,
+    undated after), then what is over, then done and archived sessions."""
     at = clock.now()
     rows: list[dict[str, Any]] = []
     with db.session() as s:
@@ -303,7 +372,8 @@ def hub() -> dict[str, Any]:
             due, date_only, todo = _when(s, r)
             rows.append({"session_id": r.id, "key": r.key, "company": r.company, "role": r.role, "stage": r.stage, "due_at": _iso(due), "date_only": date_only,
                          "application_id": r.application_id, "todo_id": r.todo_id, "category": str((todo.payload or {}).get("category") or "") if todo is not None else "",
-                         "status": r.status, "prep_status": prep_status(r, has_work=r.id in worked, due=due, date_only=date_only, at=at), "progress": progress(r)})
+                         "status": r.status, "prep_status": prep_status(r, has_work=r.id in worked, due=due, date_only=date_only, at=at), "progress": progress(r),
+                         "plan": plan_progress(r), "next_action": next_action(s, r, due=due, date_only=date_only, at=at)})
         made = {r.todo_id for r in sessions if r.todo_id} | {int(r.key[5:]) for r in sessions if r.key.startswith("todo:") and r.key[5:].isdigit()}
         for t in _rounds(s, at):
             if t.id in made:
@@ -314,7 +384,8 @@ def hub() -> dict[str, Any]:
             g = guess(str(p.get("category") or ""), _texts(t, _mail_of(s, p.get("message_id"))), role)
             rows.append({"session_id": None, "key": f"todo:{t.id}", "company": company, "role": role, "stage": g["stage"], "due_at": _iso(t.due_at),
                          "date_only": bool(p.get("date_only") or p.get("all_day")), "application_id": a.id if a is not None else None, "todo_id": t.id,
-                         "category": str(p.get("category") or ""), "status": "", "prep_status": "to_research", "progress": {"done": 0, "total": 0}})
+                         "category": str(p.get("category") or ""), "status": "", "prep_status": "to_research", "progress": {"done": 0, "total": 0},
+                         "plan": {"done": 0, "total": 0, "minutes": 0, "minutes_left": 0}, "next_action": {"kind": "research"}})
         experiences = s.query(PrepExperience).filter(PrepExperience.confirmed_at.isnot(None)).count()
 
     def order(r: dict[str, Any]) -> tuple:
@@ -372,16 +443,41 @@ def create(*, todo_id: int | None = None, application_id: int | None = None, sta
     return out
 
 
-def queue_research(session_id: int, mode: str = "quick") -> int:
+def _focus(session_id: int, focus: Any) -> dict[str, Any] | None:
+    """A research of one part ({component?: key, claim_id?: id, text?: str}), checked; None: the whole round."""
+    if focus in (None, {}, ""):
+        return None
+    if not isinstance(focus, dict) or set(focus) - {"component", "claim_id", "text"}:
+        raise ValueError("focus is {component?, claim_id?, text?}")
+    out: dict[str, Any] = {}
+    if focus.get("component"):
+        out["component"] = str(focus["component"])[:40]
+    if focus.get("claim_id") not in (None, ""):
+        with db.session() as s:
+            c = s.get(PrepClaim, int(focus["claim_id"])) if str(focus["claim_id"]).isdigit() else None
+            if c is None or c.session_id != int(session_id):
+                raise ValueError("focus.claim_id is not a claim of this preparation")
+        out["claim_id"] = int(focus["claim_id"])
+    if str(focus.get("text") or "").strip():
+        out["text"] = " ".join(str(focus["text"]).split())[:500]
+    return out or None
+
+
+def queue_research(session_id: int, mode: str = "quick", focus: dict[str, Any] | None = None) -> int:
     """Queue the research of a session's round (a prep_research task in the preparation lane) and say so in its
-    research record (state "queued"). Returns the task's id. KeyError: no such session; ValueError: an unknown mode."""
+    research record (state "queued"). ``focus``: research only one part ({component?, claim_id?, text?}). Returns the
+    task's id. KeyError: no such session; ValueError: an unknown mode, a focus that is not of this session."""
     from .. import tasks
     from . import RESEARCH_MODES, ref_research
 
     if mode not in RESEARCH_MODES:
         raise ValueError(f"mode is one of {', '.join(RESEARCH_MODES)}")
     require(session_id)
-    tid = tasks.enqueue("prep_research", ref=ref_research(session_id), payload={"session_id": int(session_id), "mode": mode}, priority=80)
+    payload: dict[str, Any] = {"session_id": int(session_id), "mode": mode}
+    f = _focus(session_id, focus)
+    if f:
+        payload["focus"] = f
+    tid = tasks.enqueue("prep_research", ref=ref_research(session_id), payload=payload, priority=80)
     note_research(session_id, state="queued", mode=mode, task_id=tid, error="", finished_at=None)
     return tid
 
@@ -523,7 +619,10 @@ def get(session_id: int) -> dict[str, Any]:
     """Everything the session's page shows:
 
     {session: session_json, claims: [claim_json (with its source)], sources: [source_json], artifacts: [artifact_json
-     without answers - the current version of each], attempts: [attempt_json, newest first], failures: [the queued
+     without answers or content - the current version of each, ``linked`` false; then the shared pieces of other
+     sessions this session's plan links to, ``linked`` true: read-only here], attempts: [attempt_json, newest first; the score of a
+     mock not finished hidden], practices: [{id, set_id, mode, state, position, started_at, finished_at, deadline_at,
+     result}, newest first], failures: [the queued
      work that failed - _failures], experiences:
      [experience_json - the confirmed reusable ones relevant to this round, from experience.relevant; [] until that is
      there], search: {provider, ready, ...} (search.state(); {provider: "none", ready: false} until that is there)}.
@@ -537,17 +636,40 @@ def get(session_id: int) -> dict[str, Any]:
         by_id = {x.id: x for x in sources}
         claims = [claim_json(c, by_id.get(c.source_id) if c.source_id else None)
                   for c in s.query(PrepClaim).filter_by(session_id=row.id).order_by(PrepClaim.topic, PrepClaim.id)]
-        artifacts = [artifact_json(a) for a in s.query(PrepArtifact).filter_by(session_id=row.id, current=True).order_by(PrepArtifact.id)]
-        attempts = [attempt_json(a) for a in s.query(PrepAttempt).filter_by(session_id=row.id).order_by(PrepAttempt.id.desc())]
+        roots = _roots(s, row.id)
+        artifacts = [{**artifact_json(a, root=roots.get(a.id)), "linked": False}
+                     for a in s.query(PrepArtifact).filter_by(session_id=row.id, current=True).order_by(PrepArtifact.id)]
+        own = list(artifacts)
+        artifacts += [{**artifact_json(a, root=r), "linked": True} for r, a in linked_pieces(s, row).items()]
+        practices = s.query(PrepPractice).filter_by(session_id=row.id).order_by(PrepPractice.id.desc()).all()
+        unfinished_mocks = {p.id for p in practices if p.mode == "mock" and p.state != "finished"}
+        attempts = [attempt_json(a, hide_score=a.practice_id in unfinished_mocks) for a in s.query(PrepAttempt).filter_by(session_id=row.id).order_by(PrepAttempt.id.desc())]
         session = session_json(s, row, has_work=bool(artifacts or attempts))
         out = {"session": session, "claims": claims, "sources": [source_json(x) for x in sources], "artifacts": artifacts, "attempts": attempts,
-               "failures": _failures(s, row.id, artifacts)}
+               "practices": [{k: v for k, v in practice_json(p).items() if k in PRACTICE_LIST} for p in practices],
+               "failures": _failures(s, row.id, own)}
     out["experiences"] = _relevant(session)
     out["search"] = _search_state()
     return out
 
 
-_WORK = {"prep_generate": None, "prep_evaluate": "evaluate"}       # the queued work of a session whose failure the page says (its research says its own)
+PRACTICE_LIST = ("id", "set_id", "mode", "state", "position", "started_at", "finished_at", "deadline_at", "result")
+
+
+def _roots(s: Any, session_id: int) -> dict[int, int]:
+    """{artifact id: the id of its first version} for every piece of a session (one query)."""
+    before = {a: r for a, r in s.query(PrepArtifact.id, PrepArtifact.replaces_id).filter_by(session_id=session_id)}
+    out: dict[int, int] = {}
+    for aid in before:
+        at, seen = aid, {aid}
+        while before.get(at) and before[at] in before and before[at] not in seen:
+            at = before[at]
+            seen.add(at)
+        out[aid] = at
+    return out
+
+
+_WORK = {"prep_generate": None, "prep_evaluate": "evaluate"}     # the queued work of a session whose failure the page says (its research says its own)
 
 
 def _failures(s: Any, sid: int, artifacts: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -556,12 +678,12 @@ def _failures(s: Any, sid: int, artifacts: list[dict[str, Any]]) -> list[dict[st
     when that one failed; and the pieces a plan could not write (its result's ``failed``) while none of that kind and
     objective is there. A later run of the same work that succeeds - or is queued - takes it off: nothing is stored.
 
-    [{task_id, what: "plan" | "artifact" | "regenerate" | "evaluate" | "piece", error, at, kind? (of the piece),
+    [{task_id, what: "plan" | "artifact" | "regenerate" | "evaluate" | "piece" | "synthesize" | "convert", error, at, kind? (of the piece),
       objective?, artifact_id?, attempt_id?}], newest first. (A debrief's drafting says its failure in the debrief:
     experience.draft.error; the research in research.error.)"""
     attempt_ids = [a for (a,) in s.query(PrepAttempt.id).filter_by(session_id=sid)]
     art_ids = [a for (a,) in s.query(PrepArtifact.id).filter_by(session_id=sid)]
-    refs = [f"prep_attempt:{a}" for a in attempt_ids] + [f"prep_artifact:{a}" for a in art_ids]
+    refs = [f"prep_attempt:{a}" for a in attempt_ids] + [f"prep_artifact:{a}" for a in art_ids] + [f"prep_artifact:{a}:convert" for a in art_ids]
     latest: dict[tuple[str, str], Task] = {}
     mine = Task.ref.like(f"prep:{sid}:%")
     q = s.query(Task).filter(Task.kind.in_(tuple(_WORK)), (mine | Task.ref.in_(refs)) if refs else mine).order_by(Task.id)
@@ -577,7 +699,7 @@ def _failures(s: Any, sid: int, artifacts: list[dict[str, Any]]) -> list[dict[st
             item: dict[str, Any] = {"task_id": t.id, "what": what, "error": (t.error or "")[:500], "at": at}
             if what == "artifact":
                 item.update(kind=str(p.get("kind") or ""), objective=str(p.get("objective") or ""))
-            elif what == "regenerate":
+            elif what in ("regenerate", "convert"):
                 item["artifact_id"] = p.get("artifact_id")
             elif what == "evaluate":
                 item["attempt_id"] = p.get("attempt_id")
@@ -622,7 +744,28 @@ def require(session_id: int) -> None:
             raise KeyError(session_id)
 
 
-UPDATABLE = ("budget_minutes", "notes", "stage", "components", "role_family", "level", "status", "plan", "company", "role", "due_at", "date_only")
+UPDATABLE = ("budget_minutes", "notes", "stage", "components", "role_family", "level", "status", "plan", "company", "role", "due_at", "date_only", "languages")
+
+
+def _activity(a: Any) -> dict[str, Any] | None:
+    """A plan task's activity {type, artifact_id (the piece's root), component?, url?}; None when it has none."""
+    if not isinstance(a, dict) or not a.get("type"):
+        return None
+    if a["type"] not in ACTIVITY_TYPES:
+        raise ValueError(f"an activity is one of {', '.join(ACTIVITY_TYPES)}")
+    try:
+        art = int(a["artifact_id"]) if a.get("artifact_id") not in (None, "") else None
+    except (TypeError, ValueError) as e:
+        raise ValueError("the artifact_id of an activity is a number") from e
+    out: dict[str, Any] = {"type": a["type"], "artifact_id": art}
+    if a.get("component"):
+        out["component"] = str(a["component"])[:40]
+    url = str(a.get("url") or "").strip()
+    if url:
+        if not url.lower().startswith(("http://", "https://")):
+            raise ValueError("the address of an activity is an http(s) address")
+        out["url"] = url[:2000]
+    return out
 
 
 def _plan(items: Any) -> list[dict[str, Any]]:
@@ -637,15 +780,24 @@ def _plan(items: Any) -> list[dict[str, Any]]:
             art = int(p["artifact_id"]) if p.get("artifact_id") not in (None, "") else None
         except (TypeError, ValueError) as e:
             raise ValueError("minutes and artifact_id of a task are numbers") from e
-        out.append({"id": str(p.get("id") or f"t{n + 1}")[:40], "title": str(p.get("title") or "")[:300], "why": str(p.get("why") or "")[:1000],
-                    "minutes": minutes, "artifact_id": art, "done": bool(p.get("done")), "done_when": str(p.get("done_when") or "")[:500]})
+        out.append({"id": str(p.get("id") or f"t{n + 1}")[:40], "title": str(p.get("title") or "")[:300], "summary": str(p.get("summary") or "")[:1000],
+                    "why": str(p.get("why") or "")[:1000], "minutes": minutes, "artifact_id": art, "done": bool(p.get("done")),
+                    "done_when": str(p.get("done_when") or "")[:500], "basis": str(p.get("basis") or "")[:40], "locked": bool(p.get("locked")),
+                    "activity": _activity(p.get("activity"))})
     return out
+
+
+def _languages(v: Any, was: dict[str, Any] | None) -> dict[str, str]:
+    if not isinstance(v, dict) or set(v) - {"study", "practice"} or any(x not in LANGUAGES for x in v.values()):
+        raise ValueError("languages is {study, practice}, each one of " + ", ".join(repr(x) for x in LANGUAGES))
+    return {"study": "", "practice": "", **(was or {}), **v}
 
 
 def update(session_id: int, **fields: Any) -> dict[str, Any]:
     """Change a session: budget_minutes (5..1440), notes, stage (STAGES), components (a list of COMPONENTS),
-    role_family (ROLE_FAMILIES), level (LEVELS), status (active|to_review|done|archived), plan ([{id, title, why,
-    minutes, artifact_id, done}]); for a session without a calendar item also company, role, due_at ("YYYY-MM-DD" /
+    role_family (ROLE_FAMILIES), level (LEVELS), status (active|to_review|done|archived), plan ([{id, title, summary,
+    why, minutes, artifact_id, done, done_when, basis, locked, activity: {type, artifact_id, component?, url?}}]),
+    languages ({study?, practice?}: prep.LANGUAGES); for a session without a calendar item also company, role, due_at ("YYYY-MM-DD" /
     "YYYY-MM-DDTHH:MM" / null) and date_only (the date of one with an item is the item's: moved on the calendar).
     Returns session_json. KeyError: no such session; ValueError: an unknown field or a value out of its list."""
     unknown = set(fields) - set(UPDATABLE)
@@ -677,6 +829,8 @@ def update(session_id: int, **fields: Any) -> dict[str, Any]:
                 row.components = [c for c in COMPONENTS if c in v]
             elif k == "plan":
                 row.plan = _plan(v)
+            elif k == "languages":
+                row.languages = _languages(v, row.languages)
             elif k in ("company", "role"):
                 if row.todo_id:
                     raise ValueError(f"the {k} of a calendar item's session is the posting's")
@@ -758,11 +912,13 @@ def delete(session_id: int) -> dict[str, Any]:
         drafts = [e for (e,) in s.query(PrepExperience.id).filter(PrepExperience.session_id == sid, PrepExperience.confirmed_at.is_(None))]
         refs = {f"prep_attempt:{a}" for a in attempts} | {f"prep_artifact:{a}" for a in artifacts} | {f"prep_experience:{e}" for e in drafts}
         for t in s.query(Task).filter(Task.kind.like("prep_%"), Task.status.in_(("queued", "held", "waiting_human"))):
-            if t.ref in refs or t.ref == f"prep:{sid}" or t.ref.startswith(f"prep:{sid}:"):
+            if t.ref in refs or t.ref.removesuffix(":convert") in refs or t.ref == f"prep:{sid}" or t.ref.startswith(f"prep:{sid}:"):
                 t.status, t.error, t.finished_at = "cancelled", "the preparation was deleted", now()
         s.query(PrepExperience).filter(PrepExperience.id.in_(drafts)).delete(synchronize_session=False)
         s.query(PrepExperience).filter(PrepExperience.session_id == sid).update({"session_id": None}, synchronize_session=False)
         s.query(PrepAttempt).filter_by(session_id=sid).delete(synchronize_session=False)
+        s.query(PrepPractice).filter_by(session_id=sid).delete(synchronize_session=False)
+        s.query(PrepQuestion).filter_by(session_id=sid).delete(synchronize_session=False)      # (their sets go with the session's pieces)
         s.query(PrepClaim).filter_by(session_id=sid).delete(synchronize_session=False)
         s.query(PrepArtifact).filter_by(session_id=sid).delete(synchronize_session=False)
         s.query(PrepSource).filter_by(session_id=sid).delete(synchronize_session=False)
@@ -781,3 +937,384 @@ def for_application(application_id: int) -> list[dict[str, Any]]:
     """An application's sessions (session_json each, oldest first) - for the application's page."""
     with db.session() as s:
         return [session_json(s, r) for r in s.query(PrepSession).filter_by(application_id=int(application_id)).order_by(PrepSession.id)]
+
+
+# --- what to do next, and the plan ticked by the work itself ----------------------------------------------------------
+AUTO_DONE = ("study", "practice", "mock", "checklist")       # activities the program ticks when their work is done
+SOON = timedelta(hours=24)                                   # a round this close: what is to be checked comes first
+
+
+def activity_of(item: dict[str, Any]) -> dict[str, Any]:
+    """A plan task's activity; a task from before activities has none: with a piece, it is studying it; without, a task
+    the applicant ticks."""
+    a = item.get("activity") if isinstance(item.get("activity"), dict) else None
+    if a and a.get("type") in ACTIVITY_TYPES:
+        return a
+    return {"type": "study", "artifact_id": item.get("artifact_id")} if item.get("artifact_id") else {"type": "custom", "artifact_id": None}
+
+
+def next_action(s: Any, row: PrepSession, *, due: datetime | None = None, date_only: bool = False, at: datetime | None = None) -> dict[str, Any]:
+    """The one thing to do next for a session, from plain rules (no model): {kind (prep.NEXT_KINDS), plan_item_id?,
+    artifact_id?, minutes?, practice_id? (a practice of that set still going)}.
+
+    done: the session was put away, or every task of its plan is done; review: the round is over; research: nothing is
+    known yet and there is no plan; synthesize: there are claims and no summary of them, and no plan yet; plan: no plan; else the first task
+    not done - a task to check something first when the round is less than a day away. A task the program cannot tick
+    (intel, experience, external, custom) is kind "plan" with its id."""
+    at = at or clock.now()
+    if row.status in ("done", "archived"):
+        return {"kind": "done"}
+    if row.status == "to_review" or over(due, date_only, at):
+        return {"kind": "review"}
+    has_claims = s.query(PrepClaim.id).filter_by(session_id=row.id).first() is not None
+    plan = [p for p in (row.plan or []) if isinstance(p, dict)]
+    if not has_claims and not plan and research_of(row)["state"] != "done":
+        return {"kind": "research"}
+    if not plan:
+        return {"kind": "synthesize"} if has_claims and not (row.assessment or {}).get("made_at") else {"kind": "plan"}
+    todo = [p for p in plan if not p.get("done")]
+    if not todo:
+        return {"kind": "done"}
+    if due is not None and due - at <= SOON:
+        todo = [p for p in todo if activity_of(p)["type"] == "checklist"] + [p for p in todo if activity_of(p)["type"] != "checklist"]
+    item = todo[0]
+    act = activity_of(item)
+    kind = act["type"] if act["type"] in AUTO_DONE else "plan"
+    out: dict[str, Any] = {"kind": kind, "plan_item_id": item.get("id"), "artifact_id": act.get("artifact_id") or item.get("artifact_id"),
+                           "minutes": int(item.get("minutes") or 0)}
+    if kind in ("practice", "mock") and out["artifact_id"]:
+        going = s.query(PrepPractice.id).filter_by(session_id=row.id, set_id=int(out["artifact_id"]), state="active",
+                                                    mode="mock" if kind == "mock" else "learning").order_by(PrepPractice.id.desc()).first()
+        if going:
+            out["practice_id"] = going[0]
+    return out
+
+
+def _met(s: Any, row: PrepSession, prog: dict[str, Any], act: dict[str, Any]) -> bool:
+    root = act.get("artifact_id")
+    if act["type"] == "study":
+        return bool(root) and bool((prog["study"].get(str(root)) or {}).get("done"))
+    if act["type"] == "checklist":
+        return bool(root) and bool((prog["checklists"].get(str(root)) or {}).get("done"))
+    q = s.query(PrepPractice).filter_by(session_id=row.id, state="finished")
+    if root:
+        q = q.filter_by(set_id=int(root))
+    if act["type"] == "mock":
+        return q.filter_by(mode="mock").first() is not None
+    return any((p.result or {}).get("total") and (p.result or {}).get("answered") == (p.result or {}).get("total") for p in q)
+
+
+def _sync(s: Any, row: PrepSession, root: int | None) -> bool:
+    """Tick the tasks whose work is done (of the piece ``root``; None: every task). Never unticks: the applicant may
+    have ticked or unticked a task by hand, and only new work is a reason to change it."""
+    prog, plan, changed = progress_of(row), [], False
+    for p in row.plan or []:
+        if isinstance(p, dict) and not p.get("done"):
+            act = activity_of(p)
+            if act["type"] in AUTO_DONE and (root is None or act.get("artifact_id") == root) and _met(s, row, prog, act):
+                p, changed = {**p, "done": True}, True
+        plan.append(p)
+    if changed:
+        row.plan = plan
+        row.updated_at = now()
+    return changed
+
+
+def sync_plan(session_id: int, root: int | None = None) -> list[dict[str, Any]]:
+    """Tick the plan's tasks whose work is done (prep.ACTIVITY_TYPES: study - the module marked done; practice - a
+    practice of the set finished with every question answered; mock - a mock finished; checklist - every required item
+    checked). Called by the work itself (a section marked, a practice finished), never by opening a piece. Returns
+    the plan. KeyError: no such session."""
+    with db.session() as s:
+        row = s.get(PrepSession, int(session_id))
+        if row is None:
+            raise KeyError(session_id)
+        _sync(s, row, root)
+        return list(row.plan or [])
+
+
+# --- typed pieces ------------------------------------------------------------------------------------------------------
+TYPED = ("ctype", "schema_version", "summary", "objectives", "content", "minutes", "language", "component", "shared")
+EDITABLE_TYPED = ("title", "summary", "objectives", "content")
+
+
+def typed_fields(row: PrepArtifact) -> dict[str, Any]:
+    """A piece's typed columns, for a new version that must keep them (materials._new_version copies only the others)."""
+    return {k: getattr(row, k) for k in TYPED}
+
+
+def scope(s: Any, session_id: int) -> tuple[set[int], set[str], set[int]]:
+    """What a piece of this session may point at: (claim ids, question keys, roots of its pieces)."""
+    claims = {c for (c,) in s.query(PrepClaim.id).filter_by(session_id=session_id)}
+    keys = {k for (k,) in s.query(PrepQuestion.key).filter_by(session_id=session_id)}
+    return claims, keys, set(_roots(s, session_id).values())
+
+
+def _basis(v: Any, claims: set[int]) -> dict[str, Any]:
+    v = v if isinstance(v, dict) else {}
+    ids = [int(x) for x in v.get("claims") or [] if str(x).isdigit() and int(x) in claims]
+    return {**v, "claims": list(dict.fromkeys(ids)), "materials": [str(m)[:80] for m in v.get("materials") or []][:20]}
+
+
+def _typed(ctype: str, content: Any, s: Any, session_id: int, **meta: Any) -> tuple[dict[str, Any], list[str]]:
+    """The columns of a typed piece, checked (content.validate_content)."""
+    from . import content as C
+
+    if ctype not in C.CTYPES or ctype == "legacy_document":
+        raise ValueError(f"ctype is one of {', '.join(c for c in C.CTYPES if c != 'legacy_document')}")
+    claims, keys, roots = scope(s, session_id)
+    clean, problems = C.validate_content(ctype, content, claim_ids=claims, question_keys=keys, roots=roots)
+    title = " ".join(str(meta.get("title") or "").split())[:300]
+    if not title:
+        raise ValueError("a piece needs a title")
+    minutes = meta.get("minutes")
+    lang = str(meta.get("language") or "")
+    return {"ctype": ctype, "schema_version": 1, "title": title, "summary": C.strip_tokens(" ".join(str(meta.get("summary") or "").split())[:500], claims),
+            "objectives": [x for x in (" ".join(str(o).split())[:300] for o in (meta.get("objectives") or [])[:12]) if x], "content": clean,
+            "minutes": max(1, min(600, int(minutes))) if str(minutes or "").isdigit() and int(minutes) > 0 else None, "language": lang if lang in LANGUAGES else "",
+            "component": C._slug(meta.get("component")), "shared": bool(meta.get("shared")), "basis": _basis(meta.get("basis"), claims), "body": "", "answers": ""}, problems
+
+
+def add_content(session_id: int, ctype: str, *, title: str, summary: str = "", objectives: list[str] | tuple = (), content: dict[str, Any], minutes: int | None = None,
+                component: str = "", language: str = "", shared: bool = False, basis: dict[str, Any] | None = None, replaces: int | None = None,
+                by: str = "model") -> dict[str, Any]:
+    """Store a typed piece (content.CTYPES but legacy_document): checked by content.validate_content against the
+    session's claims, question keys and pieces. ``replaces``: a piece of this session this one is a new version of (it
+    and its earlier versions stop being current; a plan task that pointed at it follows; the root stays). Returns
+    artifact_json with ``content`` and ``problems`` (what the check dropped or changed). KeyError: no such session or
+    piece; ValueError: an unknown ctype, no title, content that cannot be used, a piece of another session."""
+    with db.session() as s:
+        row = s.get(PrepSession, int(session_id))
+        if row is None:
+            raise KeyError(session_id)
+        fields, problems = _typed(ctype, content, s, row.id, title=title, summary=summary, objectives=objectives, minutes=minutes, component=component,
+                                  language=language, shared=shared, basis=basis)
+        a = _store(s, row.id, fields, replaces, by)
+        return {**artifact_json(a, content=True), "problems": problems}
+
+
+def _store(s: Any, session_id: int, fields: dict[str, Any], replaces: Any, by: str) -> PrepArtifact:
+    if replaces in (None, ""):
+        a = PrepArtifact(session_id=session_id, kind=fields["ctype"], version=1, replaces_id=None, current=True, by=by, **fields)
+        s.add(a)
+        s.flush()
+        return a
+    from .materials import _new_version
+
+    old = s.get(PrepArtifact, int(replaces))
+    if old is None:
+        raise KeyError(replaces)
+    if old.session_id != session_id:
+        raise ValueError("that piece is of another preparation")
+    # (the family keeps its kind: a Markdown piece turned typed stays one family, with the same root)
+    return _new_version(s, old, by=by, revealed_at=None, **fields)
+
+
+def edit_content(artifact_id: int, **fields: Any) -> dict[str, Any]:
+    """The applicant's edit of a typed piece: any of title, summary, objectives, content - checked as add_content
+    checks it - as a new version by "user". Returns artifact_json with content and problems. KeyError: no such piece;
+    ValueError: a Markdown piece (materials.edit), an unknown field, nothing to change, content that cannot be used."""
+    unknown = set(fields) - set(EDITABLE_TYPED)
+    if unknown:
+        raise ValueError(f"cannot change {', '.join(sorted(unknown))}")
+    if not fields:
+        raise ValueError("nothing to change")
+    with db.session() as s:
+        row = s.get(PrepArtifact, int(artifact_id))
+        if row is None:
+            raise KeyError(artifact_id)
+        if not row.ctype:
+            raise ValueError("this piece is a Markdown document: change its title, body or answers")
+        merged = {"title": row.title, "summary": row.summary, "objectives": row.objectives or [], "content": row.content or {}, "minutes": row.minutes,
+                  "component": row.component, "language": row.language, "shared": row.shared, "basis": row.basis, **fields}
+        new, problems = _typed(row.ctype, merged.pop("content"), s, row.session_id, **merged)
+        a = _store(s, row.session_id, new, row.id, "user")
+        return {**artifact_json(a, content=True), "problems": problems}
+
+
+def _current_of(s: Any, row: PrepArtifact) -> PrepArtifact:
+    from .materials import _family
+
+    return next((r for r in reversed(_family(s, row)) if r.current), row)
+
+
+# --- progress through a piece -------------------------------------------------------------------------------------------
+
+def plan_roots(row: PrepSession) -> set[int]:
+    """The roots of the pieces a session's plan links to (its tasks' activities)."""
+    out = set()
+    for p in row.plan or []:
+        a = p.get("activity") if isinstance(p, dict) else None
+        if isinstance(a, dict) and str(a.get("artifact_id") or "").isdigit():
+            out.add(int(a["artifact_id"]))
+    return out
+
+
+def linked_pieces(s: Any, row: PrepSession) -> dict[int, PrepArtifact]:
+    """{root: current version} of the shared pieces of other sessions this session's plan links to (the planner reuses
+    general material instead of writing it again)."""
+    out = {}
+    for r in sorted(plan_roots(row)):
+        a = s.get(PrepArtifact, r)
+        if a is not None and a.session_id != row.id:
+            cur = _current_of(s, a)
+            if cur.shared:
+                out[r] = cur
+    return out
+
+
+def planning_session(s: Any, a: PrepArtifact, session_id: Any = None) -> PrepSession:
+    """The session a piece is worked through for: its own (``session_id`` omitted, or its own), or another session whose
+    plan links to it while it is shared - progress, practices and answers are then that session's. KeyError: no such
+    session; ValueError: the piece is neither of that session nor a shared piece its plan links to."""
+    sid = a.session_id if session_id in (None, "") else int(session_id)
+    sess = s.get(PrepSession, sid)
+    if sess is None:
+        raise KeyError(session_id)
+    if sid != a.session_id:
+        root = root_of(a)
+        if not (_current_of(s, a).shared and root in plan_roots(sess)):
+            raise ValueError("this piece is not one of this preparation's, nor shared and linked by its plan")
+    return sess
+
+
+def _piece(s: Any, artifact_id: int, session_id: Any = None) -> tuple[PrepArtifact, PrepSession, int]:
+    a = s.get(PrepArtifact, int(artifact_id))
+    if a is None:
+        raise KeyError(artifact_id)
+    sess = planning_session(s, a, session_id)
+    return _current_of(s, a), sess, root_of(a)
+
+
+def _stamp() -> str:
+    return now().isoformat(timespec="seconds")
+
+
+def study_progress(artifact_id: int, *, section_id: str | None = None, section_done: bool | None = None, done: bool | None = None,
+                   session_id: int | None = None) -> dict[str, Any]:
+    """Record how far a piece was studied: a section marked done (``section_done`` false: not done) and / or the piece
+    marked done. Marking the last section done marks the piece done; the plan's study task of it is ticked
+    (sync_plan). Opening a piece records nothing. Returns {root, progress: {sections, done, at}, plan}. KeyError: no
+    such piece; ValueError: a section it does not have, nothing to record. ``session_id``: record it for that session
+    (planning_session: a shared piece its plan links to)."""
+    if section_id in (None, "") and done is None:
+        raise ValueError("say which section, or whether the piece is done")
+    with db.session() as s:
+        a, sess, root = _piece(s, artifact_id, session_id)
+        prog = progress_of(sess)
+        rec = {"sections": [], "done": False, "at": None, **(prog["study"].get(str(root)) or {})}
+        if section_id not in (None, ""):
+            ids = [str(x.get("id")) for x in (a.content or {}).get("sections") or [] if isinstance(x, dict)]
+            if str(section_id) not in ids:
+                raise ValueError("this piece has no such section")
+            on = True if section_done is None else bool(section_done)
+            rec["sections"] = [x for x in rec["sections"] if x != str(section_id)] + ([str(section_id)] if on else [])
+            if on and set(ids) <= set(rec["sections"]):
+                rec["done"] = True
+        if done is not None:
+            rec["done"] = bool(done)
+        rec["at"] = _stamp()
+        sess.progress = {**prog, "study": {**prog["study"], str(root): rec}}
+        _sync(s, sess, root)
+        return {"root": root, "progress": rec, "plan": list(sess.plan or [])}
+
+
+def checklist(artifact_id: int, *, item_id: str | None = None, checked: bool | None = None, add: str | None = None, remove: str | None = None,
+              session_id: int | None = None) -> dict[str, Any]:
+    """Tick or untick an item of a checklist, add an item of the applicant's own, or remove one they added. The
+    checklist is done when every required item is ticked (every item, when none is required); each change of that is
+    kept in its history; the plan's checklist task is ticked (sync_plan). Returns {root, progress: {checked, extra,
+    done, history}, items: [the piece's items and the added ones, {id, text, required, claim_ids, group, own}], plan}.
+    KeyError: no such piece; ValueError: not a checklist, an item it does not have, removing one of its own items.
+    ``session_id``: as study_progress."""
+    with db.session() as s:
+        a, sess, root = _piece(s, artifact_id, session_id)
+        if a.ctype != "checklist":
+            raise ValueError("this piece is not a checklist")
+        prog = progress_of(sess)
+        rec = {"checked": [], "extra": [], "done": False, "history": [], **(prog["checklists"].get(str(root)) or {})}
+        items = [i for i in (a.content or {}).get("items") or [] if isinstance(i, dict)]
+        extra_ids = {str(x.get("id")) for x in rec["extra"]}
+        if add not in (None, ""):
+            text = " ".join(str(add).split())[:1000]
+            rec["extra"] = [*rec["extra"], {"id": "x" + uuid.uuid4().hex[:8], "text": text}][:60]
+        elif remove not in (None, ""):
+            if str(remove) not in extra_ids:
+                raise ValueError("only an item you added can be removed")
+            rec["extra"] = [x for x in rec["extra"] if str(x.get("id")) != str(remove)]
+            rec["checked"] = [x for x in rec["checked"] if x != str(remove)]
+        elif item_id not in (None, ""):
+            if str(item_id) not in {str(i.get("id")) for i in items} | extra_ids:
+                raise ValueError("this checklist has no such item")
+            on = True if checked is None else bool(checked)
+            rec["checked"] = [x for x in rec["checked"] if x != str(item_id)] + ([str(item_id)] if on else [])
+        else:
+            raise ValueError("say which item to tick, or what to add or remove")
+        need = [str(i["id"]) for i in items if i.get("required")] or [str(i.get("id")) for i in items] + [str(x["id"]) for x in rec["extra"]]
+        done = all(x in rec["checked"] for x in need)
+        if done != bool(rec["done"]):
+            rec["history"] = [*rec["history"], {"at": _stamp(), "done": done}][-50:]
+        rec["done"] = done
+        sess.progress = {**prog, "checklists": {**prog["checklists"], str(root): rec}}
+        _sync(s, sess, root)
+        every = [{**i, "own": False} for i in items] + [{"id": x["id"], "text": x["text"], "required": False, "claim_ids": [], "group": "", "own": True} for x in rec["extra"]]
+        return {"root": root, "progress": rec, "items": every, "plan": list(sess.plan or [])}
+
+
+# --- one piece, as its page reads it -----------------------------------------------------------------------------------
+
+def _cited_claims(s: Any, session_id: int, ids: list[int]) -> list[dict[str, Any]]:
+    """The claims a piece cites, numbered 1..n in the order they first appear (the page shows [n], never an id): {id,
+    n, statement, status (the applicant's correction wins), corrected, scope, said_on, verified, quote, source: {id, url, title, kind,
+    read} | null}."""
+    rows = {c.id: c for c in s.query(PrepClaim).filter(PrepClaim.session_id == session_id, PrepClaim.id.in_(ids))} if ids else {}
+    out = []
+    for cid in ids:
+        c = rows.get(cid)
+        if c is None:
+            continue
+        corr = c.correction or {}
+        src = s.get(PrepSource, c.source_id) if c.source_id else None
+        out.append({"id": c.id, "n": len(out) + 1, "statement": str(corr.get("statement") or c.statement or ""), "status": str(corr.get("status") or c.status),
+                    "corrected": bool(corr), "scope": c.scope or "", "said_on": c.said_on or "", "verified": bool(c.verified), "quote": c.quote or "",
+                    "source": {"id": src.id, "url": src.final_url or src.url, "title": src.title, "kind": src.kind, "read": src.read} if src is not None else None})
+    return out
+
+
+def artifact_detail(artifact_id: int, session_id: int | None = None, *, exact: bool = False) -> dict[str, Any]:
+    """A piece as its own page reads it - by any id of its family (its root, an older version): the current version;
+    ``exact``: that very version (an earlier one is read-only: ``artifact.current`` false - the versions drawer and
+    an earlier version opened from it; a set's questions are then those its keys name, as they are now).
+    {artifact (artifact_json of the current version, with content), requested_id (the id asked for), questions: [public questions of a
+    question set, in its order], progress (the study record, or the checklist's; null before any), claims: [cited
+    claims, numbered], session: {id, company, role, stage, due_at, date_only}}; ``artifact.linked``: read for another
+    session (``session_id``: a shared piece its plan links to) - progress and session are then that session's, the
+    claims the piece's own. Writes nothing. KeyError: no such piece; ValueError: see planning_session."""
+    from . import content as C
+    from .questions import set_rows
+
+    with db.session() as s:
+        a = s.get(PrepArtifact, int(artifact_id))
+        if a is None:
+            raise KeyError(artifact_id)
+        sess = planning_session(s, a, session_id)
+        if not exact:
+            a = _current_of(s, a)       # (a root or an older version leads to the current one: artifact.id is that one, root the family)
+        root = root_of(a)
+        if a.ctype != "question_set":
+            qs = []
+        elif exact and not a.current:
+            keys = [str(k) for k in (a.content or {}).get("question_keys") or []]
+            rows = {q.key: q for q in s.query(PrepQuestion).filter(PrepQuestion.key.in_(keys), PrepQuestion.current.is_(True))} if keys else {}
+            qs = [C.public_question(rows[k]) for k in keys if k in rows]
+        else:
+            qs = [C.public_question(q) for q in set_rows(s, a)]
+        prog = progress_of(sess) if sess is not None else {"study": {}, "checklists": {}}
+        rec = (prog["checklists"] if a.ctype == "checklist" else prog["study"]).get(str(root))
+        ids = C.cited(a.content or {})
+        for q in qs:
+            C.cited([q["prompt"], q["payload"]], ids)
+        due, date_only, _ = _when(s, sess) if sess is not None else (None, False, None)
+        return {"artifact": {**artifact_json(a, content=True, root=root), "linked": sess.id != a.session_id}, "requested_id": int(artifact_id), "questions": qs, "progress": rec, "claims": _cited_claims(s, a.session_id, ids),
+                "session": {"id": sess.id, "company": sess.company, "role": sess.role, "stage": sess.stage, "due_at": _iso(due), "date_only": date_only}
+                if sess is not None else None}

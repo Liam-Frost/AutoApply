@@ -173,12 +173,18 @@ export function unknownText(u) {
 // The queued work of a session that failed (sessions.get's failures), in words: what it was, for the line above the tabs.
 export function failureText(f, artifacts = []) {
   if (f.what === 'plan') return t('prep.fail.plan')
+  if ((f.what === 'artifact' || f.what === 'piece') && f.ctype && f.objective) return t('prep.fail.piece', { title: f.objective })      // (a typed piece: named by its title)
   if (f.what === 'artifact' || f.what === 'piece') return t('prep.fail.material', { kind: t('prep.kind.' + (ARTIFACT_KINDS.includes(f.kind) ? f.kind : 'brief')) })
   if (f.what === 'regenerate') {
     const a = artifacts.find((x) => x.id === f.artifact_id || x.replaces_id === f.artifact_id)
     return t('prep.fail.regenerate', { title: a ? a.title : '—' })
   }
   if (f.what === 'evaluate') return t('prep.fail.evaluate')
+  if (f.what === 'synthesize') return t('prep.intel.synthFailed')
+  if (f.what === 'convert') {
+    const a = artifacts.find((x) => x.id === f.artifact_id || x.replaces_id === f.artifact_id)
+    return t('prep.ws.convertFailed', { title: a ? a.title : '—' })
+  }
   return t('prep.fail.other')
 }
 
@@ -221,4 +227,192 @@ export function sayAt(left, total) {
 export function ownDebrief(experiences, sessionId) {
   const mine = (experiences || []).filter((e) => e.session_id === sessionId)
   return mine.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))[0] || null
+}
+
+// ==========================================================================================================================
+// The workspace (2.2): the hub's tabs and its one action per row, the workspace's next step, the intelligence summary,
+// the learning path and the content of a round. Everything is read from what the server returns (sessions.next_action,
+// session.assessment, session.progress, practices); while a field is not there yet, the older rules above stand in.
+// ==========================================================================================================================
+const arr = (x) => (Array.isArray(x) ? x : [])
+
+// --- the hub's tabs ---------------------------------------------------------------------------------------------------------
+export const HUB_TABS = ['active', 'review', 'archived', 'experiences']
+// active: still to prepare for; review: the round is over and the debrief waits; archived: done or put away.
+export function hubTabOf(row) {
+  if (row.prep_status === 'to_review') return 'review'
+  if (row.prep_status === 'done' || row.prep_status === 'archived') return 'archived'
+  return 'active'
+}
+// The statuses a tab can hold (its status filter offers only those).
+export const TAB_STATUSES = { active: ['to_research', 'researching', 'in_progress'], review: ['to_review'], archived: ['done', 'archived'] }
+
+// The kinds of the next step the server names (sessions.next_action.kind).
+export const NEXT_KINDS = ['research', 'synthesize', 'plan', 'study', 'practice', 'mock', 'checklist', 'review', 'done']
+
+// The one button of a hub row: { key (its words: prep.hub.act.<key>), tab (where it leads in the workspace), kind,
+// artifactId }. A round without a session is started; otherwise the server's next step leads, and without it the
+// older rule (nextAction) does.
+export function rowAction(row) {
+  if (!row.session_id) return { key: 'start', tab: '', kind: '' }
+  const n = row.next_action
+  if (n && NEXT_KINDS.includes(n.kind)) {
+    const k = n.kind
+    if (k === 'research') return row.prep_status === 'researching' ? { key: 'researching', tab: 'intel', kind: k } : { key: 'research', tab: 'intel', kind: k }
+    if (k === 'synthesize') return { key: 'synthesize', tab: 'intel', kind: k }
+    if (k === 'plan') return { key: 'plan', tab: 'plan', kind: k }
+    if (k === 'study') return { key: 'study', tab: 'plan', kind: k, artifactId: n.artifact_id || null }
+    if (k === 'practice' || k === 'mock') return { key: k, tab: 'plan', kind: k, artifactId: n.artifact_id || null }
+    if (k === 'checklist') return { key: 'checklist', tab: 'plan', kind: k, artifactId: n.artifact_id || null }
+    if (k === 'review') return { key: 'review', tab: 'review', kind: k }
+    return { key: 'open', tab: '', kind: k }
+  }
+  const a = nextAction(row)
+  if (a === 'research') return { key: 'research', tab: 'intel', kind: 'research' }
+  if (a === 'debrief') return { key: 'review', tab: 'review', kind: 'review' }
+  if (a === 'continue') return row.prep_status === 'researching' ? { key: 'researching', tab: 'intel', kind: 'research' } : { key: 'continue', tab: '', kind: '' }
+  return { key: 'open', tab: '', kind: '' }
+}
+
+// A row's plan as figures: { done, total, minutesLeft } - the server's (row.plan) or, before it gives one, the older
+// progress (no minutes). null when there is no plan.
+export function rowPlan(row) {
+  const p = row.plan && typeof row.plan === 'object' && !Array.isArray(row.plan) ? row.plan : null
+  if (p && Number(p.total)) return { done: Number(p.done) || 0, total: Number(p.total), minutesLeft: p.minutes_left ?? null }
+  const g = row.progress
+  return g && Number(g.total) ? { done: Number(g.done) || 0, total: Number(g.total), minutesLeft: null } : null
+}
+
+// --- the learning path ---------------------------------------------------------------------------------------------------
+export const ACTIVITIES = ['intel', 'study', 'practice', 'mock', 'checklist', 'experience', 'external', 'custom']
+// What a plan item asks to do: { type, root, component, url }. An older item has no activity: one with a piece of
+// material is studying it; one without is a task the applicant ticks.
+export function activityOf(p) {
+  const a = p && p.activity
+  if (a && ACTIVITIES.includes(a.type)) return { type: a.type, root: a.artifact_id ?? null, component: a.component || '', url: a.url || '' }
+  if (p && p.artifact_id) return { type: 'study', root: p.artifact_id, component: '', url: '' }
+  return { type: 'custom', root: null, component: '', url: '' }
+}
+// The items of a plan that are objects (a plan is the server's JSON: nothing else is shown).
+export const planItems = (plan) => arr(plan).filter((p) => p && typeof p === 'object')
+// Minutes of the plan: { done, left } (done: the minutes of the ticked items).
+export function planMinutes(plan) {
+  let done = 0, left = 0
+  for (const p of planItems(plan)) { const m = Number(p.minutes) || 0; if (p.done) done += m; else left += m }
+  return { done, left }
+}
+// The current piece of an artifact family: the one whose root (or id) is that root; an older list without roots is
+// followed through replaces_id. null when it is not there (deleted).
+export function artifactFor(root, artifacts) {
+  if (root === null || root === undefined) return null
+  const list = arr(artifacts)
+  const id = Number(root)
+  return list.find((a) => Number(a.root) === id) || list.find((a) => a.id === id) || list.find((a) => a.replaces_id === id) || null
+}
+export const rootOf = (a) => (a ? (a.root ?? a.id) : null)
+
+// The workspace's one next step: { kind, item (the plan item), artifactId, minutes } or null when nothing is the next
+// thing. The server says it (session.next_action); without it, the older rule: research, plan, the first open task
+// of the plan, the debrief.
+export function nextStep(session, search) {
+  if (!session) return null
+  const plan = planItems(session.plan)
+  const n = session.next_action
+  if (n && NEXT_KINDS.includes(n.kind)) {
+    if (n.kind === 'done') return null
+    const item = n.plan_item_id ? plan.find((p) => p.id === n.plan_item_id) || null : null
+    const kind = n.kind === 'research' && researching(session.research) ? 'researching' : n.kind
+    return { kind, item, artifactId: n.artifact_id ?? (item ? activityOf(item).root : null), minutes: n.minutes ?? (item ? item.minutes : null) ?? null }
+  }
+  if (researching(session.research)) return { kind: 'researching', item: null, artifactId: null, minutes: null }
+  const m = mainAction(session, search)
+  if (m === 'research' || m === 'plan') return { kind: m, item: null, artifactId: null, minutes: null }
+  if (m === 'debrief') return { kind: 'review', item: null, artifactId: null, minutes: null }
+  if (m === 'practise') {
+    const item = plan.find((p) => !p.done)
+    const a = activityOf(item)
+    const kind = a.type === 'custom' || a.type === 'external' || a.type === 'experience' ? 'task' : a.type
+    return { kind, item, artifactId: a.root, minutes: item.minutes ?? null }
+  }
+  return null
+}
+
+// --- practice results ------------------------------------------------------------------------------------------------------
+// The practices of a set (by its root), the newest first.
+export function practicesOf(practices, root) {
+  return arr(practices).filter((p) => Number(p.set_id) === Number(root))
+    .sort((a, b) => String(b.finished_at || b.started_at || '').localeCompare(String(a.finished_at || a.started_at || '')) || b.id - a.id)
+}
+// What a practice came to, in figures: { answered, total, points, max } (points/max only where answers were scored
+// deterministically); null while there is no result.
+export function practiceFigures(p) {
+  const r = p && p.result
+  if (!r || typeof r !== 'object') return null
+  const scored = Number(r.scored) > 0 && Number(r.max_points) > 0
+  return { answered: Number(r.answered) || 0, total: Number(r.total) || 0, points: scored ? Number(r.points) || 0 : null, max: scored ? Number(r.max_points) : null }
+}
+
+// --- the content of a round --------------------------------------------------------------------------------------------
+export const CONTENT_GROUPS = ['modules', 'sets', 'guides', 'checklists', 'legacy']
+const GROUP_OF = { knowledge_module: 'modules', question_set: 'sets', interview_guide: 'guides', company_brief: 'guides', external_resource: 'guides', checklist: 'checklists' }
+export const groupOf = (a) => GROUP_OF[a && a.ctype] || 'legacy'
+export const isLegacy = (a) => groupOf(a) === 'legacy'
+// The pieces by group, in the order of CONTENT_GROUPS, the empty groups left out.
+export function contentGroups(artifacts) {
+  const by = Object.fromEntries(CONTENT_GROUPS.map((g) => [g, []]))
+  for (const a of arr(artifacts)) by[groupOf(a)].push(a)
+  return CONTENT_GROUPS.filter((g) => by[g].length).map((g) => ({ group: g, items: by[g] }))
+}
+// How far a piece was studied or checked (session.progress): { sections, done } of a module, { checked, done } of a
+// checklist; null when nothing was recorded.
+export function studyProgress(progress, root) {
+  const p = progress && typeof progress === 'object' ? progress : {}
+  const s = p.study && p.study[String(root)]
+  if (s) return { kind: 'study', n: arr(s.sections).length, done: !!s.done }
+  const c = p.checklists && p.checklists[String(root)]
+  if (c) return { kind: 'checklist', n: arr(c.checked).length, done: !!c.done }
+  return null
+}
+
+// --- the intelligence summary (session.assessment) ------------------------------------------------------------------------
+export const INTEL_STATUSES = ['confirmed', 'reported', 'inferred', 'unknown', 'conflict']
+export const intelStatus = (s) => (INTEL_STATUSES.includes(s) ? s : 'unknown')
+// The summary as the page reads it: every part there, whatever the server sent.
+export function assessmentOf(session) {
+  const a = session && session.assessment && typeof session.assessment === 'object' ? session.assessment : {}
+  return { madeAt: a.made_at || '', fromClaims: arr(a.from_claims), overview: arr(a.overview).filter((x) => x && typeof x === 'object'),
+    components: arr(a.components).filter((x) => x && typeof x === 'object'), unknown: arr(a.unknown).filter(Boolean) }
+}
+const timeOf = (s) => { const n = Date.parse(String(s || '').replace(' ', 'T')); return Number.isNaN(n) ? 0 : n }
+// Whether the summary is older than what the research found: none made while there are claims, or a claim (or its
+// correction) newer than it.
+export function summaryStale(assessment, claims) {
+  const list = arr(claims)
+  if (!list.length) return false
+  if (!assessment.madeAt) return true
+  const made = timeOf(assessment.madeAt)
+  return list.some((c) => timeOf(c.created_at) > made || (c.correction && timeOf(c.correction.at) > made))
+}
+// The parts of the round: the summary's components, or - before there is one - the kinds of question the round was
+// guessed to test (session.components), worded.
+export function roundParts(session) {
+  const a = assessmentOf(session)
+  if (a.components.length) return a.components.map((c) => ({ key: c.key || c.name, name: c.name || c.key || '', summary: c.summary || '', format: c.format || '', minutes: c.minutes ?? null, status: intelStatus(c.status), areas: arr(c.areas), claimIds: arr(c.claim_ids), generic: false }))
+  return arr(session && session.components).map((c) => ({ key: c, name: t('prep.component.' + c), summary: '', format: '', minutes: null, status: '', areas: [], claimIds: [], generic: true }))
+}
+
+// --- the retrospective ------------------------------------------------------------------------------------------------------
+// "What we knew before" beside "what happened": rows { key, before: [lines], after: [lines] } from the summary and the
+// plan (before) and the confirmed debrief (after) - side by side, nothing rewritten. A row with nothing on either side
+// is left out.
+export function compareRows(assessment, plan, debrief) {
+  const d = debrief || {}
+  const lines = (s) => String(s || '').split(/\n+/).map((x) => x.trim()).filter(Boolean)
+  const rows = [
+    { key: 'format', before: assessment.overview.map((o) => `${o.label || o.field}: ${o.value || '—'}`), after: lines(d.facts) },
+    { key: 'areas', before: assessment.components.map((c) => (arr(c.areas).length ? `${c.name}: ${arr(c.areas).join(', ')}` : c.name)).filter(Boolean), after: arr(d.topics).map(String) },
+    { key: 'unknown', before: assessment.unknown.map(String), after: lines(d.employer_said) },
+    { key: 'prep', before: planItems(plan).map((p) => p.title || ''), after: lines(d.advice) },
+  ]
+  return rows.filter((r) => r.before.length || r.after.length)
 }

@@ -147,7 +147,9 @@ def test_update_and_delete(app_env):
     got = sessions.update(sid, budget_minutes=90, notes="Revise Kafka", stage="system_design", components=["system_design", "sql"], level="mid",
                           plan=[{"title": "Read the brief", "minutes": 10, "done": True}, {"title": "Practise", "minutes": "20"}])
     assert got["budget_minutes"] == 90 and got["notes"] == "Revise Kafka" and got["stage"] == "system_design" and got["components"] == ["sql", "system_design"]
-    assert got["progress"] == {"done": 1, "total": 2} and got["plan"][1] == {"id": "t2", "title": "Practise", "why": "", "minutes": 20, "artifact_id": None, "done": False, "done_when": ""}
+    assert got["plan_progress"] == {"done": 1, "total": 2, "minutes": 30, "minutes_left": 20}
+    assert got["plan"][1] == {"id": "t2", "title": "Practise", "summary": "", "why": "", "minutes": 20, "artifact_id": None, "done": False, "done_when": "", "basis": "",
+                              "locked": False, "activity": None}
     assert got["prep_status"] == "in_progress"
     for bad in ({"stage": "lunch"}, {"budget_minutes": 1}, {"research": {}}, {"components": ["juggling"]}, {"due_at": "2030-01-01"}):
         with pytest.raises(ValueError):
@@ -200,7 +202,7 @@ def test_the_payload_of_a_session(app_env):
         s.add_all([PrepClaim(session_id=sid, topic="format", statement="30 minutes by phone", status="confirmed", source_id=src.id, quote="30 minutes", verified=True),
                    PrepArtifact(session_id=sid, kind="questions", title="Questions", body="Q1", answers="A1")])
     got = sessions.get(sid)
-    assert set(got) == {"session", "claims", "sources", "artifacts", "attempts", "failures", "experiences", "search"}
+    assert set(got) == {"session", "claims", "sources", "artifacts", "attempts", "practices", "failures", "experiences", "search"}
     assert got["claims"][0]["source"]["url"] == "https://initech.example/careers" and got["claims"][0]["verified"] is True
     assert "answers" not in got["artifacts"][0] and got["artifacts"][0]["has_answers"] is True
     assert got["experiences"] == [] and {"provider", "ready"} <= set(got["search"])

@@ -18,9 +18,11 @@ Nothing of the applicant's (name, mail, résumé, the invitation's text) goes in
 company, the role title, the stage and topic words. Practising or writing a debrief never moves the application's
 real stage - that stays with checkin.py and the mail.
 
-The modules: sessions.py (the sessions themselves, the hub, the guess of what a round is), search.py, research.py,
-materials.py, practice.py, experience.py. The tables are in models.py (PrepSession, PrepSource, PrepClaim,
-PrepArtifact, PrepAttempt, PrepExperience); the queue runs the four kinds of preparation work (prep_research,
+The modules: sessions.py (the sessions themselves, the hub, the guess of what a round is, typed pieces, progress and
+what to do next), content.py (what typed content and questions may hold, their check and score), questions.py (the
+question bank and its sets), search.py, research.py, materials.py, practice.py (free-text answers and practice runs
+through a set), experience.py. The tables are in models.py (PrepSession, PrepSource, PrepClaim, PrepArtifact,
+PrepQuestion, PrepPractice, PrepAttempt, PrepExperience); the queue runs the four kinds of preparation work (prep_research,
 prep_generate, prep_evaluate, prep_reflect) in a lane of their own (tasks.PREPARATION), so that they never hold up the
 filling of an application nor wait behind one.
 """
@@ -48,7 +50,19 @@ CLAIM_STATUSES = ("confirmed", "reported", "inferred", "unknown")
 ARTIFACT_KINDS = ("brief", "review", "questions", "deep_dive", "va_guide", "ask_back", "checklist")
 ATTEMPT_MODES = ("text", "timed", "va")
 REFLECTION_MODES = ("quick", "deep")
-GENERATE_WHAT = ("plan", "artifact", "regenerate")      # payload["what"] of a prep_generate task
+# payload["what"] of a prep_generate task: the plan, a piece, a piece again; the intelligence synthesis of the claims
+# (research.synthesize), a Markdown piece turned into typed content (convert.run), a help on one question or piece
+# (assist.run)
+GENERATE_WHAT = ("plan", "artifact", "regenerate", "synthesize", "convert", "assist")
+# what a task of the plan has the applicant do (plan item ``activity.type``); the first four are ticked by the program
+# when their work is done (sessions.sync_plan), the rest by the applicant
+ACTIVITY_TYPES = ("study", "practice", "mock", "checklist", "intel", "experience", "external", "custom")
+PRACTICE_MODES = ("learning", "mock")
+PRACTICE_STATES = ("active", "finished", "abandoned")
+ASSIST_ACTIONS = ("hint", "explain", "similar", "deepen", "examples", "more_practice", "analyse")
+# what the page offers to do next (sessions.next_action)
+NEXT_KINDS = ("research", "synthesize", "plan", "study", "practice", "mock", "checklist", "review", "done")
+LANGUAGES = ("", "zh", "en", "fr")       # of the study material / of practice; "" = the setting's, then the interface's
 SEARCH_PROVIDERS = ("auto", "model", "browser", "brave", "searxng")      # the setting prep.search.provider
 SEARCH_ENGINES = ("bing", "google")                                     # the setting prep.search.engine
 
@@ -78,3 +92,15 @@ def ref_attempt(attempt_id: int) -> str:
 
 def ref_experience(experience_id: int) -> str:
     return f"prep_experience:{int(experience_id)}"
+
+
+def ref_synthesize(session_id: int) -> str:
+    return f"prep:{int(session_id)}:synthesize"
+
+
+def ref_convert(artifact_id: int) -> str:
+    return f"prep_artifact:{int(artifact_id)}:convert"
+
+
+def ref_assist(action: str, target: str) -> str:
+    return f"prep_assist:{action}:{target}"

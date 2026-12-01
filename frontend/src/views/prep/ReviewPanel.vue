@@ -1,45 +1,25 @@
 <script setup>
 import { t as T } from '../../i18n/catalog'
-// The Review tab: the applicant's notes before the round; what their own earlier rounds taught ("from your last ...",
-// with why it is shown here); and, after the round, the debrief - a line or a longer account, which the AI drafts into
-// four parts that the applicant edits and confirms, choosing whether later rounds may use it. Nothing here moves the
-// application's stage.
+// The Review tab: after the round. The debrief - a line, or a longer account the AI drafts into four parts that the
+// applicant edits and confirms, choosing whether later rounds may use it - and, once it is confirmed, what was known
+// before the round (the summary, the plan) beside what happened (the debrief), read-only: nothing is rewritten.
+// Nothing here moves the application's stage. (The notes for the day are on the Overview tab.)
 import { computed, inject, ref, watch } from 'vue'
 import { api } from '../../api'
 import CardHead from '../../components/CardHead.vue'
 import DataState from '../../components/DataState.vue'
 import FormError from '../../components/FormError.vue'
 import Icon from '../../components/Icon.vue'
-import Trunc from '../../components/Trunc.vue'
 import ExperienceDrawer from './ExperienceDrawer.vue'
 import { dataState, useRefresh } from '../../data'
 import { useUnsaved } from '../../dirty'
-import { listed } from '../../i18n/format'
-import { ownDebrief, whyMatched } from '../../prep'
+import { assessmentOf, compareRows, ownDebrief } from '../../prep'
 import { run } from '../../ui'
 
 const ctx = inject('prep')
 const s = computed(() => ctx.data.session)
 const over = computed(() => ['to_review', 'done'].includes(s.value.prep_status) || ['to_review', 'done'].includes(s.value.status))
-
-// --- notes before the round ---------------------------------------------------------------------------------------------------
-const notes = ref(s.value.notes || '')
-let savedNotes = s.value.notes || ''
-watch(() => s.value.notes, (v) => { if (notes.value === savedNotes) notes.value = v || ''; savedNotes = v || '' })      // (read afresh: what is being typed stays)
-const notesDirty = () => notes.value !== savedNotes
-async function saveNotes() {
-  const r = await run(() => api.patch('/preparation/sessions/' + ctx.id, { notes: notes.value }), T('prep.notes.saved'), ctx.load, { form: 'prep-notes' })
-  if (r === false) return false
-  savedNotes = notes.value
-  return true
-}
-useUnsaved({ id: 'prep-notes', label: T('prep.notes.title'), dirty: notesDirty, save: saveNotes, discard: () => { notes.value = savedNotes }, scope: '/preparation/sessions/' + ctx.id + '/review' })
-
-// --- earlier rounds ---------------------------------------------------------------------------------------------------------
-const earlier = computed(() => ctx.data.experiences || [])
 const opened = ref(null)
-// (why it is shown here: what the server matched it on - experience.relevant)
-const whyOf = (e) => listed(whyMatched(e))
 
 // --- the debrief ------------------------------------------------------------------------------------------------------------
 const mine = ref(null)
@@ -78,31 +58,12 @@ async function confirm() {
   if ((await run(() => api.post(`/preparation/experiences/${mine.value.id}/confirm`, body), T('prep.debrief.confirmed'), async () => { await load(); await ctx.load() }, { form: 'prep-confirm' })) !== false) edit.value = null
 }
 useUnsaved({ id: 'prep-draft', label: T('prep.debrief.title'), dirty: () => !!edit.value && !!mine.value && !mine.value.confirmed, save: async () => (await confirm(), !edit.value), discard: () => {}, scope: '/preparation/sessions/' + ctx.id + '/review' })
+
+// --- before and after -------------------------------------------------------------------------------------------------------
+const rows = computed(() => (mine.value && mine.value.confirmed ? compareRows(assessmentOf(s.value), s.value.plan, mine.value) : []))
 </script>
 
 <template>
-  <div class="card">
-    <CardHead :title="$t('prep.notes.title')" :help="$t('prep.notes.help')" />
-    <textarea v-model="notes" class="prose" rows="5" maxlength="20000" :aria-label="$t('prep.notes.title')" :placeholder="$t('prep.notes.hint')"></textarea>
-    <FormError name="prep-notes" />
-    <div class="actions form-acts"><span v-if="notesDirty()" class="t-meta grow">{{ $t('prep.notes.unsaved') }}</span><span v-else class="grow"></span>
-      <button :disabled="!notesDirty()" @click="saveNotes">{{ $t('common.save') }}</button></div>
-  </div>
-
-  <div class="card">
-    <CardHead :title="$t('prep.earlier.title')" :help="$t('prep.earlier.help')" />
-    <p v-if="!earlier.length" class="t-secondary prep-empty-line">{{ $t('prep.earlier.none') }}</p>
-    <div v-else class="rows">
-      <div v-for="e in earlier" :key="e.id" class="r">
-        <div class="entity">
-          <div class="entity-1"><Trunc class="t-primary" :text="$t('prep.earlier.from', { stage: $t('prep.stage.' + (e.stage || 'other')), company: e.company || '—' })" /></div>
-          <Trunc as="div" class="t-secondary entity-2" :text="whyOf(e) || e.advice" />
-        </div>
-        <div class="end"><button class="ghost sm" aria-haspopup="dialog" @click="opened = e">{{ $t('prep.earlier.open') }}</button></div>
-      </div>
-    </div>
-  </div>
-
   <div class="card">
     <CardHead :title="$t('prep.debrief.title')" :help="$t('prep.debrief.help')" />
     <DataState :s="st" :what="$t('prep.debrief.what')" @retry="load" />
@@ -155,6 +116,30 @@ useUnsaved({ id: 'prep-draft', label: T('prep.debrief.title'), dirty: () => !!ed
         </form>
       </template>
     </template>
+  </div>
+
+  <!-- what was known before, beside what happened -->
+  <div v-if="mine && mine.confirmed" class="card">
+    <CardHead :title="$t('prep.retro.title')" :help="$t('prep.retro.help')" />
+    <p v-if="!rows.length" class="t-secondary prep-empty-line">{{ $t('prep.retro.none') }}</p>
+    <div v-else class="prep-cmp" role="table" :aria-label="$t('prep.retro.title')">
+      <div class="prep-cmp-row prep-cmp-head" role="row">
+        <span role="columnheader"></span>
+        <span role="columnheader">{{ $t('prep.retro.before') }}</span>
+        <span role="columnheader">{{ $t('prep.retro.after') }}</span>
+      </div>
+      <div v-for="r in rows" :key="r.key" class="prep-cmp-row" role="row">
+        <span role="rowheader" class="prep-cmp-k">{{ $t('prep.retro.row.' + r.key) }}</span>
+        <div role="cell">
+          <ul v-if="r.before.length" class="prep-cmp-list" data-notr><li v-for="(x, i) in r.before" :key="i">{{ x }}</li></ul>
+          <span v-else class="none">—</span>
+        </div>
+        <div role="cell">
+          <ul v-if="r.after.length" class="prep-cmp-list" data-notr><li v-for="(x, i) in r.after" :key="i">{{ x }}</li></ul>
+          <span v-else class="none">—</span>
+        </div>
+      </div>
+    </div>
   </div>
 
   <ExperienceDrawer v-if="opened" :key="opened.id" :exp="opened" @close="opened = null" @changed="(x) => { opened = x; load(); ctx.load() }" @deleted="() => { opened = null; load(); ctx.load() }" />

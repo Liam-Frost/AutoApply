@@ -1,12 +1,14 @@
 <script setup>
 import { t as T } from '../i18n/catalog'
-// One round being prepared for: who and what (company · role, the kind of round, its date as precise as it is known),
-// the time the applicant has, how far the plan is, the one thing to do now - and three tabs: Prepare (what is known
-// about the round, the research, the plan), Materials & practice, Review (notes before, the debrief after). The tab is
-// in the path; an artifact or an attempt can be opened by the address (?artifact=, ?attempt=).
+// One round being prepared for - the workspace. The head says who and what (company, role, the kind of round, its
+// date as precise as it is known), where the preparation stands, the time the applicant has, and ONE thing to do now
+// (the server's next step, sessions.next_action). Five tabs, the tab in the path: Overview (the next step, the plan's
+// progress, the round's parts, the key facts, earlier rounds, notes), Intelligence (the summary, the parts, the
+// research; every claim in a drawer), Plan (the learning path), Study & practice (the content and the practices),
+// Review (the debrief and what was known before beside what happened).
 //
 // Work that takes the model or the web is queued: while it is under way the page reads the session again every few
-// seconds until what was asked for is there (a plan, a new piece, an evaluation) - or says that it is taking long.
+// seconds until what was asked for is there (a plan, a new piece, a summary) - or says that it is taking long.
 import { computed, nextTick, provide, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
@@ -19,12 +21,13 @@ import PageHead from '../components/PageHead.vue'
 import Status from '../components/Status.vue'
 import Tabs from '../components/Tabs.vue'
 import Trunc from '../components/Trunc.vue'
-import PreparePanel from './prep/PreparePanel.vue'
-import MaterialsPanel from './prep/MaterialsPanel.vue'
+import OverviewPanel from './prep/OverviewPanel.vue'
+import IntelPanel from './prep/IntelPanel.vue'
+import PlanPanel from './prep/PlanPanel.vue'
+import StudyPanel from './prep/StudyPanel.vue'
 import ReviewPanel from './prep/ReviewPanel.vue'
 import { dataState, useRefresh } from '../data'
-import { listed } from '../i18n/format'
-import { failureText, mainAction, planTotals, researching, stageFamily, STAGES, statusTone, whenOf } from '../prep'
+import { activityOf, artifactFor, failureText, isAssessment, nextStep, planItems, researching, rootOf, stageFamily, STAGES, statusTone, whenOf } from '../prep'
 import { ask, run, toast } from '../ui'
 
 const props = defineProps({ id: { type: String, required: true } })
@@ -62,9 +65,10 @@ function settle(d) {
 
 // --- work that failed ----------------------------------------------------------------------------------------------------------
 // (hidden here by the applicant: for this page only - asking for it again takes it off the list anyway)
+const fkey = (f) => f.task_id + ':' + (f.kind || '') + ':' + (f.objective || '')
 const hidden = ref(new Set())
-const failures = computed(() => (data.value ? (data.value.failures || []).filter((f) => !hidden.value.has(f.task_id + ':' + (f.kind || '') + ':' + (f.objective || ''))) : []))
-const hide = (f) => { hidden.value = new Set([...hidden.value, f.task_id + ':' + (f.kind || '') + ':' + (f.objective || '')]) }
+const failures = computed(() => (data.value ? (data.value.failures || []).filter((f) => !hidden.value.has(fkey(f))) : []))
+const hide = (f) => { hidden.value = new Set([...hidden.value, fkey(f)]) }
 async function retry(f) {
   if (f.what === 'plan') return makePlan()
   if (f.what === 'artifact' || f.what === 'piece') {
@@ -85,51 +89,104 @@ async function retry(f) {
     if (r) expect('eval-' + f.attempt_id, T('prep.wait.evaluation'), (x) => (x.attempts || []).some((y) => y.id === f.attempt_id && (y.evaluations || []).length > n), r.task_id)
     return r
   }
+  if (f.what === 'synthesize') { hide(f); return synthesize() }
+  if (f.what === 'convert' && f.artifact_id) {
+    const r = await run(() => api.post(`/preparation/artifacts/${f.artifact_id}/convert`), T('prep.ws.converting'), load)
+    if (r) { hide(f); expect('convert-' + f.artifact_id, failureText(f, data.value.artifacts), (x) => x.artifacts.some((y) => y.replaces_id === f.artifact_id && y.ctype), r.task_id) }
+    return r
+  }
 }
 useRefresh(load, { every: 3000, when: () => !!data.value && (researching(data.value.session.research) || waits.value.length > 0) })
 watch(() => props.id, () => { data.value = null; waits.value = []; load() }, { immediate: true })
 
 // --- the tabs (in the path) --------------------------------------------------------------------------------------------------
-const TABS = ['prepare', 'materials', 'review']
-const tab = computed(() => (TABS.includes(route.params.tab) ? route.params.tab : 'prepare'))
+const TABS = ['overview', 'intel', 'plan', 'study', 'review']
+const tab = computed(() => (TABS.includes(route.params.tab) ? route.params.tab : 'overview'))
 const base = computed(() => '/preparation/sessions/' + props.id)
-function openTab(k, query) { router.push({ path: base.value + (k === 'prepare' ? '' : '/' + k), query: query || {} }) }
-const tabItems = computed(() => [
-  { id: 'prepare', label: T('prep.tab.prepare') },
-  { id: 'materials', label: T('prep.tab.materials'), count: data.value && data.value.artifacts.length ? data.value.artifacts.length : null },
-  { id: 'review', label: T('prep.tab.review') },
-])
-
-provide('prep', reactive({ data, load, expect, openTab, waits, id: computed(() => Number(props.id)) }))
-
-// --- the head --------------------------------------------------------------------------------------------------------------
-const when = computed(() => (s.value ? whenOf(s.value.due_at, s.value.date_only) : null))
-const totals = computed(() => (s.value ? planTotals(s.value.plan, s.value.budget_minutes) : null))
-// (not when it only leads to the tab that is open: there the tab's own form is the thing to do)
-const main = computed(() => {
-  const k = data.value ? mainAction(s.value, data.value.search) : ''
-  return (k === 'practise' && tab.value === 'materials') || (k === 'debrief' && tab.value === 'review') ? '' : k
+function openTab(k, query) { router.push({ path: base.value + (k === 'overview' ? '' : '/' + k), query: query || {} }) }
+const tabItems = computed(() => {
+  const d = data.value
+  const plan = d ? planItems(d.session.plan) : []
+  return [
+    { id: 'overview', label: T('prep.ws.tab.overview') },
+    { id: 'intel', label: T('prep.ws.tab.intel'), count: d && d.claims.length ? d.claims.length : null },
+    { id: 'plan', label: T('prep.ws.tab.plan'), count: plan.length ? `${plan.filter((p) => p.done).length}/${plan.length}` : null },
+    { id: 'study', label: T('prep.ws.tab.study'), count: d && d.artifacts.length ? d.artifacts.length : null },
+    { id: 'review', label: T('prep.ws.tab.review') },
+  ]
 })
-const MAIN = { research: 'prep.main.research', plan: 'prep.main.plan', practise: 'prep.main.practise', debrief: 'prep.main.debrief' }
-const planBefore = () => JSON.stringify((s.value && s.value.plan) || [])
-async function doMain() {
-  const k = main.value
-  if (k === 'research') return research('quick')
-  if (k === 'plan') return makePlan()
-  if (k === 'practise') return openTab('materials')
-  if (k === 'debrief') return openTab('review')
-}
-async function research(mode) {
-  const r = await run(() => api.post(`/preparation/sessions/${props.id}/research`, { mode }), T('prep.research.queued'), load)
-  return r
+
+// --- what the tabs ask for ---------------------------------------------------------------------------------------------------
+async function research(mode, focus = null) {
+  return run(() => api.post(`/preparation/sessions/${props.id}/research`, focus ? { mode, focus } : { mode }), T('prep.research.queued'), load)
 }
 async function makePlan() {
-  const was = planBefore()
+  const was = JSON.stringify((s.value && s.value.plan) || [])
   const r = await run(() => api.post(`/preparation/sessions/${props.id}/plan`), T('prep.plan.queued'), load)
   if (r) expect('plan', T('prep.wait.plan'), (d) => JSON.stringify(d.session.plan || []) !== was, r.task_id)
   return r
 }
-provide('prepActions', { research, makePlan })
+async function synthesize() {
+  const was = (s.value && s.value.assessment && s.value.assessment.made_at) || ''
+  const r = await run(() => api.post(`/preparation/sessions/${props.id}/synthesize`), T('prep.intel.synthQueued'), load)
+  if (r) expect('synth', T('prep.intel.synthWait'), (d) => !!(d.session.assessment && d.session.assessment.made_at && d.session.assessment.made_at !== was), r && r.task_id)
+  return r
+}
+// a piece opens in the study workspace (the current version of its family)
+function openLearn(root) {
+  const a = artifactFor(root, data.value && data.value.artifacts)
+  router.push(base.value + '/learn/' + (a ? a.id : root))
+}
+// practice of a set: the server resumes an open one of that set and mode, or starts one
+async function startPractice(root, mode = 'learning') {
+  const a = artifactFor(root, data.value && data.value.artifacts)
+  const p = await run(() => api.post(`/preparation/sets/${rootOf(a) ?? root}/practice`, { mode, session_id: Number(props.id) }), '', null)
+  if (p && (p.id || (p.practice && p.practice.id))) router.push(base.value + '/practice/' + (p.id || p.practice.id))
+}
+// what a plan item's activity opens
+function doActivity(item) {
+  const a = activityOf(item)
+  if (a.type === 'study' || a.type === 'checklist') return a.root ? openLearn(a.root) : openTab('study')
+  if (a.type === 'practice' || a.type === 'mock') return a.root ? startPractice(a.root, a.type === 'mock' ? 'mock' : 'learning') : openTab('study')
+  if (a.type === 'intel') return openTab('intel')
+  if (a.type === 'experience') return openTab('overview')
+  if (a.type === 'external' && a.url) return window.open(a.url, '_blank', 'noopener')
+  return openTab('plan')
+}
+async function tick(item, done) {
+  const next = planItems(s.value.plan).map((x) => (x.id === item.id ? { ...x, done } : x))
+  await run(() => api.patch('/preparation/sessions/' + props.id, { plan: next }), '', load)
+}
+
+provide('prep', reactive({ data, load, expect, openTab, waits, id: computed(() => Number(props.id)) }))
+provide('prepActions', { research, makePlan, synthesize, openLearn, startPractice, doActivity, tick, doNext: () => doNext() })
+
+// --- the head --------------------------------------------------------------------------------------------------------------
+const when = computed(() => (s.value ? whenOf(s.value.due_at, s.value.date_only) : null))
+const next = computed(() => (data.value ? nextStep(s.value, data.value.search) : null))
+// (not on the Overview, whose first card is that step with its button; nor when it only leads to the tab that is open:
+// there the tab's own controls are the thing to do)
+const main = computed(() => {
+  const n = next.value
+  if (!n || tab.value === 'overview') return ''
+  if ((n.kind === 'researching' || n.kind === 'synthesize') && tab.value === 'intel') return ''
+  if (n.kind === 'plan' && tab.value === 'plan') return ''
+  if (n.kind === 'review' && tab.value === 'review') return ''
+  if (n.kind === 'task' && tab.value === 'plan') return ''
+  return n.kind
+})
+async function doNext() {
+  const n = next.value
+  if (!n) return
+  if (n.kind === 'research') return data.value.search && data.value.search.ready ? research('quick') : openTab('intel')
+  if (n.kind === 'researching' || n.kind === 'synthesize') return n.kind === 'synthesize' ? synthesize() : openTab('intel')
+  if (n.kind === 'plan') return makePlan()
+  if (n.kind === 'review') return openTab('review')
+  if (n.item) return doActivity(n.item)
+  if (n.kind === 'study' || n.kind === 'checklist') return n.artifactId ? openLearn(n.artifactId) : openTab('study')
+  if (n.kind === 'practice' || n.kind === 'mock') return n.artifactId ? startPractice(n.artifactId, n.kind === 'mock' ? 'mock' : 'learning') : openTab('study')
+  return openTab('plan')
+}
 
 // budget: the minutes the applicant has, changed in place
 const budgetEdit = ref(null)
@@ -159,6 +216,7 @@ const menuItems = computed(() => {
   return [
     { id: 'round', label: T('prep.menu.round'), icon: 'edit' },
     ...(s.value.application_id ? [{ id: 'application', label: T('prep.row.openApplication'), icon: 'briefcase' }] : []),
+    ...(s.value.link ? [{ id: 'link', label: T('prep.session.itemLink'), icon: 'external' }] : []),
     ...(st_ !== 'done' && st_ !== 'archived' ? [{ id: 'done', label: T('prep.menu.done'), icon: 'check' }] : []),
     st_ === 'archived' || st_ === 'done' ? { id: 'active', label: T('prep.menu.reopen'), icon: 'refresh' } : { id: 'archive', label: T('prep.row.archive'), icon: 'inbox' },
     { divider: true },
@@ -168,6 +226,7 @@ const menuItems = computed(() => {
 async function onMenu(k) {
   if (k === 'round') return editRound()
   if (k === 'application') return router.push('/applications/' + s.value.application_id)
+  if (k === 'link') return window.open(s.value.link, '_blank', 'noopener')
   if (k === 'done' || k === 'archive' || k === 'active') {
     const status = k === 'archive' ? 'archived' : k
     return run(() => api.patch('/preparation/sessions/' + props.id, { status }), T('prep.statusSaved.' + k), load)
@@ -178,7 +237,6 @@ async function onMenu(k) {
     if ((await run(() => api.del('/preparation/sessions/' + props.id), T('prep.deleted'))) !== false) router.push('/preparation')
   }
 }
-const components = computed(() => (s.value && s.value.components.length ? listed(s.value.components.map((c) => T('prep.component.' + c))) : ''))
 </script>
 
 <template>
@@ -190,31 +248,24 @@ const components = computed(() => (s.value && s.value.components.length ? listed
           <router-link to="/preparation" class="app-back"><Icon name="back" />{{ $t('prep.back') }}</router-link>
           <Trunc v-if="s.company && s.role" class="app-job" :text="s.role" />
           <span class="tag ev-tag" :class="stageFamily(s.stage)">{{ $t('prep.stage.' + s.stage) }}</span>
-          <span v-if="when" class="meta" :class="{ 'warn-text': when.tone === 'warn' }">{{ when.primary }}<template v-if="s.date_only"> · {{ $t('prep.when.dayOnlyShort') }}</template> · {{ when.secondary }}</span>
+          <span v-if="when" class="meta atomic" :class="{ 'warn-text': when.tone === 'warn' }">{{ isAssessment(s.stage) ? $t('prep.ws.due', { when: when.primary }) : when.primary }}<template v-if="s.date_only"> · {{ $t('prep.when.dayOnlyShort') }}</template> · {{ when.secondary }}</span>
           <span v-else class="meta">{{ $t('prep.when.none') }}</span>
-          <a v-if="s.link" :href="s.link" target="_blank" rel="noopener" class="meta prep-link"><Icon name="external" />{{ $t('prep.session.itemLink') }}</a>
+          <Status :tone="statusTone(s.prep_status)" :label="$t('prep.status.' + s.prep_status)" />
+          <span v-if="budgetEdit === null" class="prep-budget">
+            <span class="t-secondary atomic">{{ $t('prep.budget.line', { n: s.budget_minutes }, s.budget_minutes) }}</span>
+            <IconButton icon="edit" size="sm" :label="$t('prep.budget.edit')" @click="editBudget" />
+          </span>
+          <form v-else class="prep-budget" @submit.prevent="saveBudget" @keydown.esc.stop="budgetEdit = null">
+            <input ref="budgetBox" v-model.number="budgetEdit" class="sm w-num" type="number" min="5" max="1440" step="5" :aria-label="$t('prep.budget.label')" />
+            <span class="t-secondary">{{ $t('prep.budget.unit') }}</span>
+            <button type="submit" class="sm">{{ $t('common.save') }}</button>
+            <button type="button" class="sm ghost" @click="budgetEdit = null">{{ $t('common.cancel') }}</button>
+          </form>
         </div>
       </template>
       <Menu :label="$t('prep.session.menu')" :items="menuItems" @pick="onMenu" />
-      <button v-if="main" class="primary" @click="doMain">{{ $t(MAIN[main]) }}</button>
+      <button v-if="main" class="primary" @click="doNext">{{ $t('prep.ws.next.' + main) }}</button>
     </PageHead>
-
-    <div class="prep-bar">
-      <Status :tone="statusTone(s.prep_status)" :label="$t('prep.status.' + s.prep_status)" />
-      <span v-if="totals.total" class="t-secondary atomic">{{ $t('prep.progress', { done: totals.done, total: totals.total }) }}</span>
-      <span v-if="components" class="t-secondary prep-comps"><Trunc :text="$t('prep.session.tests', { what: components })" /></span>
-      <span class="grow"></span>
-      <span v-if="budgetEdit === null" class="prep-budget">
-        <span class="t-secondary atomic">{{ $t('prep.budget.line', { n: s.budget_minutes }, s.budget_minutes) }}</span>
-        <IconButton icon="edit" size="sm" :label="$t('prep.budget.edit')" @click="editBudget" />
-      </span>
-      <form v-else class="prep-budget" @submit.prevent="saveBudget" @keydown.esc.stop="budgetEdit = null">
-        <input ref="budgetBox" v-model.number="budgetEdit" class="sm w-num" type="number" min="5" max="1440" step="5" :aria-label="$t('prep.budget.label')" />
-        <span class="t-secondary">{{ $t('prep.budget.unit') }}</span>
-        <button type="submit" class="sm">{{ $t('common.save') }}</button>
-        <button type="button" class="sm ghost" @click="budgetEdit = null">{{ $t('common.cancel') }}</button>
-      </form>
-    </div>
     <FormError name="prep-budget" />
 
     <div v-if="roundEdit" class="card">
@@ -234,7 +285,7 @@ const components = computed(() => (s.value && s.value.components.length ? listed
       <div v-for="w in waits" :key="w.id" class="prep-wait"><span class="spin" aria-hidden="true"></span>{{ w.text }}</div>
     </div>
     <ul v-if="failures.length" class="prep-fails" :aria-label="$t('prep.fail.label')">
-      <li v-for="f in failures" :key="f.task_id + ':' + (f.kind || '') + ':' + (f.objective || '')" class="callout warn" role="alert">
+      <li v-for="f in failures" :key="fkey(f)" class="callout warn" role="alert">
         <Icon name="alert" />
         <div class="grow">
           <b>{{ failureText(f, data.artifacts) }}</b>
@@ -248,8 +299,10 @@ const components = computed(() => (s.value && s.value.components.length ? listed
 
     <Tabs id="prep-tabs" class="app-tabs" :model-value="tab" :label="$t('prep.session.tabsLabel')" :items="tabItems" controls="prep-panel" @update:model-value="openTab" />
     <section id="prep-panel" role="tabpanel" :aria-labelledby="'prep-tabs-' + tab">
-      <PreparePanel v-if="tab === 'prepare'" />
-      <MaterialsPanel v-else-if="tab === 'materials'" />
+      <OverviewPanel v-if="tab === 'overview'" :next="next" />
+      <IntelPanel v-else-if="tab === 'intel'" />
+      <PlanPanel v-else-if="tab === 'plan'" />
+      <StudyPanel v-else-if="tab === 'study'" />
       <ReviewPanel v-else />
     </section>
   </template>

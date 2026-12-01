@@ -168,7 +168,14 @@ def _prep_research(t: Task) -> dict[str, Any]:
     from .prep import research, sessions
 
     sid = int(t.payload["session_id"])
+    focus = t.payload.get("focus")
     try:
+        if focus:       # (a research of one part: the research must take it - else it would quietly research everything)
+            import inspect
+
+            if "focus" not in inspect.signature(research.run).parameters:
+                raise RuntimeError("a research of one part is not there yet (prep.research.run(focus=...))")
+            return research.run(sid, str(t.payload.get("mode") or "quick"), focus=focus)
         return research.run(sid, str(t.payload.get("mode") or "quick"))
     except Exception as e:
         try:
@@ -181,10 +188,29 @@ def _prep_research(t: Task) -> dict[str, Any]:
         raise
 
 
+def _prep_part(module: str, name: str) -> Any:
+    """A function of a part of the preparation that may not be written yet: a task that needs it fails saying so (and
+    can be run again once it is there) instead of failing on an import."""
+    import importlib
+
+    try:
+        mod = importlib.import_module(f".prep.{module}", __package__)
+    except ModuleNotFoundError as e:
+        if e.name != f"{__package__}.prep.{module}":
+            raise
+        mod = None
+    fn = getattr(mod, name, None) if mod is not None else None
+    if fn is None:
+        raise RuntimeError(f"this part of the preparation is not there yet (prep.{module}.{name})")
+    return fn
+
+
 @handler("prep_generate")
 def _prep_generate(t: Task) -> dict[str, Any]:
     """Preparation material (prep/materials.py): payload["what"] is "plan" {session_id}, "artifact" {session_id, kind,
-    objective} or "regenerate" {artifact_id}."""
+    objective} or "regenerate" {artifact_id}; "synthesize" {session_id} (research.synthesize: what the claims add up
+    to), "convert" {artifact_id} (convert.run: a Markdown piece made typed), "assist" {action, question_id |
+    artifact_id | attempt_id, session_id} (assist.run)."""
     from .prep import materials
 
     p, what = t.payload or {}, str((t.payload or {}).get("what") or "")
@@ -194,6 +220,12 @@ def _prep_generate(t: Task) -> dict[str, Any]:
         return materials.generate(int(p["session_id"]), str(p["kind"]), str(p.get("objective") or ""))
     if what == "regenerate":
         return materials.regenerate(int(p["artifact_id"]))
+    if what == "synthesize":
+        return _prep_part("research", "synthesize")(int(p["session_id"]))
+    if what == "convert":
+        return _prep_part("convert", "run")(int(p["artifact_id"]))
+    if what == "assist":
+        return _prep_part("assist", "run")({k: v for k, v in p.items() if k != "what"})
     raise ValueError(f"prep_generate: unknown what {what!r}")
 
 
