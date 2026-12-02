@@ -1,0 +1,17 @@
+{
+  "docs/workflow/templates/ACCEPTANCE_TESTS.md": "97dad68b89bbcaab05c4b387c5a7ea08389026464e3bb6e86c691b3108c7d1fd",
+  "docs/workflow/templates/ADR.md": "d3cc9a2e3662863b9911b7a86ed76fe75b8dbc1db2d90ecb105baa201c5d2b5a",
+  "docs/workflow/templates/REQUIREMENTS.md": "d748f994f03fd5507ae55d9dc3da36b1e5e0ce5585b204554577474fb7bae570",
+  "docs/workflow/templates/ci-example.yml": "55a9c1862467fbf7ecbb86f4a172e6cb40b2dd079c1f1c615ab82d16583cd527",
+  "docs/workflow/templates/decision-brief.md": "e3d2cc57382400bb26dd646a706c5ce6ba0a159c7f0304052b4d178586d8fd59",
+  "docs/workflow/templates/iteration/brief.md": "56e84a2feff86b23b9cce48b1809e424dcf99b8f3ac1539e645284d93a6d9186",
+  "docs/workflow/templates/iteration/contract.md": "da411bd244e04933584d0fce7d7856792a443bc5c59277c240cf1184b2af8752",
+  "docs/workflow/templates/iteration/decisions.md": "a73e1ed97e509d19ebada77568384c45365ebb995359de8c886aae0aec351988",
+  "docs/workflow/templates/iteration/gap-scan.md": "56f2812013020b19a3f49ccc6472d6454988bbf4251ab1ce13ddbfbc5ec9b9ae",
+  "docs/workflow/templates/iteration/review.md": "90685601ab353b82adabf74650fe459c152a5c3de9dc7ff0df24f82e6b92c00e",
+  "docs/workflow/templates/iteration/state.md": "4308f5d36b1b9fcda4102842503fb6b3b6bb40d0388d999321a17c2b72fb64d7",
+  "docs/workflow/templates/pull-request.md": "776294dbafe6937c38fa594edfe61d28324ccfc6cd80f7d71f5696a6bcfa1007",
+  "docs/workflow/templates/release.md": "bceaf91fc066fe8c791c8c2eecdc27fd6340d0315bce2122b0c70299e3e6cef1",
+  "docs/workflow/templates/review-report.md": "73ab7da028a4ef98708455d96717bddae1e3202422b792689d56b8260c5fbe3d",
+  "docs/workflow/templates/smoke-checklist.md": "8ce36c54b5d7c1da4fe09726a56d4a82d781b54936e16bcacafd02b901530da9"
+}

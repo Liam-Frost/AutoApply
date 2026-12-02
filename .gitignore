@@ -17,3 +17,6 @@ dist-release/
 
 # development notes of the first user: kept locally, never published
 docs/private/
+
+# Workflow: local, per-checkout bookkeeping
+.workflow/

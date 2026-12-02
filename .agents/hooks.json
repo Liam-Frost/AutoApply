@@ -1,0 +1,36 @@
+{
+  "workflow": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node scripts/workflow/hook.mjs antigravity session-start"
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "write_to_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node scripts/workflow/hook.mjs antigravity pre-edit"
+          }
+        ]
+      },
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node scripts/workflow/hook.mjs antigravity pre-shell"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node scripts/workflow/hook.mjs antigravity stop"
+      }
+    ]
+  }
+}

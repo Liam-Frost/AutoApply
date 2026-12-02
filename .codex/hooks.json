@@ -1,0 +1,54 @@
+{
+  "description": "Lifecycle hooks. The workflow entries call scripts/workflow/hook.mjs.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact|fork",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$(git rev-parse --show-toplevel)/scripts/workflow/hook.mjs\" codex session-start",
+            "commandWindows": "node -e \"const { execFileSync } = require('node:child_process'); const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim(); const script = require('node:path').join(root, 'scripts/workflow/hook.mjs'); execFileSync(process.execPath, [script, 'codex', 'session-start'], { stdio: 'inherit' });\"",
+            "statusMessage": "Loading workflow snapshot"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "apply_patch|Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$(git rev-parse --show-toplevel)/scripts/workflow/hook.mjs\" codex pre-edit",
+            "commandWindows": "node -e \"const { execFileSync } = require('node:child_process'); const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim(); const script = require('node:path').join(root, 'scripts/workflow/hook.mjs'); execFileSync(process.execPath, [script, 'codex', 'pre-edit'], { stdio: 'inherit' });\"",
+            "statusMessage": "Checking decision tier"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$(git rev-parse --show-toplevel)/scripts/workflow/hook.mjs\" codex pre-shell",
+            "commandWindows": "node -e \"const { execFileSync } = require('node:child_process'); const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim(); const script = require('node:path').join(root, 'scripts/workflow/hook.mjs'); execFileSync(process.execPath, [script, 'codex', 'pre-shell'], { stdio: 'inherit' });\"",
+            "statusMessage": "Checking command"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$(git rev-parse --show-toplevel)/scripts/workflow/hook.mjs\" codex stop",
+            "commandWindows": "node -e \"const { execFileSync } = require('node:child_process'); const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim(); const script = require('node:path').join(root, 'scripts/workflow/hook.mjs'); execFileSync(process.execPath, [script, 'codex', 'stop'], { stdio: 'inherit' });\"",
+            "statusMessage": "Checking iteration state"
+          }
+        ]
+      }
+    ]
+  }
+}

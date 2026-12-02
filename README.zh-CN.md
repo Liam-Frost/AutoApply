@@ -274,3 +274,5 @@ cd AutoApply
 界面里包含未经修改的 [noVNC](https://github.com/novnc/noVNC)（MPL 2.0），用来显示虚拟屏幕；它的源代码在上面的地址。
 
 各招聘网站的使用条款由你自己负责遵守。这个程序是用你自己的信息填写你自己的申请；它不是替别人投递或批量投递的工具。
+
+本项目使用 [Vibe Coding Workflow](https://github.com/Liam-Frost/Vibe_Coding_Workflow) 开发。
