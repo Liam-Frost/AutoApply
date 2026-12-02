@@ -10,7 +10,7 @@ import { findRoot, collectDecisions, collectAdrs } from './lib/core.mjs';
 
 export const INDEX_REL = 'docs/governance/DECISION_INDEX.md';
 
-const cell = (v) => String(v ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ').trim();
+const cell = (v) => String(v ?? '').replace(/[\\|]/g, '\\$&').replace(/\r?\n/g, ' ').trim();
 
 export function renderIndex(root) {
   const decisions = collectDecisions(root).sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id));

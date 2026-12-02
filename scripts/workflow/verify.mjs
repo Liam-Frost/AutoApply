@@ -37,12 +37,19 @@ export function runChecks(root, checks) {
   });
 }
 
+function codeBlock(text) {
+  let fenceLength = 3;
+  for (const match of text.matchAll(/`+/g)) fenceLength = Math.max(fenceLength, match[0].length + 1);
+  const fence = '`'.repeat(fenceLength);
+  return [fence, text, fence];
+}
+
 export function renderReport(title, results) {
-  const lines = [`## Verification: ${title}`, '', '| Check | Command | Result | Seconds |', '|---|---|---|---|'];
-  for (const r of results) lines.push(`| ${r.id} | \`${r.cmd.replace(/\|/g, '\\|')}\` | ${r.ok ? 'pass' : `FAIL (exit ${r.code})`} | ${r.seconds} |`);
+  const lines = [`## Verification: ${title}`, '', '| Check | Result | Seconds |', '|---|---|---|'];
+  for (const r of results) lines.push(`| ${r.id} | ${r.ok ? 'pass' : `FAIL (exit ${r.code})`} | ${r.seconds} |`);
   for (const r of results) {
-    if (!r.output) continue;
-    lines.push('', `### ${r.id} ${r.ok ? '(last lines)' : '(failure output)'}`, '', '```', r.output, '```');
+    lines.push('', `### ${r.id}`, '', ...codeBlock(r.cmd));
+    if (r.output) lines.push('', r.ok ? 'Last lines' : 'Failure output', '', ...codeBlock(r.output));
   }
   return lines.join('\n');
 }

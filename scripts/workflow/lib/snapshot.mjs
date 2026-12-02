@@ -11,12 +11,22 @@ import { hookStatus } from '../install-git-hooks.mjs';
 
 const WEEK_MS = 7 * 24 * 3600 * 1000;
 
+function stripHtmlComments(text) {
+  // Removing one comment can join the surrounding text into a new comment opener.
+  let previous;
+  do {
+    previous = text;
+    text = text.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
+  } while (text !== previous);
+  return text;
+}
+
 /** Text between every `<!-- wf:NAME:start -->` / `<!-- wf:NAME:end -->` pair, with HTML comments removed. */
 export function extractMarked(text, name) {
   const re = new RegExp(`<!--\\s*wf:${name}:start\\s*-->([\\s\\S]*?)<!--\\s*wf:${name}:end\\s*-->`, 'g');
   const parts = [];
   let m;
-  while ((m = re.exec(text || ''))) parts.push(m[1].replace(/<!--[\s\S]*?-->/g, ''));
+  while ((m = re.exec(text || ''))) parts.push(stripHtmlComments(m[1]));
   return parts.join('\n');
 }
 
@@ -26,8 +36,7 @@ const isPlaceholder = (line) => /^\s*[-*]\s*\[[^\]]*\]\s*$/.test(line) || /^\s*[
 const isHeading = (line) => /^#{1,6}\s/.test(line);
 
 export function meaningfulLines(text, max) {
-  const kept = text
-    .replace(/<!--[\s\S]*?-->/g, '')
+  const kept = stripHtmlComments(text)
     .split(/\r?\n/)
     .map((l) => l.trimEnd())
     .filter((l) => l.trim() && l.trim() !== '---' && !/^\s*[-*]\s*$/.test(l) && !isPlaceholder(l));
