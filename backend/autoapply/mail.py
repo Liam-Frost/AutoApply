@@ -804,7 +804,7 @@ def link(message_id: str, application_ids: list[int], *, by: str = "user") -> in
             _asked(app_id, title, category, event, summary, asks, message_id)
         _tell(lambda: notify.send("status_update", messages.mail_update(category, title, summary, event=event), ref=f"application:{app_id}", tag=category))
     notify.close_todos("mail_unmatched", f"mail:{message_id}")
-    log.info("mail %s linked to application(s) %s (%s)", message_id[:12], application_ids, by)
+    log.info("mail linked to %d application(s)", len(application_ids))
     if by != "thread" and thread and len(application_ids) == 1:
         # the other mails of the conversation that nobody could place are about the same application
         with db.session() as s:
