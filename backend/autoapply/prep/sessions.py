@@ -57,9 +57,13 @@ ROUND_STAGES = {
 
 def _round_calendar(s: Any, round_id: int, at: datetime | None = None) -> Todo | None:
     at = at or clock.now()
-    items = [t for t in s.query(Todo).filter(Todo.round_id == round_id, Todo.kind == "followup", Todo.status != "dismissed")
-             if (t.payload or {}).get("category") in EVENT_FOLLOWUPS and not (t.payload or {}).get("cancelled")
-             and not (t.payload or {}).get("tracking_only")]
+    items = []
+    for t in s.query(Todo).filter(Todo.round_id == round_id, Todo.kind.in_(("followup", "note")), Todo.status != "dismissed"):
+        p = t.payload or {}
+        if (p.get("category") in EVENT_FOLLOWUPS or p.get("recruitment_event") in ("meeting", "deadline")) and (
+            not p.get("cancelled") and p.get("recruitment_event_status") not in ("cancelled", "superseded") and not p.get("tracking_only")
+        ):
+            items.append(t)
     future = [t for t in items if t.due_at is not None and t.due_at >= at and t.status == "open"]
     if future:
         return min(future, key=lambda t: (t.due_at, t.id))
@@ -418,9 +422,11 @@ def hub() -> dict[str, Any]:
         for hiring_round in s.query(RecruitmentRound).order_by(RecruitmentRound.id):
             if hiring_round.id in made_rounds or hiring_round.type not in ROUND_STAGES or not _round_active(s, hiring_round):
                 continue
-            if hiring_round.execution_status == "unknown":
-                continue
             todo = _round_calendar(s, hiring_round.id, at)
+            if hiring_round.execution_status == "unknown" and (
+                todo is None or todo.status != "open" or todo.due_at is None or _confirmation_due(todo, at)
+            ):
+                continue
             p = (todo.payload or {}) if todo is not None else {}
             if todo is not None and todo.due_at is not None and todo.due_at < at - RECENT:
                 continue

@@ -1118,6 +1118,8 @@ def prepare_recruitment_round(application_id: int, round_id: int) -> dict[str, A
 
 @app.post("/api/applications/{application_id}/recruitment-end")
 def end_recruitment(application_id: int, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    from sqlalchemy import text
+
     from .. import lifecycle
 
     status = body.get("status")
@@ -1125,6 +1127,8 @@ def end_recruitment(application_id: int, body: dict[str, Any] = Body(...)) -> di
     if status not in ("accepted", "closed") or not isinstance(reason, str) or len(reason) > 4000:
         raise HTTPException(422, T("server.recruitment.invalidClosure"))
     with db.session() as s:
+        # Serialize with task claims so a queued application cannot start during closure.
+        s.execute(text("BEGIN IMMEDIATE"))
         application = _404(s.get(Application, application_id))
         if status == "accepted" and application.status != "offer":
             raise HTTPException(422, T("server.recruitment.invalidClosure"))
@@ -1132,7 +1136,10 @@ def end_recruitment(application_id: int, body: dict[str, Any] = Body(...)) -> di
             raise HTTPException(422, T("server.recruitment.invalidClosure"))
         application.recruitment_end = status
         application.recruitment_end_reason = reason.strip()
-        lifecycle.end_recruitment(s, application)
+        try:
+            lifecycle.end_recruitment(s, application)
+        except lifecycle.RecruitmentRunActive as exc:
+            raise HTTPException(409, T("server.recruitment.activeRun")) from exc
     return get_application(application_id)
 
 

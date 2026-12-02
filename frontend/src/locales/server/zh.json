@@ -1042,6 +1042,7 @@
  "server.quota.weeklyAllowance": "每周额度",
  "server.quota.weeklyAllowanceOpus": "每周额度（Opus）",
  "server.quota.weeklyAllowanceSonnet": "每周额度（Sonnet）",
+ "server.recruitment.activeRun": "请先停止正在进行的投递任务，再关闭招聘流程。",
  "server.recruitment.invalidChange": "请检查轮次信息后重试。",
  "server.recruitment.invalidClosure": "请检查招聘状态和结束原因。",
  "server.recruitment.invalidEvent": "请检查日程的日期、时间和时区。",

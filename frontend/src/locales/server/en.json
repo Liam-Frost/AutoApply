@@ -1042,6 +1042,7 @@
  "server.quota.weeklyAllowance": "Weekly quota",
  "server.quota.weeklyAllowanceOpus": "Weekly quota (Opus)",
  "server.quota.weeklyAllowanceSonnet": "Weekly quota (Sonnet)",
+ "server.recruitment.activeRun": "Stop the application run before closing recruitment.",
  "server.recruitment.invalidChange": "Check the round details and try again.",
  "server.recruitment.invalidClosure": "Check the recruitment status and closure reason.",
  "server.recruitment.invalidEvent": "Check the event date, time and time zone.",

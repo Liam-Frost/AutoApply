@@ -407,11 +407,16 @@ def schedule_defaults(todo_id: int) -> None:
         alarms.give_defaults(f"todo:{todo_id}", category, due, all_day)
 
 
-def _stop_actions(s: Any, items: list[Todo]) -> None:
+def _stop_actions(s: Any, items: list[Todo], *, round_id: int | None = None) -> None:
     refs = []
     for t in items:
-        t.status, t.done_at, t.snoozed_until = "done", now(), None
-        t.payload = {**(t.payload or {}), "recruitment_inactive": True}
+        t.status, t.done_at = "done", now()
+        p = {**(t.payload or {}), "recruitment_inactive": True}
+        if round_id is None:
+            t.snoozed_until = None
+        else:
+            p["recruitment_suspended_by_round"] = round_id
+        t.payload = p
         refs.extend((t.ref, f"todo:{t.id}", f"alarm:todo:{t.id}"))
     if refs:
         for n in s.query(Notification).filter(Notification.ref.in_(refs), Notification.held == 1):
@@ -436,8 +441,21 @@ def _stop_auto_preparation(s: Any, sessions: dict[int, PrepSession]) -> None:
 
 def suspend_round(s: Any, round_id: int) -> None:
     """Stop pending actions and automatic research while retaining actual event status and history."""
-    _stop_actions(s, s.query(Todo).filter(Todo.round_id == round_id, Todo.status == "open", Todo.kind.in_((KIND, "checkin", "note"))).all())
+    _stop_actions(s, s.query(Todo).filter(Todo.round_id == round_id, Todo.status == "open", Todo.kind.in_((KIND, "checkin", "note"))).all(),
+                  round_id=round_id)
     _stop_auto_preparation(s, {row.id: row for row in s.query(PrepSession).filter(PrepSession.round_id == round_id)})
+
+
+def resume_round(s: Any, round_id: int) -> None:
+    """Restore actions closed by this round, preserving independent event outcomes."""
+    for item in s.query(Todo).filter_by(round_id=round_id, status="done"):
+        p = dict(item.payload or {})
+        if (p.get("recruitment_suspended_by_round") != round_id or p.get("cancelled")
+                or p.get("recruitment_event_status") in {"cancelled", "completed", "superseded"}):
+            continue
+        p.pop("recruitment_suspended_by_round")
+        p.pop("recruitment_inactive", None)
+        item.status, item.done_at, item.payload = "open", None, p
 
 
 def stop_recruitment(s: Any, application_id: int) -> None:

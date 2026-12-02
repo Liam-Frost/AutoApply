@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from . import clock
-from .models import MailEvent, PrepExperience, PrepSession, RecruitmentAudit, RecruitmentRound, Todo, now
+from .models import Application, MailEvent, PrepExperience, PrepSession, RecruitmentAudit, RecruitmentRound, Todo, now
 
 TYPES = (
     "online_assessment", "video_assessment", "recruiter_screening", "technical_interview",
@@ -18,6 +18,7 @@ TERMINAL = {"accepted", "rejected", "withdrawn", "closed"}
 EXECUTIONS = {"unknown", "invited", "awaiting_scheduling", "scheduled", "pending", "in_progress", "completed", "cancelled", "missed"}
 OUTCOMES = {"unknown", "pending_feedback", "passed", "failed", "not_applicable"}
 INACTIVE = {"cancelled", "missed"}
+FINAL_OUTCOMES = {"passed", "failed"}
 DATE_FIELDS = ("invited_at", "started_at", "completed_at", "outcome_recorded_at")
 EDITABLE = ("type", "name", "round_number", "number_source", "sequence", "priority", "execution_status", "outcome", "note", *DATE_FIELDS)
 
@@ -145,11 +146,15 @@ def update(s, row, *, source="user", at=None, revision=None, source_mail_id=None
         row.updated_at = _utc(now())
         s.flush()
         audit(s, row, "updated", source=source, at=at, before=before, after=after, source_mail_id=source_mail_id)
-        if (before["execution_status"] != after["execution_status"] and row.execution_status in INACTIVE | {"completed"}
-                or before["outcome"] != after["outcome"] and row.outcome in {"passed", "failed"}):
+        stopped_before = before["execution_status"] in INACTIVE | {"completed"} or before["outcome"] in FINAL_OUTCOMES
+        stopped_after = row.execution_status in INACTIVE | {"completed"} or row.outcome in FINAL_OUTCOMES
+        if stopped_before != stopped_after:
             from . import reminders
 
-            reminders.suspend_round(s, row.id)
+            if stopped_after:
+                reminders.suspend_round(s, row.id)
+            elif (application := s.get(Application, row.application_id)) is not None and lifecycle_of(application) not in TERMINAL:
+                reminders.resume_round(s, row.id)
     return row
 
 
@@ -174,7 +179,8 @@ def event_json(todo, *, applicant_zone=None):
     all_day = bool(p.get("date_only"))
     input_date = _event_input(todo.due_at, original_zone_for_input, applicant_zone, all_day)
     input_end = _event_input(p.get("end_at"), original_zone_for_input, applicant_zone, all_day)
-    return {"id": todo.id, "kind": category, "status": p.get("recruitment_event_status") or todo.status,
+    status = "cancelled" if p.get("cancelled") else p.get("recruitment_event_status") or todo.status
+    return {"id": todo.id, "kind": category, "status": status,
             "start_at": _iso(todo.due_at) if meeting else None, "end_at": p.get("end_at") or None,
             "due_at": _iso(todo.due_at) if not meeting else None, "timezone": p.get("original_timezone") or p.get("due_zone") or None,
             "original_time": p.get("original_time") or p.get("due_said") or None, "original_end": p.get("original_end") or None,
@@ -261,7 +267,8 @@ def context(s, application_id=None):
             todos[row.round_id].append(row)
         for rid, mid in s.query(MailEvent.round_id, MailEvent.message_id).filter(MailEvent.round_id.in_(ids)).order_by(MailEvent.id):
             mails[rid].append(mid)
-        for prep in s.query(PrepSession).filter(PrepSession.round_id.in_(ids)).order_by(PrepSession.id.desc()):
+        # Match the canonical session used by the Calendar and Preparation entry points.
+        for prep in s.query(PrepSession).filter(PrepSession.round_id.in_(ids)).order_by(PrepSession.id):
             preps.setdefault(prep.round_id, prep)
         if preps:
             reviewed = {sid for (sid,) in s.query(PrepExperience.session_id).filter(

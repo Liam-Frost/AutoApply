@@ -121,10 +121,17 @@ def withdraw(application_id: int) -> dict[str, int]:
     return closed
 
 
+class RecruitmentRunActive(ValueError):
+    """Recruitment closure must wait for the application run to stop."""
+
+
 def end_recruitment(s: Any, a: Application) -> None:
     """Stop actions and queued work after an explicit recruitment closure."""
     from . import reminders
 
+    refs, _, _ = _refs(a)
+    if any(t.ref.split(":manual")[0] in refs for t in s.query(Task).filter(Task.kind.in_(WORK), Task.status == "running")):
+        raise RecruitmentRunActive
     reminders.stop_recruitment(s, a.id)
     _close_waiting(s, a)
     for draft in a.drafts:

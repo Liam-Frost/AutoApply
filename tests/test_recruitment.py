@@ -3,7 +3,7 @@ from datetime import datetime
 from fastapi.testclient import TestClient
 
 from autoapply import db, lifecycle, recruitment
-from autoapply.models import Application, Job, MailEvent, PrepSession, RecruitmentRound, Todo
+from autoapply.models import Application, Job, MailEvent, PrepSession, RecruitmentRound, Task, Todo
 from autoapply.recruitment_migration import backfill
 
 
@@ -78,6 +78,38 @@ def test_temporal_status_does_not_complete_a_round(app_env):
         assert projection["actions"][0]["type"] == "confirm_completion"
         assert projection["rounds"][0]["execution_status"] == "scheduled"
         assert projection["rounds"][0]["outcome"] == "unknown"
+
+
+def test_backfilled_cancellation_stays_cancelled_and_does_not_require_confirmation(app_env):
+    aid = application("interview")
+    with db.session() as s:
+        s.add(Todo(kind="followup", status="done", due_at=datetime(2025, 1, 1, 9),
+                   payload={"category": "interview", "application_id": aid, "cancelled": True}))
+    backfill()
+    with db.session() as s:
+        _, projection = recruitment.overview(s.get(Application, aid), recruitment.context(s), at=datetime(2025, 1, 2))
+        assert projection["rounds"][0]["events"][0]["status"] == "cancelled"
+        assert not projection["actions"]
+
+
+def test_closing_recruitment_requires_the_active_application_run_to_finish(app_env):
+    from autoapply.api.main import app
+
+    aid = application("executing")
+    with db.session() as s:
+        a = s.get(Application, aid)
+        t = Task(kind="apply", ref=f"job:{a.job_id}", status="running")
+        s.add(t)
+        s.flush()
+        task_id = t.id
+    client = TestClient(app)
+    path = f"/api/applications/{aid}/recruitment-end"
+    body = {"status": "closed", "reason": "The position was closed"}
+    assert client.post(path, json=body).status_code == 409
+    with db.session() as s:
+        assert s.get(Application, aid).recruitment_end is None
+        s.get(Task, task_id).status = "cancelled"
+    assert client.post(path, json=body).json()["lifecycle"] == "closed"
 
 
 def test_backfill_counts_every_existing_round_without_a_migration_key(app_env):

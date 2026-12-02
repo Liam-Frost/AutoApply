@@ -1,9 +1,10 @@
 """Shared recruitment identity across calendars, preparation, follow-ups and analytics."""
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
-from autoapply import agenda, analytics, checkin, db, ics, recruitment, reminders
+from autoapply import agenda, analytics, applications, checkin, clock, db, ics, recruitment, reminders
 from autoapply.models import Application, Job, PrepSession, RecruitmentRound, Todo
 from autoapply.prep import experience, sessions
+from autoapply.recruitment_migration import backfill
 
 
 def _application():
@@ -15,6 +16,62 @@ def _application():
         s.add(application)
         s.flush()
         return application.id
+
+
+def test_manual_record_and_migrated_upcoming_event_are_available_for_preparation(app_env):
+    aid = _application()
+    day = (clock.today() + timedelta(days=2)).isoformat()
+    manual = applications.outcome(aid, status="interview", day=day, at="10:15")
+    round_id = manual["recruitment"]["rounds"][0]["id"]
+    event_id = manual["recruitment"]["rounds"][0]["events"][0]["id"]
+    preparation = sessions.create(round_id=round_id)
+    assert preparation["due_at"] == f"{day}T10:15"
+    assert preparation["todo_id"] == event_id
+    with db.session() as s:
+        todo = Todo(kind="followup", status="open", due_at=datetime.fromisoformat(f"{day}T12:00"),
+                    payload={"category": "assessment", "application_id": aid})
+        s.add(todo)
+        s.flush()
+        todo_id = todo.id
+    backfill()
+    hub_row = next(row for row in sessions.hub()["rows"] if row["todo_id"] == todo_id)
+    assert hub_row["session_id"] is None and hub_row["due_at"] == f"{day}T12:00"
+    with db.session() as s:
+        assert s.get(RecruitmentRound, hub_row["round_id"]).execution_status == "unknown"
+
+
+def test_correcting_a_round_restores_only_its_suspended_actions(app_env):
+    aid = _application()
+    with db.session() as s:
+        hiring_round = recruitment.create(s, s.get(Application, aid), type="technical_interview", execution_status="scheduled")
+        event = reminders.schedule_round(s, hiring_round, start="2033-03-04T09:00")
+        cancelled = reminders.schedule_round(s, hiring_round, start="2033-03-04T10:00")
+        reminders.schedule_round(s, hiring_round, todo_id=cancelled.id, status="cancelled")
+        recruitment.update(s, hiring_round, execution_status="completed")
+        assert event.status == "done" and event.payload["recruitment_inactive"]
+        recruitment.update(s, hiring_round, execution_status="scheduled", outcome="unknown")
+        assert event.status == "open" and not event.payload.get("recruitment_inactive")
+        assert cancelled.status == "done" and recruitment.event_json(cancelled)["status"] == "cancelled"
+
+
+def test_reassigned_event_and_pipeline_choose_the_same_preparation_session(app_env):
+    aid = _application()
+    with db.session() as s:
+        application = s.get(Application, aid)
+        first = recruitment.create(s, application, type="technical_interview", execution_status="scheduled")
+        second = recruitment.create(s, application, type="technical_interview", execution_status="scheduled")
+        incoming = reminders.schedule_round(s, second, start="2033-03-04T10:00")
+        first_id, second_id, event_id = first.id, second.id, incoming.id
+    original = sessions.create(round_id=first_id)
+    moved = sessions.create(round_id=second_id)
+    with db.session() as s:
+        recruitment.reassign(s, s.get(RecruitmentRound, first_id), event_ids=[event_id])
+    with db.session() as s:
+        _, projection = recruitment.overview(s.get(Application, aid), recruitment.context(s))
+        projected = next(row for row in projection["rounds"] if row["id"] == first_id)
+        assert projected["preparation"]["id"] == original["id"]
+        assert s.get(PrepSession, moved["id"]).round_id == first_id
+    assert sessions.for_todo(event_id)["id"] == sessions.create(round_id=first_id)["id"] == original["id"]
 
 
 def test_parallel_rounds_own_their_preparation_and_calendar(app_env):
