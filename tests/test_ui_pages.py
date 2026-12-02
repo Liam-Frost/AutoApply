@@ -765,3 +765,95 @@ def test_the_changelog_opens_folded_one_release_at_a_time_and_keeps_the_full_not
     page = site.go("/about/changelog", reload=True)      # a refresh: everything folded again
     assert page.evaluate(OPEN_ROWS) == []
     site.go("/about")      # (the next test starts where a person would)
+
+
+def test_parallel_rounds_in_list_and_pipeline(site):
+    """Parallel rounds fit in one row, and a user's confirmed completion remains separate from the outcome."""
+    aid = site.app_id(ui_data.CJK_COMPANY, "interview")
+    path = f"/api/applications/{aid}/rounds"
+    site.api(path, {"type": "online_assessment", "round_number": 2, "name": "Work simulation", "execution_status": "pending"})
+    site.api(path, {"type": "video_assessment", "round_number": 1, "execution_status": "completed"})
+    page = site.go("/applications?group=progress", reload=True)
+    cell = page.locator(".recruitment-cell-name").filter(has_text="Work simulation")
+    cell.get_by_role("button", name="Other active rounds").click()
+    popover = page.get_by_role("dialog", name="Other active rounds")
+    popover.get_by_text("Video assessment", exact=False).wait_for()
+    popover.get_by_role("link", name="Recruitment pipeline").click()
+    pipeline = page.locator(".recruitment-pipeline")
+    current = pipeline.locator(".recruitment-node").filter(has_text="Work simulation")
+    current.get_by_role("button", name="Manage round").click()
+    page.get_by_role("menuitem", name="Mark as completed").click()
+    current.get_by_text("Completed", exact=False).wait_for()
+    current.get_by_text("Awaiting feedback", exact=False).wait_for()
+    assert "Passed" not in current.inner_text()
+    pipeline.get_by_role("button", name="Add round").focus()
+    page.keyboard.press("Enter")
+    page.locator("#recruitment-round-form").get_by_text("Round type").wait_for()
+
+
+def test_manual_interview_schedule_and_outcome_through_the_browser(site):
+    """Editing a real calendar item keeps the round and its preparation, with execution and outcome recorded separately."""
+    from datetime import date, timedelta
+
+    aid = site.app_id(ui_data.CJK_COMPANY, "interview")
+    url = f"/applications/{aid}#pipeline"
+    path = f"/api/applications/{aid}"
+    title = "QA Manual Technical Interview"
+    day = date.today() + timedelta(days=2)
+    page = site.go(url, width=1024, reload=True)
+    pipeline = page.locator(".recruitment-pipeline")
+    pipeline.get_by_role("button", name="Add round", exact=True).click()
+    form = page.locator("#recruitment-round-form")
+    form.get_by_role("combobox").first.click()
+    page.get_by_role("option", name="Technical interview", exact=True).click()
+    form.get_by_label("Custom name").fill(title)
+    form.get_by_label("Start time").fill(f"{day}T10:30")
+    form.get_by_label("End time").fill(f"{day}T11:30")
+    date_controls = form.locator("input[type=datetime-local]").evaluate_all("""inputs => inputs.map(input => {
+      const r = input.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom];
+    })""")
+    assert len(date_controls) == 3
+    assert all(right <= a or b <= left or bottom <= t or z <= top
+               for i, (left, top, right, bottom) in enumerate(date_controls)
+               for a, t, b, z in date_controls[i + 1:])
+    page.get_by_role("dialog", name="Add round").get_by_role("button", name="Save", exact=True).click()
+    node = pipeline.locator(".recruitment-node").filter(has_text=title)
+    node.get_by_text("Scheduled", exact=False).wait_for()
+
+    def facts():
+        return next(r for r in site.api(path)["recruitment"]["rounds"] if r["name"] == title)
+
+    before = facts()
+    action = pipeline.locator("li.recruitment-node-links").filter(has_text=title)
+    action.get_by_role("button", name="Start preparation", exact=True).click()
+    page.locator("#prep-panel").wait_for()
+    prep_id = facts()["preparation"]["id"]
+
+    page = site.go(url, width=1024)
+    node.get_by_role("button", name="Edit schedule").click()
+    page.get_by_role("menuitem", name="Edit schedule", exact=True).click()
+    assert form.get_by_label("Start time").input_value() == f"{day}T10:30"
+    form.get_by_label("Start time").fill(f"{day}T14:30")
+    form.get_by_label("End time").fill(f"{day}T15:30")
+    page.get_by_role("dialog", name="Edit schedule").get_by_role("button", name="Save", exact=True).click()
+    form.wait_for(state="hidden")
+    updated = facts()
+    assert (updated["id"], updated["events"][0]["id"], updated["preparation"]["id"]) == (before["id"], before["events"][0]["id"], prep_id)
+    assert updated["events"][0]["start_at"].startswith(f"{day}T14:30")
+
+    node.get_by_role("link", name="View calendar", exact=True).click()
+    event = page.locator(".cal-panel")
+    event.get_by_role("link", name="Recruitment pipeline", exact=True).click()
+    node.get_by_role("button", name="Manage round").click()
+    page.get_by_role("menuitem", name="Mark as completed").click()
+    node.get_by_text("Awaiting feedback", exact=False).wait_for()
+    assert facts()["outcome"] == "pending_feedback"
+
+    node.get_by_role("button", name="Manage round").click()
+    page.get_by_role("menuitem", name="Record outcome", exact=True).click()
+    form.get_by_role("combobox").click()
+    page.get_by_role("option", name="Passed", exact=True).click()
+    page.get_by_role("dialog", name="Record outcome").get_by_role("button", name="Save", exact=True).click()
+    node.get_by_text("Completed", exact=False).wait_for()
+    node.get_by_text("Passed", exact=False).wait_for()
+    assert (facts()["execution_status"], facts()["outcome"]) == ("completed", "passed")

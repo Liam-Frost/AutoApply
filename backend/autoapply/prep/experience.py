@@ -22,8 +22,8 @@ import logging
 import re
 from typing import Any
 
-from .. import db, llm
-from ..models import PrepExperience, PrepSession, Task, now
+from .. import db, llm, recruitment
+from ..models import PrepExperience, PrepSession, RecruitmentRound, Task, now
 from . import REFLECTION_MODES, ROLE_FAMILIES, STAGES, prompts
 from .sessions import experience_json
 
@@ -185,7 +185,14 @@ def confirm(experience_id: int, **fields: Any) -> dict[str, Any]:
             if not text:
                 raise ValueError("an experience needs at least what happened")
             e.facts = text[:TEXT_MAX]
+        first_confirmation = e.confirmed_at is None
         e.confirmed_at = now()
+        if first_confirmation and e.session_id:
+            session = s.get(PrepSession, e.session_id)
+            hiring_round = s.get(RecruitmentRound, session.round_id) if session is not None and session.round_id else None
+            if hiring_round is not None:
+                recruitment.audit(s, hiring_round, "retrospective_recorded", source="user", at=e.confirmed_at,
+                                  after={"session_id": session.id, "experience_id": e.id})
         return experience_json(e)
 
 

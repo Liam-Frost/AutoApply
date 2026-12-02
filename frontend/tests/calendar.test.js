@@ -92,6 +92,15 @@ describe('a crowded day on the month grid', () => {
   it('an empty day is empty', () => { expect(plan([], 3, now)).toEqual({ top: [], deadlines: [], rest: [], more: 0 }) })
 })
 
+it('keeps suspended recruitment events as records and out of upcoming interview counts', () => {
+  const at = '2026-11-25T15:00'
+  const open = item('interview', at, { round_id: 10, reminders_active: true })
+  const suspended = item('interview', at, { round_id: 20, reminders_active: false, event_status: 'scheduled' })
+  const confirmed = item('interview', at, { round_id: 30, reminders_active: false, event_status: 'completed', done: true })
+  expect([status(open, now), status(suspended, now), status(confirmed, now)]).toEqual(['open', 'record', 'done'])
+  expect(summary([open, suspended, confirmed], now)).toMatchObject({ interviews: 1, next: open })
+})
+
 describe("the week's time grid", () => {
   it('puts what meets side by side and what does not in one column', () => {
     const a = item('interview', '2026-11-24T10:00')

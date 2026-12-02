@@ -191,7 +191,7 @@ def _invitation(s: Any, row: PrepSession) -> tuple[dict[str, Any] | None, list[d
     """What the invitation itself says: (its source, its claims [{topic, statement, quote, said_on}], a short summary
     for the model). From the mail event (subject, summary, what it asks) and the calendar item (its date, title, body,
     links) - nothing is fetched."""
-    t = s.get(Todo, row.todo_id) if row.todo_id else None
+    due, _, t = sessions._when(s, row)
     p = dict(t.payload or {}) if t is not None else {}
     mid = row.message_id or str(p.get("message_id") or "") or None
     m = s.query(MailEvent).filter_by(message_id=mid).first() if mid else None
@@ -204,7 +204,6 @@ def _invitation(s: Any, row: PrepSession) -> tuple[dict[str, Any] | None, list[d
     said_on = m.received_at.date().isoformat() if m is not None and m.received_at else ""
     claims: list[dict[str, Any]] = []
     category = str(p.get("category") or (m.category if m is not None else "") or "")
-    due = t.due_at if t is not None and t.due_at else row.due_at
     due_text = str(asks.get("due_text") or p.get("due_text") or "").strip()
     if due is not None or due_text:
         when = (due.strftime("%Y-%m-%d") if (p.get("date_only") or p.get("all_day") or row.date_only) else due.strftime("%Y-%m-%d %H:%M")) if due else ""

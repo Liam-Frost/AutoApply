@@ -25,6 +25,7 @@ const s = computed(() => d.value.session)
 const nextTitle = computed(() => {
   const n = props.next
   if (!n) return ''
+  if (n.kind === 'confirm_completion') return T('recruitment.time.completion_unconfirmed')
   return n.item && n.item.title ? n.item.title : T('prep.ws.nextWhat.' + n.kind)
 })
 const nextWhy = computed(() => (props.next && props.next.item ? props.next.item.summary || props.next.item.why || '' : ''))
@@ -73,7 +74,7 @@ useUnsaved({ id: 'prep-notes', label: T('prep.notes.title'), dirty: notesDirty, 
               <Trunc v-if="nextWhy" as="div" class="t-secondary small" :text="nextWhy" :lines="2" data-notr />
             </div>
             <span v-if="next.minutes" class="t-secondary num atomic">{{ $t('prep.plan.min', { n: next.minutes }, next.minutes) }}</span>
-            <button class="primary" @click="acts.doNext()">{{ $t('prep.ws.next.' + next.kind) }}</button>
+            <button class="primary" @click="acts.doNext()">{{ $t(next.kind === 'confirm_completion' ? 'recruitment.action.confirm_completion' : 'prep.ws.next.' + next.kind) }}</button>
           </div>
         </template>
         <p v-else class="t-secondary prep-empty-line">{{ $t('prep.ws.nothingNext') }}</p>

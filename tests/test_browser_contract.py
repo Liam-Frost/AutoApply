@@ -177,6 +177,7 @@ def test_the_mouse_events_and_what_is_far_down_the_page(page):
     page.mouse.click(at[0], at[1])
     assert _state(page, "count_state") == "3"
     page.locator("#hover").hover()
+    page.wait_for_function("() => Number(document.getElementById('hover_state').textContent) >= 1", timeout=5000)
     assert int(_state(page, "hover_state")) >= 1
     far = page.locator("#far")
     assert page.evaluate("() => document.getElementById('far').getBoundingClientRect().top > innerHeight")      # not on the screen yet

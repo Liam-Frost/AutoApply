@@ -59,7 +59,7 @@ export const actionTab = (a) => (a === 'debrief' ? 'review' : '')
 export function filterRows(rows, { q = '', stage = '', status = '' } = {}) {
   const needle = q.trim().toLowerCase()
   return rows.filter((r) => (!stage || r.stage === stage) && (!status || r.prep_status === status)
-    && (!needle || `${r.company || ''} ${r.role || ''}`.toLowerCase().includes(needle)))
+    && (!needle || `${r.company || ''} ${r.role || ''} ${r.round_name || ''} ${r.round_number || ''}`.toLowerCase().includes(needle)))
 }
 
 // --- what is known about the round ----------------------------------------------------------------------------------------
@@ -248,12 +248,13 @@ export function hubTabOf(row) {
 export const TAB_STATUSES = { active: ['to_research', 'researching', 'in_progress'], review: ['to_review'], archived: ['done', 'archived'] }
 
 // The kinds of the next step the server names (sessions.next_action.kind).
-export const NEXT_KINDS = ['research', 'synthesize', 'plan', 'study', 'practice', 'mock', 'checklist', 'review', 'done']
+export const NEXT_KINDS = ['research', 'synthesize', 'plan', 'study', 'practice', 'mock', 'checklist', 'review', 'confirm_completion', 'done']
 
 // The one button of a hub row: { key (its words: prep.hub.act.<key>), tab (where it leads in the workspace), kind,
 // artifactId }. A round without a session is started; otherwise the server's next step leads, and without it the
 // older rule (nextAction) does.
 export function rowAction(row) {
+  if (row.next_action?.kind === 'confirm_completion') return { key: 'confirm_completion', tab: '', kind: 'confirm_completion' }
   if (!row.session_id) return { key: 'start', tab: '', kind: '' }
   const n = row.next_action
   if (n && NEXT_KINDS.includes(n.kind)) {
