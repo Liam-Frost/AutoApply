@@ -1,21 +1,16 @@
-"""After an interview or an assessment: did it happen, and how did it go?
+"""Ask whether a recently elapsed interview or assessment took place.
 
-An interview or an assessment from an employer's mail is an item of the calendar alone (models.EVENT_FOLLOWUPS). Its
-time passed, and nothing asked whether it took place - the application stayed where it was, and how it went was
-nowhere (2026-11-26, the owner: "once the date of an assessment or an interview has passed, a card that asks me whether
-I did it, which then moves the application on - and lets me say how it went"). So, once its time is past - an
-interview an hour after it began, an assessment at its deadline - a card asks: done, or not; and how it felt (well, so-so,
-badly), with a word of the applicant's own. The answer is kept with the calendar item (``payload["checkin"]``), shown on
-the application's time line, and moves the application on to that stage when it was not there yet. Items that were
-already over before the card existed (read back from old mail) are not asked about: the card is for what just happened.
+The date alone supplies no completion evidence. The applicant's answer is stored with the occurrence and shown
+on the application timeline. For a linked recruitment round, only current, attributable answers can update
+execution. Older standalone calendar cards retain their application-stage behavior.
 """
 from __future__ import annotations
 
 from datetime import datetime, timedelta
 from typing import Any
 
-from . import clock, db, lifecycle, notify
-from .models import EVENT_FOLLOWUPS, RANK, Application, Todo, now
+from . import clock, db, lifecycle, notify, recruitment
+from .models import EVENT_FOLLOWUPS, RANK, Application, RecruitmentRound, Todo, now
 
 KIND = "checkin"
 AFTER = {"interview": timedelta(hours=1), "assessment": timedelta(0)}      # how long after its time the card comes
@@ -28,20 +23,32 @@ def ask_due(at: datetime | None = None) -> int:
     here = at or clock.now()
     made = 0
     with db.session() as s:
-        items = [(t.id, t.title, dict(t.payload or {}), t.due_at) for t in s.query(Todo).filter(Todo.kind == "followup", Todo.status != "dismissed", Todo.due_at.isnot(None))]
-    for tid, title, p, due in items:
+        items = [(t.id, t.title, dict(t.payload or {}), t.due_at, t.round_id) for t in s.query(Todo).filter(Todo.kind == "followup", Todo.status != "dismissed", Todo.due_at.isnot(None))]
+    for tid, title, p, due, round_id in items:
         wait = AFTER.get(str(p.get("category") or ""))
         when = due.isoformat(timespec="minutes")      # (this occurrence: a new date is asked about again)
-        if wait is None or p.get("cancelled") or p.get("checkin_asked") == when or (p.get("checkin") or {}).get("for") == when:
+        if (wait is None or p.get("cancelled") or p.get("recruitment_inactive") or p.get("tracking_only")
+                or p.get("recruitment_event_status") == "completed" or p.get("checkin_asked") == when
+                or (p.get("checkin") or {}).get("for") == when):
             continue
         # a whole day (the mail gave a date, no time): once that day is over; else an hour after an interview began,
         # at an assessment's deadline
-        end = due + timedelta(days=1) if p.get("date_only") or p.get("all_day") else due + wait
+        end_at = p.get("end_at")
+        end = (due + timedelta(days=1) if p.get("date_only") or p.get("all_day")
+               else datetime.fromisoformat(end_at) if end_at else due + wait)
         if not (end <= here <= end + RECENT):
             continue
-        notify.add_todo(KIND, title, body="", ref=f"{KIND}:{tid}", payload={"item_id": tid, "category": p["category"], "application_id": p.get("application_id"), "for": when})
+        with db.session() as s:
+            hiring_round = s.get(RecruitmentRound, round_id) if round_id is not None else None
+            a = s.get(Application, hiring_round.application_id) if hiring_round is not None else None
+            if (hiring_round is not None and hiring_round.execution_status in (recruitment.INACTIVE | {"completed"})
+                    or a is not None and recruitment.lifecycle_of(a, has_rounds=True) in recruitment.TERMINAL):
+                continue
+        card_id = notify.add_todo(KIND, title, body="", ref=f"{KIND}:{tid}", payload={"item_id": tid, "category": p["category"], "application_id": p.get("application_id"), "for": when})
         with db.session() as s:
             t = s.get(Todo, tid)
+            if (card := s.get(Todo, card_id)) is not None:
+                card.round_id = round_id
             t.payload = {**(t.payload or {}), "checkin_asked": when}
         made += 1
     return made
@@ -72,7 +79,23 @@ def answer(card_id: int, *, done: bool, feeling: str = "", note: str = "") -> di
             item.status, item.done_at = "done", now()
         moved = False
         app_id = (item.payload or {}).get("application_id") or p.get("application_id")
-        if done and app_id:
+        if item.round_id and asked == current and not (item.payload or {}).get("cancelled"):
+            hiring_round = s.get(RecruitmentRound, item.round_id)
+            a = s.get(Application, hiring_round.application_id) if hiring_round is not None else None
+            if (hiring_round is not None and a is not None and recruitment.lifecycle_of(a, has_rounds=True) not in recruitment.TERMINAL
+                    and hiring_round.execution_status not in (recruitment.INACTIVE | {"completed"})):
+                item.payload = {**(item.payload or {}), "recruitment_event_status": "completed" if done else "missed"}
+                if not done and item.status == "open":
+                    item.status, item.done_at = "done", now()
+                siblings = [t for t in s.query(Todo).filter(Todo.round_id == item.round_id, Todo.id != item.id, Todo.kind == "followup")
+                            if t.due_at is not None and not (t.payload or {}).get("tracking_only") and not (t.payload or {}).get("cancelled")]
+                if done and all((t.payload or {}).get("recruitment_event_status") == "completed" for t in siblings):
+                    recruitment.update(s, hiring_round, source="user", execution_status="completed")
+                    moved = True
+                elif not done and not siblings:
+                    recruitment.update(s, hiring_round, source="user", execution_status="missed")
+                    moved = True
+        if done and app_id and item.round_id is None:
             a = s.get(Application, int(app_id))
             if a is not None and cat in RANK and RANK.get(a.status, 0) < RANK[cat]:
                 moved = lifecycle.move(a, cat, source="user")
@@ -83,7 +106,12 @@ def answer(card_id: int, *, done: bool, feeling: str = "", note: str = "") -> di
             # else made on demand from the calendar item; nothing is made here)
             from .models import PrepSession
 
-            prep = s.query(PrepSession.id).filter((PrepSession.todo_id == item.id) | (PrepSession.key == f"todo:{item.id}")).order_by(PrepSession.id).first()
+            query = s.query(PrepSession.id)
+            if item.round_id:
+                query = query.filter(PrepSession.round_id == item.round_id)
+            else:
+                query = query.filter((PrepSession.todo_id == item.id) | (PrepSession.key == f"todo:{item.id}"))
+            prep = query.order_by(PrepSession.id).first()
             out["session_id"] = prep[0] if prep is not None else None
             out["todo_id"] = item.id
     return out

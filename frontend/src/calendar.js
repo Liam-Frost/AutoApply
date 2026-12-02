@@ -79,6 +79,7 @@ function endOf(x) {
 // closed (a deadline that has passed) · record (what happened, the program's own work)
 export function status(x, now = new Date()) {
   if (x.done) return 'done'
+  if (x.round_id && x.reminders_active === false) return 'record'
   if (RECORDS.includes(x.kind)) return 'record'
   const ended = endOf(x) <= now
   if (x.kind === 'deadline') return x.state === 'sent' || x.state === 'progressed' ? 'applied' : ended ? 'closed' : 'open'

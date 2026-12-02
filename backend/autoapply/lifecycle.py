@@ -87,6 +87,8 @@ def closed_to_work(app: Application | None) -> str:
     Submit was pressed and whether it went out is not known yet. Said in the applicant's words."""
     if app is None:
         return ""
+    if app.recruitment_end == "closed":
+        return T("server.lifecycle.youDecidedNotTo")
     if app.status in SENT:
         return T("server.lifecycle.thisApplicationIsAlready", p0=LABEL.get(app.status, app.status))
     if app.status == UNKNOWN:
@@ -106,6 +108,9 @@ def withdraw(application_id: int) -> dict[str, int]:
         a = s.get(Application, application_id)
         if a is None or a.status != "withdrawn":
             return closed
+        from . import reminders
+
+        reminders.stop_recruitment(s, a.id)
         closed.update(_close_waiting(s, a))
         for d in a.drafts:
             if d.review_status in ("pending", "approved"):
@@ -114,6 +119,24 @@ def withdraw(application_id: int) -> dict[str, int]:
     if any(closed.values()):
         log.info("application %s was withdrawn: closed %s", application_id, closed)
     return closed
+
+
+class RecruitmentRunActive(ValueError):
+    """Recruitment closure must wait for the application run to stop."""
+
+
+def end_recruitment(s: Any, a: Application) -> None:
+    """Stop actions and queued work after an explicit recruitment closure."""
+    from . import reminders
+
+    refs, _, _ = _refs(a)
+    if any(t.ref.split(":manual")[0] in refs for t in s.query(Task).filter(Task.kind.in_(WORK), Task.status == "running")):
+        raise RecruitmentRunActive
+    reminders.stop_recruitment(s, a.id)
+    _close_waiting(s, a)
+    for draft in a.drafts:
+        if draft.review_status in ("pending", "approved"):
+            draft.review_status = "closed"
 
 
 def not_applying(job: Any, *, source: str = "user") -> bool:
@@ -203,6 +226,10 @@ def settle(application_id: int) -> dict[str, int]:
         # was sent at an unknown time keeps no date: giving it "now" once dated 59 old applications to one afternoon.)
         if job is not None and job.status not in ("applied", "closed"):
             job.status = "applied"
+        if a.status == "rejected":
+            from . import reminders
+
+            reminders.stop_recruitment(s, a.id)
         closed.update(_close_waiting(s, a))
         for d in a.drafts:
             if d.review_status == "pending":      # nothing is left to approve

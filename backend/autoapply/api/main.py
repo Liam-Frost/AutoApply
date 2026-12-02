@@ -1023,6 +1023,148 @@ def get_application(application_id: int) -> dict[str, Any]:
     return out
 
 
+@app.post("/api/applications/{application_id}/rounds")
+@app.patch("/api/applications/{application_id}/rounds/{round_id}")
+def save_recruitment_round(application_id: int, body: dict[str, Any] = Body(...), round_id: int | None = None) -> dict[str, Any]:
+    from sqlalchemy import text
+    from sqlalchemy.orm.exc import StaleDataError
+
+    from .. import recruitment, reminders
+    from ..models import RecruitmentRound
+
+    event_id = None
+    try:
+        with db.session() as s:
+            s.execute(text("BEGIN IMMEDIATE"))
+            application = _404(s.get(Application, application_id))
+            fields = {k: body[k] for k in recruitment.EDITABLE if k in body}
+            event = body.get("event")
+            if event is not None and not isinstance(event, dict):
+                raise ValueError("invalid event")
+            scheduling = event and any(event.get(k) for k in ("start_at", "due_at"))
+            if round_id is None:
+                if scheduling and "execution_status" not in fields:
+                    fields["execution_status"] = "pending" if event.get("due_at") else "scheduled"
+                if "type" not in fields:
+                    raise ValueError("missing type")
+                row = recruitment.create(s, application, **fields)
+            else:
+                row = _404(s.get(RecruitmentRound, round_id))
+                if row.application_id != application_id:
+                    raise HTTPException(404, "not found")
+                revision = body.get("revision")
+                if type(revision) is not int:
+                    raise ValueError("missing revision")
+                if scheduling and "execution_status" not in fields and row.execution_status in {
+                    "unknown", "invited", "awaiting_scheduling", "scheduled", "pending", "cancelled",
+                }:
+                    fields["execution_status"] = "pending" if event.get("due_at") else "scheduled"
+                recruitment.update(s, row, revision=revision, **fields)
+            if event:
+                existing = s.get(Todo, event["id"]) if type(event.get("id")) is int else None
+                before = recruitment.event_json(existing) if existing else None
+                try:
+                    item = reminders.schedule_round(s, row, start=event.get("start_at"), end=event.get("end_at"),
+                                                    deadline=event.get("due_at"), original_timezone=event.get("timezone") or "",
+                                                    todo_id=event.get("id"), status=event.get("status"))
+                except ValueError as e:
+                    raise HTTPException(422, T("server.recruitment.invalidEvent")) from e
+                after = recruitment.event_json(item)
+                if row.execution_status in recruitment.INACTIVE | {"completed"} or row.outcome in {"passed", "failed"}:
+                    reminders.suspend_round(s, row.id)
+                event_id = item.id if item.status == "open" else None
+                if event.get("status") == "cancelled" and row.execution_status == "scheduled":
+                    others = s.query(Todo).filter_by(round_id=row.id, kind="followup", status="open").all()
+                    if not any(t.due_at and not (t.payload or {}).get("tracking_only") for t in others):
+                        recruitment.update(s, row, execution_status="awaiting_scheduling")
+                if before != after:
+                    row.user_edited_at = row.updated_at = recruitment._utc(recruitment.now())
+                    change = "event_cancelled" if event.get("status") == "cancelled" else "rescheduled" if before else "scheduled"
+                    recruitment.audit(s, row, change, source="user", before=before, after=after)
+            mail_ids = body.get("mail_ids", [])
+            event_ids = body.get("move_event_ids", [])
+            preparation_id = body.get("preparation_id")
+            if not isinstance(mail_ids, list) or not all(isinstance(mid, str) for mid in mail_ids):
+                raise ValueError("invalid mail references")
+            if not isinstance(event_ids, list) or not all(type(event_id) is int for event_id in event_ids):
+                raise ValueError("invalid calendar references")
+            if preparation_id is not None and type(preparation_id) is not int:
+                raise ValueError("invalid preparation reference")
+            if mail_ids or event_ids or preparation_id is not None:
+                recruitment.reassign(s, row, mail_ids=mail_ids, event_ids=event_ids, preparation_id=preparation_id)
+            rid = row.id
+    except (recruitment.RevisionConflict, StaleDataError) as e:
+        raise HTTPException(409, T("server.recruitment.roundChanged")) from e
+    except (TypeError, ValueError) as e:
+        raise HTTPException(422, T("server.recruitment.invalidChange")) from e
+    except KeyError as e:
+        raise HTTPException(404, "not found") from e
+    if event_id is not None:
+        reminders.schedule_defaults(event_id)
+    return {**get_application(application_id), "round_id": rid}
+
+
+@app.post("/api/applications/{application_id}/rounds/{round_id}/preparation")
+def prepare_recruitment_round(application_id: int, round_id: int) -> dict[str, Any]:
+    from ..models import RecruitmentRound
+    from ..prep import sessions
+
+    with db.session() as s:
+        row = _404(s.get(RecruitmentRound, round_id))
+        if row.application_id != application_id:
+            raise HTTPException(404, "not found")
+    return _prep(sessions.create, round_id=round_id)
+
+
+@app.post("/api/applications/{application_id}/recruitment-end")
+def end_recruitment(application_id: int, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    from sqlalchemy import text
+
+    from .. import lifecycle
+
+    status = body.get("status")
+    reason = body.get("reason") or ""
+    if status not in ("accepted", "closed") or not isinstance(reason, str) or len(reason) > 4000:
+        raise HTTPException(422, T("server.recruitment.invalidClosure"))
+    with db.session() as s:
+        # Serialize with task claims so a queued application cannot start during closure.
+        s.execute(text("BEGIN IMMEDIATE"))
+        application = _404(s.get(Application, application_id))
+        if status == "accepted" and application.status != "offer":
+            raise HTTPException(422, T("server.recruitment.invalidClosure"))
+        if status == "closed" and not reason.strip():
+            raise HTTPException(422, T("server.recruitment.invalidClosure"))
+        application.recruitment_end = status
+        application.recruitment_end_reason = reason.strip()
+        try:
+            lifecycle.end_recruitment(s, application)
+        except lifecycle.RecruitmentRunActive as exc:
+            raise HTTPException(409, T("server.recruitment.activeRun")) from exc
+    return get_application(application_id)
+
+
+@app.get("/api/applications/{application_id}/recruitment-signals")
+def application_recruitment_signals(application_id: int) -> list[dict[str, Any]]:
+    from .. import mail
+
+    try:
+        return mail.pending_recruitment_signals(application_id)
+    except LookupError as e:
+        raise HTTPException(404, "not found") from e
+
+
+@app.post("/api/applications/{application_id}/recruitment-signals/{mail_id}/resolve")
+def resolve_application_recruitment_signal(application_id: int, mail_id: int, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    from .. import mail
+
+    try:
+        return mail.resolve_recruitment_signal(application_id, mail_id, body)
+    except LookupError as e:
+        raise HTTPException(404, "not found") from e
+    except ValueError as e:
+        raise HTTPException(422, T("server.recruitment.invalidSignal")) from e
+
+
 @app.post("/api/applications/{application_id}/say")
 def say_to_the_agent(application_id: int, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     """A word from the applicant about this application. A run that is working it hears it with the answer to its next
@@ -1236,7 +1378,7 @@ def list_todos(status: str = "open") -> list[dict[str, Any]]:
     with db.session() as s:
         from .. import reminders as _reminders
 
-        rows = [{"id": t.id, "kind": t.kind, "ref": t.ref, "title": t.title, "body": t.body, "payload": t.payload, "status": t.status,
+        rows = [{"id": t.id, "kind": t.kind, "round_id": t.round_id, "ref": t.ref, "title": t.title, "body": t.body, "payload": t.payload, "status": t.status,
                  "created_at": t.created_at.isoformat(), "due_at": t.due_at.isoformat() if t.due_at else None,
                  "date_only": bool((t.payload or {}).get("date_only")), "snoozed_until": t.snoozed_until.isoformat() if _reminders.snoozed(t) else None}
                 for t in s.query(Todo).filter(Todo.status == status, Todo.a_task()).order_by(Todo.id.desc()).limit(200)]
@@ -3940,7 +4082,7 @@ def prep_create(body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
         except (TypeError, ValueError):
             raise HTTPException(400, f"{k} is a number") from None
 
-    return _prep(sessions.create, todo_id=num("todo_id"), application_id=num("application_id"), stage=body.get("stage") or None,
+    return _prep(sessions.create, round_id=num("round_id"), todo_id=num("todo_id"), application_id=num("application_id"), stage=body.get("stage") or None,
                  manual=body.get("manual") or None, message_id=str(body["message_id"]) if body.get("message_id") else None)
 
 

@@ -19,9 +19,11 @@ from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
 
-from . import db, lifecycle, llm, messages, notify, secrets
+from sqlalchemy import text
+
+from . import db, lifecycle, llm, mail_recruitment, messages, notify, secrets
 from . import prompts
-from .models import RANK, SENT, UNKNOWN, Application, Job, MailEvent  # noqa: F401  (RANK: how far along; a mail never moves an application backwards by itself)
+from .models import RANK, SENT, UNKNOWN, Application, Job, MailEvent, RecruitmentRound  # noqa: F401  (RANK: how far along; a mail never moves an application backwards by itself)
 
 log = logging.getLogger("autoapply.mail")
 # What the applicant is asked to grant. Reading was all there was; sending (an application by e-mail, a reply to an
@@ -550,6 +552,7 @@ TRIAGE_SCHEMA = llm.obj(
                   "description": "the links in the e-mail the applicant would use for what it asks: the meeting to join, the assessment to start, the page to "
                                  "choose a slot or to answer an offer. `url` copied exactly as it appears in the e-mail; `what` a few words saying what it is "
                                  "(the meeting link, the assessment's start, rescheduling), in Simplified Chinese. Never an unsubscribe, privacy, social or home page link. Empty when there is none."},
+        "recruitment": mail_recruitment.SCHEMA,
         "received": {"type": "boolean", "description": "true only if the e-mail states that a COMPLETED application was received or submitted. false for an application "
                                                          "that was started, saved or is in progress, a reminder to finish it, an account or profile that was created, "
                                                          "an e-mail address to confirm, a sign-in or security code."},
@@ -571,7 +574,18 @@ Set `received` accordingly.
 
 The category is what the e-mail is about; `event` is what it says about it. An interview that is being cancelled, moved or
 recalled is still category 'interview' - with event 'cancelled', 'changed' or 'reminder'. Only the first announcement is 'new'.
-Read what the e-mail does, not the words it uses: "we need to cancel your interview" is a cancellation even though it says "interview"."""
+Read what the e-mail does, not the words it uses: "we need to cancel your interview" is a cancellation even though it says "interview".
+
+Extract the evidence for the recruitment signal explicitly. Distinguish assessments completed live or online from
+asynchronous video assessments, and distinguish interviews conducted over a video call from video assessments.
+An independent second round needs explicit evidence, such as an ordinal or a statement that it is a new round.
+Remember that a round may have several appointments. Repeating a deadline or giving a booking link is not rescheduling.
+Use the rejection category only for a decision about the whole application, not a round result. For an outcome, use
+the category of the corresponding recruitment activity. Do not treat a cancelled appointment as an application
+rejection, the end of the round, or an outcome. A background or reference check is an information request.
+Dates must retain the sender's local clock and zone. Identify whether a date is a booked appointment or a deadline.
+When due_from is period, copy the relative expression from the message into due_text, even when it gives no absolute date.
+If the message contains only a reminder or a new round invitation, do not infer who passed earlier rounds."""
 
 
 def mail_links(found: Any, body: str) -> list[dict[str, str]]:
@@ -598,7 +612,7 @@ def _sent_line(received: datetime | None) -> str:
 def triage(subject: str, sender: str, body: str, received: datetime | None = None) -> dict[str, Any]:
     return llm.json(
         f"From: {sender}\nSubject: {subject}\n{_sent_line(received)}\n\n{body[:8000]}",
-        TRIAGE_SCHEMA, small=True, max_tokens=1000, system=prompts.get("mail_triage"),
+        TRIAGE_SCHEMA, small=True, max_tokens=1450, system=prompts.get("mail_triage"),
     )
 
 
@@ -680,7 +694,7 @@ def redate_cards(limit: int = 8) -> int:
         todo = []
         for t in s.query(Todo).filter(Todo.kind == reminders.KIND, Todo.status == "open").order_by(Todo.id):
             p = dict(t.payload or {})
-            if p.get("_when_seen") or not p.get("message_id") or not p.get("application_id") or p.get("category") not in reminders.ASKS:
+            if t.round_id is not None or p.get("_when_seen") or not p.get("message_id") or not p.get("application_id") or p.get("category") not in reminders.ASKS:
                 continue
             t.payload = {**p, "_when_seen": True}
             if p.get("date_by") == "user" or (t.due_at is not None and (p.get("date_only") or p.get("due_zone"))):
@@ -749,33 +763,118 @@ def of_thread(thread: str) -> int | None:
 def link(message_id: str, application_ids: list[int], *, by: str = "user") -> int:
     """This e-mail is about these applications (said by the applicant on the card, or found on the employer's site).
     Each gets what the e-mail says - the same as if the e-mail had named it. Returns how many changed state."""
-    changed, tell = 0, []
+    changed, tell, effects = 0, [], []
     with db.session() as s:      # the link and what follows from it: together, or not at all
+        s.execute(text("BEGIN IMMEDIATE"))
         me = s.query(MailEvent).filter_by(message_id=message_id).first()
         if me is None or not application_ids:
             return 0
         if by != "user" and me.linked_by == "user":
             return 0        # the applicant has said which application this is about: nothing the program finds later changes that
-        me.application_id, me.linked_by = int(application_ids[0]), by
+        primary_id = int(application_ids[0])
+        if me.application_id != primary_id and me.recruitment_signal:
+            me.round_id = None
+            me.recruitment_signal = {**me.recruitment_signal, "disposition": "unplaced", "reason": ""}
+        was_unplaced = (me.recruitment_signal or {}).get("disposition") == "unplaced"
+        me.application_id, me.linked_by = primary_id, by
         category, summary, received, event, asks = me.category, me.summary, me.received_at, me.event or "new", dict(me.asks or {})
         thread = me.thread_id or ""
         for app_id in application_ids:
+            if me.recruitment_signal:
+                if int(app_id) != primary_id or not was_unplaced:
+                    continue
+                application = s.get(Application, primary_id)
+                if application is None:
+                    continue
+                disposition = mail_recruitment.apply(s, application, me)
+                updated, title, effect = _store_recruitment_followup(s, application, me, disposition)
+                changed += updated
+                effects.append(effect)
+                if title:
+                    tell.append((primary_id, title, False))
+                continue
             updated, early, title = _record(int(app_id), category, summary, received, message_id, event, session=s)
             changed += updated
             if not early:
-                tell.append((int(app_id), title))
-    for app_id, title in tell:
-        _asked(app_id, title, category, event, summary, asks, message_id)
+                tell.append((int(app_id), title, True))
+    for effect in effects:
+        _deliver_recruitment_followup(effect)
+    for app_id, title, legacy in tell:
+        if legacy:
+            _asked(app_id, title, category, event, summary, asks, message_id)
         _tell(lambda: notify.send("status_update", messages.mail_update(category, title, summary, event=event), ref=f"application:{app_id}", tag=category))
     notify.close_todos("mail_unmatched", f"mail:{message_id}")
-    log.info("mail %s linked to application(s) %s (%s)", message_id[:12], application_ids, by)
+    log.info("mail linked to %d application(s)", len(application_ids))
     if by != "thread" and thread and len(application_ids) == 1:
         # the other mails of the conversation that nobody could place are about the same application
         with db.session() as s:
-            rest = [e.message_id for e in s.query(MailEvent).filter(MailEvent.thread_id == thread, MailEvent.application_id.is_(None), MailEvent.message_id != message_id)]
+            rest = [e.message_id for e in s.query(MailEvent).filter(MailEvent.thread_id == thread, MailEvent.application_id.is_(None), MailEvent.message_id != message_id)
+                    .order_by(MailEvent.received_at, MailEvent.id)]
         for mid in rest:
             changed += link(mid, application_ids, by="thread")
     return changed
+
+
+def pending_recruitment_signals(application_id: int) -> list[dict[str, Any]]:
+    return mail_recruitment.pending(application_id)
+
+
+def resolve_recruitment_signal(application_id: int, mail_id: int, body: dict[str, Any]) -> dict[str, Any]:
+    return mail_recruitment.resolve(application_id, mail_id, body)
+
+
+def _store_recruitment_followup(s: Any, application: Application, mail: MailEvent, disposition: str, *,
+                              history: bool = False, confirmed: bool = False) -> tuple[int, str, Any]:
+    """Persist the dated part of a signal in the same transaction as its source and round."""
+    from . import clock, recruitment, reminders
+
+    if disposition != "applied":
+        return 0, "", None
+    signal = mail.recruitment_signal or {}
+    kind = signal["kind"]
+    row = s.get(RecruitmentRound, mail.round_id)
+    if row is None:
+        return 0, "", None
+    title = f"{application.job.company} · {application.job.title}"
+    category = "assessment" if row.type in recruitment.ASSESSMENTS else "interview"
+    if row.type in recruitment.INFORMATION or kind == "additional_information":
+        category = "info_request"
+    # The legacy invitation/assessment column remains a compatibility projection for analytics and old clients.
+    updated = 0
+    if kind in mail_recruitment.OPENING and category in {"assessment", "interview"}:
+        updated, _, _ = _record(application.id, category, mail.summary, mail.received_at, mail.message_id, session=s)
+    if recruitment.lifecycle_of(application, has_rounds=True) in recruitment.TERMINAL:
+        return updated, "", None
+    if kind == "outcome":
+        return updated, "", None
+    if kind == "completion":
+        from .models import Todo
+
+        actual = [item for item in s.query(Todo).filter_by(round_id=row.id, kind=reminders.KIND)
+                  if item.due_at and not (item.payload or {}).get("cancelled") and not (item.payload or {}).get("tracking_only")]
+        if len(actual) > 1:
+            return updated, "", None
+    asks = dict(mail.asks or {})
+    due, _ = reminders.due_of(asks)
+    if history and (due is None or due <= clock.now().replace(tzinfo=None)) and kind not in {"cancellation", "completion"}:
+        return updated, "", None
+    event = {"cancellation": "cancelled", "completion": "completed", "reschedule": "changed",
+             "schedule_confirmation": "changed"}.get(kind, "new")
+    # An undated booking request is actionable, and a deadline to book does not indicate a scheduled interview.
+    if category == "interview" and (kind == "scheduling_request" or signal.get("timing") == "deadline"):
+        asks["tracking_only"] = True
+    cancel_scope = signal.get("cancellation_scope") or ("round" if kind == "completion" else "event")
+    _, effect = reminders.store_from_mail(s, application.id, title, category, event, mail.summary, asks, mail.message_id,
+                                          round_id=row.id, event_key=signal.get("schedule_id") or "",
+                                          cancel_scope=cancel_scope, confirm_date=confirmed, source_mail_id=mail.message_id)
+    return updated, title if kind in mail_recruitment.OPENING | {"cancellation", "schedule_confirmation", "reschedule"} else "", effect
+
+
+def _deliver_recruitment_followup(effect: Any) -> None:
+    from . import reminders
+
+    if effect is not None:
+        _tell(lambda: reminders.deliver_mail_followup(effect))
 
 
 def _asked(app_id: int, title: str, category: str, event: str, summary: str, asks: dict[str, Any] | None, mid: str) -> None:
@@ -891,12 +990,16 @@ def rematch_unplaced() -> int:
 
     with db.session() as s:
         open_ = [str((t.payload or {}).get("message_id") or t.ref[5:]) for t in s.query(Todo).filter_by(kind="mail_unmatched", status="open")]
-        mails = {m.message_id: (m.company_guess, m.subject, m.summary, m.received_at, m.event or "new")
+        mails = {m.message_id: (m.company_guess, m.subject, m.summary, m.received_at, m.event or "new", m.recruitment_signal)
                  for m in s.query(MailEvent).filter(MailEvent.message_id.in_(open_))}
     placed = 0
-    for mid, (company, subject, summary, received, event) in mails.items():
-        # (the mail's title: what the classification kept is not on record - the subject holds the posting's words)
-        app_id = match_application(company or "", subject or "", received, f"{subject or ''}\n{summary or ''}")
+    for mid, (company, subject, summary, received, event, signal) in mails.items():
+        # The subject keeps the posting's words for messages read before structured recruitment evidence.
+        content = f"{subject or ''}\n{summary or ''}"
+        if signal:
+            app_id = match_recruitment_application(company or "", signal.get("job_title") or subject or "", received, content)
+        else:
+            app_id = match_application(company or "", subject or "", received, content)
         if app_id is None:
             continue
         with db.session() as s:
@@ -905,7 +1008,10 @@ def rematch_unplaced() -> int:
                 MailEvent.application_id == app_id, MailEvent.message_id != mid, MailEvent.received_at > received).count() > 0
             if newer:
                 me = s.query(MailEvent).filter_by(message_id=mid).first()
-                me.application_id, me.linked_by = app_id, "match"
+                if me.recruitment_signal:
+                    newer = False  # structured activity has its own per-round replay safeguards
+                else:
+                    me.application_id, me.linked_by = app_id, "match"
         if newer:
             notify.close_todos("mail_unmatched", f"mail:{mid}")
         else:
@@ -1022,6 +1128,35 @@ def match_application(company: str, title: str, received: datetime | None, text:
             live = [x for x in cands if 2 < x[4] < 6]
             return live[0][3] if len(live) == 1 else None
         return cands[0][3]
+
+
+def match_recruitment_application(company: str, title: str, received: datetime | None, content: str) -> int | None:
+    """Use posting identity, a unique title, or an unambiguous employer before changing recruitment facts."""
+    company, when, lower = employer_said(company), _utc(received), content.lower()
+    with db.session() as s:
+        matches = []
+        for application in s.query(Application).join(Job):
+            if not (application.submitted_at is not None or RANK.get(application.status, 0) >= 1 or application.status == UNKNOWN):
+                continue
+            began = min((date for date in (_utc(application.created_at), _utc(application.submitted_at)) if date), default=None)
+            if when and began and began > when + timedelta(hours=1):
+                continue
+            number, employer, overlap = _fit(application, company, title, lower)
+            matches.append((application.id, number, employer, overlap, len(_words(application.job.title))))
+
+    numbered = [match[0] for match in matches if match[1]]
+    if numbered:
+        return numbered[0] if len(numbered) == 1 else None
+    at_employer = [match for match in matches if match[2]]
+    if len(at_employer) == 1:
+        return at_employer[0][0]
+    ranked_titles = sorted(at_employer or [match for match in matches if match[4] >= TITLE_WORDS],
+                           key=lambda match: match[3], reverse=True)
+    if ranked_titles and ranked_titles[0][3] >= TITLE_ALONE and (
+        len(ranked_titles) == 1 or ranked_titles[0][3] - ranked_titles[1][3] >= 0.2
+    ):
+        return ranked_titles[0][0]
+    return None
 
 
 def _was_filled(s: Any, application_id: int, before: datetime | None) -> bool:
@@ -1185,23 +1320,44 @@ def track(days: int = 3, max_results: int = 80, *, quick: bool = False, since: d
         # The conversation first: a reply in the thread of a mail the program sent for an application, or of mails
         # already placed, is about that application whatever its words make of the company's name.
         by_thread = of_thread(getattr(msg, "thread", ""))
-        app_id = by_thread if by_thread is not None else match_application(t["company"], t["job_title"], received, f"{subj}\n{body}") if t["category"] != "other" else None
-        changed, early, title = 0, False, ""
+        links = mail_links(t.get("links"), body)
+        signal = mail_recruitment.extract(t, subj, body, links)
+        if signal is not None:
+            latest = mail_recruitment.latest_text(subj, body)
+            by_evidence = match_recruitment_application(t["company"], signal.get("job_title") or subj, received, latest)
+            app_id = by_evidence if by_thread is None else by_thread if by_evidence in (None, by_thread) else None
+        else:
+            app_id = by_thread if by_thread is not None else match_application(t["company"], t["job_title"], received, f"{subj}\n{body}") if t["category"] != "other" else None
+        changed, early, title, effect = 0, False, "", None
         with db.session() as s:
+            s.execute(text("BEGIN IMMEDIATE"))
+            if s.query(MailEvent.id).filter_by(message_id=mid).first():
+                continue
             # The mail and what it does to its application are one write. Written apart, a failure in between left the
             # mail "read" for good and the application where it was: an interview invitation on file, the application
             # still "submitted". Now a failure leaves neither, and the next pass reads the mail again.
             asks: dict[str, Any] = {k: str(t.get(k) or "")[:300] for k in ("action", "due", "due_text", "due_zone", "due_from", "due_end") if t.get(k)}
-            links = mail_links(t.get("links"), body)
             if links:
                 asks["links"] = links
-            s.add(MailEvent(message_id=mid, sender=frm[:200], subject=subj[:300], received_at=received, category=t["category"], event=t.get("event") or "new",
-                            application_id=app_id, company_guess=t["company"], summary=t["summary"], asks=asks or None,
-                            thread_id=str(getattr(msg, "thread", "") or "")[:200], linked_by="thread" if by_thread is not None else ""))
+            if signal is not None:
+                asks = mail_recruitment.dated_asks(asks, subj, body, received)
+            # SQLite stores a naive timestamp. Preserve the instant for differently zoned mail replay.
+            saved_at = _utc(received).replace(tzinfo=None) if signal is not None and received is not None else received
+            entry = MailEvent(message_id=mid, sender=frm[:200], subject=subj[:300], received_at=saved_at,
+                              category=t["category"], event=t.get("event") or "new",
+                              application_id=app_id, company_guess=t["company"], summary=t["summary"], asks=asks or None,
+                              thread_id=str(getattr(msg, "thread", "") or "")[:200], linked_by="thread" if by_thread is not None and by_thread == app_id else "",
+                              recruitment_signal=signal)
+            s.add(entry)
+            s.flush()
+            if signal is not None and app_id is not None:
+                application = s.get(Application, app_id)
+                disposition = mail_recruitment.apply(s, application, entry)
+                changed, title, effect = _store_recruitment_followup(s, application, entry, disposition, history=history)
             # (read back: a mail older than one on record for the application does not call off what that one said)
             superseded = history and app_id is not None and (t.get("event") or "") == "cancelled" and received is not None and \
                 s.query(MailEvent).filter(MailEvent.application_id == app_id, MailEvent.message_id != mid, MailEvent.received_at > received).count() > 0
-            if app_id is not None and t["category"] != "other" and not superseded:
+            if signal is None and app_id is not None and t["category"] != "other" and not superseded:
                 changed, early, title = _record(app_id, t["category"], t["summary"], received, mid, t.get("event") or "new", session=s)
         new += 1
         if t["category"] == "other":
@@ -1209,7 +1365,7 @@ def track(days: int = 3, max_results: int = 80, *, quick: bool = False, since: d
         if app_id is None:
             unmatched += 1
             if history:      # (read back: only what is worth placing - an interview, an assessment, an offer - gets a card)
-                if t["category"] in ("interview", "assessment", "offer"):
+                if signal is not None or t["category"] in ("interview", "assessment", "offer"):
                     ask_which(mid, subj, t["category"], t.get("event") or "new", t["summary"], push=False)
                 continue
             ask_which(mid, subj, t["category"], t.get("event") or "new", t["summary"])
@@ -1220,6 +1376,12 @@ def track(days: int = 3, max_results: int = 80, *, quick: bool = False, since: d
                 tasks.enqueue("site_status", ref=f"mail:{mid}", payload={"message_id": mid}, priority=60)
             continue
         updated += changed
+        if signal is not None:
+            _deliver_recruitment_followup(effect)
+            if title and not history:
+                _tell(lambda: notify.send("status_update", messages.mail_update(t["category"], title, t["summary"], event=t.get("event") or "new"),
+                                          ref=f"application:{app_id}", tag=t["category"]))
+            continue
         if early:
             continue
         if history:      # (read back: on the application, and on its calendar only what is still ahead - or called off)

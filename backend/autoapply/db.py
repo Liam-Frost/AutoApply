@@ -107,17 +107,20 @@ def init_db() -> None:
 
     models.Base.metadata.create_all(get_engine())
     _add_missing_columns()
+    from .recruitment_migration import backfill
+
+    backfill()
 
 
 # Columns added after the first release. SQLite has no "ADD COLUMN IF NOT EXISTS", so check first.
 _NEW_COLUMNS = {"jobs": {"brief": "TEXT DEFAULT ''", "duplicate_of": "INTEGER", "posted": "VARCHAR DEFAULT ''", "archived_at": "DATETIME", "missed_since": "DATETIME", "jd_partial": "VARCHAR DEFAULT ''",
                          "edited": "JSON"},
-                "applications": {"note": "TEXT DEFAULT ''", "archived_at": "DATETIME"},
-                "mail_events": {"event": "VARCHAR DEFAULT 'new'", "linked_by": "VARCHAR DEFAULT ''", "asks": "JSON", "thread_id": "VARCHAR DEFAULT ''"},
-                "todos": {"due_at": "DATETIME", "snoozed_until": "DATETIME"}, "notifications": {"held": "INTEGER DEFAULT 0", "pushed": "JSON", "todo_id": "INTEGER"}, "application_events": {"source": "VARCHAR DEFAULT ''", "note": "VARCHAR DEFAULT ''"},
+                "applications": {"note": "TEXT DEFAULT ''", "archived_at": "DATETIME", "recruitment_end": "VARCHAR", "recruitment_end_reason": "TEXT"},
+                "mail_events": {"event": "VARCHAR DEFAULT 'new'", "linked_by": "VARCHAR DEFAULT ''", "asks": "JSON", "thread_id": "VARCHAR DEFAULT ''", "round_id": "INTEGER REFERENCES recruitment_rounds(id)", "recruitment_signal": "JSON"},
+                "todos": {"round_id": "INTEGER REFERENCES recruitment_rounds(id)", "due_at": "DATETIME", "snoozed_until": "DATETIME"}, "notifications": {"held": "INTEGER DEFAULT 0", "pushed": "JSON", "todo_id": "INTEGER"}, "recruitment_audit": {"source_mail_id": "VARCHAR"}, "application_events": {"source": "VARCHAR DEFAULT ''", "note": "VARCHAR DEFAULT ''"},
                 "tasks": {"stages": "JSON", "due_at": "DATETIME"}, "answer_cache": {"origin": "VARCHAR DEFAULT ''"}, "runs": {"spans": "JSON", "site": "VARCHAR", "learned": "JSON"},
                 # the preparation's typed content (prep/content.py): rows from before read as a legacy document / a free-text answer
-                "prep_sessions": {"assessment": "JSON DEFAULT '{}'", "progress": "JSON DEFAULT '{}'", "languages": "JSON DEFAULT '{}'"},
+                "prep_sessions": {"round_id": "INTEGER REFERENCES recruitment_rounds(id)", "assessment": "JSON DEFAULT '{}'", "progress": "JSON DEFAULT '{}'", "languages": "JSON DEFAULT '{}'"},
                 "prep_artifacts": {"ctype": "VARCHAR DEFAULT ''", "schema_version": "INTEGER DEFAULT 0", "summary": "TEXT DEFAULT ''", "objectives": "JSON DEFAULT '[]'",
                                    "content": "JSON", "minutes": "INTEGER", "language": "VARCHAR DEFAULT ''", "component": "VARCHAR DEFAULT ''", "shared": "BOOLEAN DEFAULT 0"},
                 "prep_attempts": {"kind": "VARCHAR DEFAULT 'custom'", "question_id": "INTEGER", "practice_id": "INTEGER", "response": "JSON", "score": "JSON"}}

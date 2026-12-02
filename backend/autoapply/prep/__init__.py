@@ -61,7 +61,7 @@ PRACTICE_MODES = ("learning", "mock")
 PRACTICE_STATES = ("active", "finished", "abandoned")
 ASSIST_ACTIONS = ("hint", "explain", "similar", "deepen", "examples", "more_practice", "analyse")
 # what the page offers to do next (sessions.next_action)
-NEXT_KINDS = ("research", "synthesize", "plan", "study", "practice", "mock", "checklist", "review", "done")
+NEXT_KINDS = ("research", "synthesize", "plan", "study", "practice", "mock", "checklist", "review", "confirm_completion", "done")
 LANGUAGES = ("", "zh", "en", "fr")       # of the study material / of practice; "" = the setting's, then the interface's
 SEARCH_PROVIDERS = ("auto", "model", "browser", "brave", "searxng")      # the setting prep.search.provider
 SEARCH_ENGINES = ("bing", "google")                                     # the setting prep.search.engine

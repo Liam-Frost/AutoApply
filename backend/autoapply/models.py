@@ -115,8 +115,57 @@ class Application(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
 
+    recruitment_end: Mapped[str | None] = mapped_column(String, nullable=True)
+    recruitment_end_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
     job: Mapped[Job] = relationship(back_populates="application")
     drafts: Mapped[list["Draft"]] = relationship(back_populates="application", order_by="Draft.version")
+
+
+class RecruitmentRound(Base):
+    """A confirmed or historically evidenced hiring activity with a stable identity."""
+    __tablename__ = "recruitment_rounds"
+    __table_args__ = (
+        UniqueConstraint("application_id", "migration_key"),
+        Index("ix_recruitment_rounds_application", "application_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    application_id: Mapped[int] = mapped_column(ForeignKey("applications.id"))
+    type: Mapped[str] = mapped_column(String)
+    name: Mapped[str] = mapped_column(String, default="")
+    round_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    number_source: Mapped[str | None] = mapped_column(String, nullable=True)
+    sequence: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    priority: Mapped[int] = mapped_column(Integer, default=0)
+    execution_status: Mapped[str] = mapped_column(String, default="unknown")
+    outcome: Mapped[str] = mapped_column(String, default="unknown")
+    invited_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    outcome_recorded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    user_edited_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    source: Mapped[str] = mapped_column(String, default="user")
+    note: Mapped[str] = mapped_column(Text, default="")
+    migration_key: Mapped[str | None] = mapped_column(String, nullable=True)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+    __mapper_args__ = {"version_id_col": revision}
+
+
+class RecruitmentAudit(Base):
+    __tablename__ = "recruitment_audit"
+    __table_args__ = (Index("ix_recruitment_audit_round", "round_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    round_id: Mapped[int] = mapped_column(ForeignKey("recruitment_rounds.id"))
+    at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    source: Mapped[str] = mapped_column(String)
+    change: Mapped[str] = mapped_column(String)
+    source_mail_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    before: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    after: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
 
 
 class Draft(Base):
@@ -198,6 +247,8 @@ class MailEvent(Base):
     linked_by: Mapped[str] = mapped_column(String, default="")  # who said which application it is about: "" the program, "site" the employer's list, "user"
     event: Mapped[str] = mapped_column(String, default="new")  # what the mail says about it: new|changed|reminder|cancelled (mail.EVENTS)
     application_id: Mapped[int | None] = mapped_column(ForeignKey("applications.id"), nullable=True)
+    round_id: Mapped[int | None] = mapped_column(ForeignKey("recruitment_rounds.id"), nullable=True)
+    recruitment_signal: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     company_guess: Mapped[str] = mapped_column(String, default="")
     summary: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
@@ -370,7 +421,7 @@ EVENT_FOLLOWUPS = ("interview", "assessment")
 def calendar_only(kind: str, payload: dict | None = None, due_at: Any = None) -> bool:
     """Is a Todo of this kind (with this payload and date) an item of the calendar alone - not a task on the to-do
     page? A follow-up is by what it is about (its category), as the calendar names it, and only once it has a date."""
-    return kind in CALENDAR_ONLY or (kind == "followup" and str((payload or {}).get("category") or "") in EVENT_FOLLOWUPS and due_at is not None)
+    return kind in CALENDAR_ONLY or (not (payload or {}).get("tracking_only") and kind == "followup" and str((payload or {}).get("category") or "") in EVENT_FOLLOWUPS and due_at is not None)
 
 
 class Todo(Base):
@@ -383,7 +434,9 @@ class Todo(Base):
 
         # (coalesce: a payload without a category gives NULL, and NOT NULL would leave the row out)
         category = func.coalesce(Todo.payload["category"].as_string(), "")
-        return not_(or_(Todo.kind.in_(CALENDAR_ONLY), and_(Todo.kind == "followup", category.in_(EVENT_FOLLOWUPS), Todo.due_at.isnot(None))))
+        tracking = func.coalesce(Todo.payload["tracking_only"].as_boolean(), False)
+        return not_(or_(Todo.kind.in_(CALENDAR_ONLY),
+                        and_(Todo.kind == "followup", not_(tracking), category.in_(EVENT_FOLLOWUPS), Todo.due_at.isnot(None))))
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     kind: Mapped[str] = mapped_column(String)  # takeover|answer|submit|failed|blocked|config|mail_unmatched|followup (and, in the history, the kinds of earlier versions)
@@ -395,6 +448,7 @@ class Todo(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     done_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     due_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)           # when it is for (local time): an interview, an assessment's deadline
+    round_id: Mapped[int | None] = mapped_column(ForeignKey("recruitment_rounds.id"), nullable=True)
     snoozed_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)    # put off by the applicant: shown again from then (local time)
 
 
@@ -561,6 +615,7 @@ class PrepSession(Base):
     # "application:<id>:<stage>" (an application's round with no calendar item), "manual:<uuid>" (entered by hand)
     key: Mapped[str] = mapped_column(String, unique=True)
     application_id: Mapped[int | None] = mapped_column(ForeignKey("applications.id", ondelete="SET NULL"), nullable=True)
+    round_id: Mapped[int | None] = mapped_column(ForeignKey("recruitment_rounds.id"), nullable=True)
     todo_id: Mapped[int | None] = mapped_column(Integer, nullable=True)            # the calendar item: a followup Todo (interview / assessment)
     message_id: Mapped[str | None] = mapped_column(String, nullable=True)          # the invitation (MailEvent.message_id), when known
     company: Mapped[str] = mapped_column(String, default="")

@@ -66,6 +66,7 @@ def test_every_application_is_listed_by_whose_move_it_is(world):
     assert by["Globex"]["next"] == "确认提交结果" and "告知程序结果" in by["Globex"]["next_why"]      # the task in a phrase; why, for the application's page
     assert (by["Acme Robotics"]["group"], by["Acme Robotics"]["who"]) == ("sent", "them") and by["Acme Robotics"]["submitted_at"]
     assert by["Hooli"]["group"] == "progress" and by["Hooli"]["deadline"] == "" and by["Initech"]["deadline"] == "2027-01-15 23:59"
+    assert by["Hooli"]["next"] == "" and by["Hooli"]["recruitment"]["actions"] == []
     assert c.get("/api/overview").json()["apps_need_me"] == 2
     # put away, and back
     assert c.post("/api/applications/bulk", json={"action": "archive", "ids": [world["sent"]]}).json()["done"] == 1
@@ -398,7 +399,8 @@ def test_a_row_says_the_next_step_and_the_latest_event_in_a_few_words(world):
     assert "uploaded from the library" in rows[world["sent"]]["last_event"]
     assert rows[world["draft"]]["company"] == "Initech"
     assert applications.review([world["draft"]])[0]["company"] == "Initech"
-    assert rows[world["talks"]]["next"] == "准备面试" and rows[world["talks"]]["next_why"] == ""
+    # The legacy interview label alone gives no evidence that a real interview still needs preparation.
+    assert rows[world["talks"]]["next"] == "" and rows[world["talks"]]["next_why"] == ""
     # the stage a row shows and its next step say the same thing
     with db.session() as s:
         a = s.get(Application, world["draft"])

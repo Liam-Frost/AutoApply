@@ -140,7 +140,8 @@ def browser():
 def context(*, width: int = 1440, height: int = 900, theme: str = "light", lang: str = "en", reduced_motion: bool = True):
     """A fresh browser profile at one size, theme and language. Animations are off unless a test is about them: a
     measurement never lands in the middle of a transition."""
-    ctx = browser().new_context(viewport={"width": width, "height": height}, color_scheme=theme, locale="zh-CN" if lang == "zh" else "en-US",
+    locale = {"zh": "zh-CN", "en": "en-US", "fr": "fr-FR"}.get(lang, lang)
+    ctx = browser().new_context(viewport={"width": width, "height": height}, color_scheme=theme, locale=locale,
                                 reduced_motion="reduce" if reduced_motion else "no-preference", base_url=server())
     # the page reads both before it draws (src/ui.js, src/i18n/catalog.js)
     ctx.add_init_script(f"try {{ localStorage.setItem('lang', '{lang}'); localStorage.setItem('theme', '{theme}') }} catch (e) {{}}")

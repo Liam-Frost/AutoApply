@@ -33,6 +33,9 @@ const said = computed(() => {
 })
 const left = computed(() => (x.value.kind === 'deadline' && st.value === 'open' ? deadlineLabel(x.value.start.replace('T', ' '), props.now) : null))
 const isCard = computed(() => !!x.value.about.todo_id && x.value.kind !== 'snoozed')
+const eventTone = computed(() => ({ cancelled: '', missed: 'bad', completed: 'ok' })[x.value.event_status] ?? statusTone(st.value))
+const calendarStatus = computed(() => x.value.event_status ? t('recruitment.state.' + x.value.event_status) : statusName(x.value, props.now))
+const applicationLink = computed(() => '/applications/' + x.value.about.application_id + (x.value.round_id ? '#pipeline' : ''))
 const mailLinks = computed(() => (x.value.links || []).filter((l) => l.url !== x.value.link))
 
 // --- what can be done --------------------------------------------------------------------------------------------------
@@ -95,7 +98,7 @@ const removeAlarm = (a) => run(async () => { await api.del(`/calendar/alarms/${a
       <div class="grow stack" style="gap: 8px">
         <div class="row" style="gap: 6px; flex-wrap: wrap">
           <span class="ev-kind" :class="family(x)"><Icon :name="GLYPH[x.kind] || 'info'" />{{ kindName(x) }}</span>
-          <span class="tag" :class="statusTone(st)">{{ statusName(x, now) }}</span>
+          <span class="tag" :class="eventTone">{{ calendarStatus }}</span>
           <span v-if="x.priority" class="tag warn"><Icon name="star" class="star" />{{ $t('calendar.priorityEmployer') }}</span>
         </div>
         <div>
@@ -136,15 +139,15 @@ const removeAlarm = (a) => run(async () => { await api.del(`/calendar/alarms/${a
       </template>
       <template v-else>
         <a v-if="x.link" :href="x.link" target="_blank" rel="noopener" class="btn primary"><Icon name="external" />{{ $t('calendar.openLink') }}</a>
-        <button v-if="prepFor && prep !== undefined" type="button" @click="prepare"><Icon name="book" />{{ prep ? $t('prep.cal.continue') : $t('prep.cal.start') }}</button>
+        <button v-if="prepFor && prep !== undefined && (prep || x.reminders_active !== false)" type="button" @click="prepare"><Icon name="book" />{{ prep ? $t('prep.cal.continue') : $t('prep.cal.start') }}</button>
         <template v-if="isCard">
-          <button v-if="!x.done" type="button" @click="done"><Icon name="check" />{{ $t('calendar.done') }}</button>
-          <button type="button" @click="dueEdit = x.start.slice(0, 16)"><Icon name="clock" />{{ $t('calendar.move') }}</button>
+          <button v-if="!x.done && !x.round_id" type="button" @click="done"><Icon name="check" />{{ $t('calendar.done') }}</button>
+          <button v-if="x.reminders_active !== false && !x.done" type="button" @click="dueEdit = x.start.slice(0, 16)"><Icon name="clock" />{{ $t('calendar.move') }}</button>
           <button type="button" @click="linkEdit = x.link || ''"><Icon name="link" />{{ x.link ? $t('calendar.linkChange') : $t('calendar.linkAdd') }}</button>
-          <button v-if="x.kind === 'own' || x.kind === 'interview'" type="button" class="ghost danger" @click="remove"><Icon name="trash" />{{ $t('calendar.remove') }}</button>
+          <button v-if="!x.round_id && (x.kind === 'own' || x.kind === 'interview')" type="button" class="ghost danger" @click="remove"><Icon name="trash" />{{ $t('calendar.remove') }}</button>
         </template>
       </template>
-      <router-link v-if="x.about.application_id" :to="`/applications/${x.about.application_id}`" class="btn">{{ $t('calendar.openApplication') }}</router-link>
+      <router-link v-if="x.about.application_id" :to="applicationLink" class="btn">{{ $t(x.round_id ? 'recruitment.pipeline' : 'calendar.openApplication') }}</router-link>
       <router-link v-if="x.about.contact_id" to="/contacts" class="btn">{{ $t('calendar.openContacts') }}</router-link>
     </div>
     <div v-if="dueEdit !== null" class="cal-edit">
@@ -163,7 +166,7 @@ const removeAlarm = (a) => run(async () => { await api.del(`/calendar/alarms/${a
       </div>
     </div>
 
-    <div v-if="alarms" class="cal-sec">
+    <div v-if="alarms && x.reminders_active !== false" class="cal-sec">
       <div class="cal-sec-title">{{ $t('calendar.alarm.title') }}</div>
       <div v-if="!alarms.length" class="small muted">{{ $t('calendar.alarm.none') }}</div>
       <div class="row" style="flex-wrap: wrap; gap: 6px">
