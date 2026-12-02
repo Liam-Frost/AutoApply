@@ -1,7 +1,7 @@
 // Decision-tier guard: decides whether an edit or a shell command may proceed or must be put to the user.
 // Tier D = ask every time. Tier C = ask unless the executing contract pre-approved the path.
 import path from 'node:path';
-import { loadConfig, relPath, matchAny, activeIterations, readDoc, readLocal, writeLocal, WORK_PHASES } from './core.mjs';
+import { loadConfig, relPath, matchAny, activeIterations, parseFrontmatter, readDoc, readLocal, writeLocal, WORK_PHASES } from './core.mjs';
 
 // Matches a frontmatter line that sets the confirmed state, with or without a leading patch `+`.
 const SETS_CONFIRMED = /^\s*\+?\s*status\s*:\s*["']?confirmed\b/m;
@@ -13,6 +13,19 @@ const TIER_HELP = {
   D: 'Tier D: ask the user every time, naming the document and exactly what changes. A contract cannot pre-approve this.',
   C: 'Tier C: ask the user first. It needs an entry in the decision log, with the reason written by the user.',
 };
+
+function applyReplacements(text, replacements) {
+  if (text == null) return null;
+  for (const replacement of replacements) {
+    const { old_string: old, new_string: next, replace_all: all } = replacement || {};
+    if (typeof old !== 'string' || !old || typeof next !== 'string') return null;
+    const at = text.indexOf(old);
+    if (at === -1 || (!all && text.includes(old, at + old.length))) return null;
+    if (all) text = text.replaceAll(old, () => next);
+    else text = text.replace(old, () => next);
+  }
+  return text;
+}
 
 export function evaluateEdit(root, file, opts = {}) {
   const cfg = opts.config || loadConfig(root);
@@ -28,11 +41,13 @@ export function evaluateEdit(root, file, opts = {}) {
     if (doc?.data.status === 'confirmed') {
       return ask('D', rel, `${rel} is confirmed, so editing it reopens a frozen document. ${TIER_HELP.D}`);
     }
-    if (opts.newText && SETS_CONFIRMED.test(opts.newText)) {
+    const updated = opts.replacements ? applyReplacements(doc?.text, opts.replacements) : undefined;
+    if ((opts.newText && SETS_CONFIRMED.test(opts.newText))
+        || (updated != null && parseFrontmatter(updated).data.status === 'confirmed')) {
       return ask('D', rel, `This edit marks ${rel} as confirmed. Confirmation is the user's decision. ${TIER_HELP.D}`);
     }
     // Some tools cannot show a hook what an edit contains. There, any edit to a freezable document asks.
-    if (opts.blind) {
+    if (opts.blind || updated === null) {
       return ask('D', rel, `${rel} is a document that can be frozen, and this tool cannot show what the edit contains. ${TIER_HELP.D}`);
     }
   }
@@ -96,17 +111,19 @@ export function grantConsent(root, target, note, minutes) {
   writeLocal(root, { ...local, consents });
 }
 
-export function takeConsent(root, target) {
+export function takeConsents(root, targets) {
   const local = readLocal(root);
   const live = (local.consents || []).filter((c) => c.expires > Date.now());
-  const idx = live.findIndex((c) => c.target === target);
-  if (idx < 0) {
+  const wanted = new Set(targets);
+  const available = new Set(live.map((c) => c.target));
+  const missing = [...wanted].filter((target) => !available.has(target));
+  if (missing.length) {
     if (live.length !== (local.consents || []).length) writeLocal(root, { ...local, consents: live });
-    return null;
+    return missing;
   }
-  const [used] = live.splice(idx, 1);
-  writeLocal(root, { ...local, consents: live });
-  return used;
+  const remaining = live.filter((c) => !wanted.delete(c.target));
+  writeLocal(root, { ...local, consents: remaining });
+  return [];
 }
 
 export const listConsents = (root) => (readLocal(root).consents || []).filter((c) => c.expires > Date.now());

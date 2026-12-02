@@ -6,7 +6,7 @@
 // block the user's session.
 import fs from 'node:fs';
 import { findRoot, loadConfig, appendLog, readLocal, writeLocal } from './lib/core.mjs';
-import { evaluateEdit, evaluateCommand, takeConsent } from './lib/guard.mjs';
+import { evaluateEdit, evaluateCommand, takeConsents } from './lib/guard.mjs';
 import { buildSnapshot } from './lib/snapshot.mjs';
 import { evaluateStop } from './lib/stop.mjs';
 
@@ -67,7 +67,7 @@ export function extractEdits(toolName, input) {
     const a = input.toolCall?.args || {};
     if (!a.TargetFile) return [];
     const chunks = Array.isArray(a.ReplacementChunks) ? a.ReplacementChunks.map((c) => c?.ReplacementContent || '') : [];
-    return [{ file: a.TargetFile, newText: [a.CodeContent, a.ReplacementContent, ...chunks].filter(Boolean).join('\n') }];
+    return [{ file: a.TargetFile, newText: [a.CodeContent, a.ReplacementContent, ...chunks].filter(Boolean).join('\n'), blind: typeof a.CodeContent !== 'string' }];
   }
   const ti = input.tool_input || {};
   if (typeof ti.command === 'string' && /^\*\*\* (?:Begin Patch|Update File|Add File|Delete File)/m.test(ti.command)) {
@@ -75,8 +75,10 @@ export function extractEdits(toolName, input) {
   }
   const file = ti.file_path || ti.notebook_path || ti.path;
   if (!file) return [];
-  const edits = Array.isArray(ti.edits) ? ti.edits.map((e) => e?.new_string || '') : [];
-  return [{ file, newText: [ti.content, ti.new_string, ti.new_source, ...edits].filter(Boolean).join('\n') }];
+  if (typeof ti.content === 'string') return [{ file, newText: ti.content }];
+  const replacements = Array.isArray(ti.edits) ? ti.edits : typeof ti.old_string === 'string' ? [ti] : [];
+  if (replacements.length) return [{ file, replacements }];
+  return [{ file, newText: ti.new_string || ti.new_source, blind: true }];
 }
 
 function extractCommand(toolName, input) {
@@ -95,13 +97,13 @@ function answerGuard(root, results) {
 
   if (tool === 'codex') {
     // Codex hooks cannot prompt the user, so an ask becomes a denial that a one-shot consent token lifts.
-    const missing = asks.filter((r) => !takeConsent(root, r.target));
+    const missing = takeConsents(root, asks.map((r) => r.target));
     for (const r of asks) {
-      appendLog(root, 'guard-log.jsonl', { tool, tier: r.tier, target: r.target, outcome: missing.includes(r) ? 'denied' : 'consented' });
+      appendLog(root, 'guard-log.jsonl', { tool, tier: r.tier, target: r.target, outcome: missing.length ? 'denied' : 'consented' });
     }
     if (!missing.length) return;
     const how = missing
-      .map((r) => `node scripts/workflow/consent.mjs grant "${r.target}" --note "<what the user agreed to>"`)
+      .map((target) => `node scripts/workflow/consent.mjs grant "${target}" --note "<what the user agreed to>"`)
       .join(' ; ');
     emit({
       hookSpecificOutput: {
@@ -161,13 +163,13 @@ function main() {
     const edits = extractEdits(tool, input);
     // An edit event with no file in it means the event's shape is not the one this adapter expects.
     if (!edits.length && !inputUnreadable) recordProblem('no-target', `no file path found in a ${input.tool_name || input.toolCall?.name || 'tool'} event`);
-    return answerGuard(root, edits.map((t) => evaluateEdit(root, t.file, { cwd, newText: t.newText, config: cfg })));
+    return answerGuard(root, edits.map(({ file, ...edit }) => evaluateEdit(root, file, { ...edit, cwd, config: cfg })));
   }
   if (event === 'pre-shell') {
     const command = extractCommand(tool, input);
     // Codex routes file edits through apply_patch on the same path as shell commands.
     const edits = extractEdits(tool, input);
-    if (edits.length) return answerGuard(root, edits.map((t) => evaluateEdit(root, t.file, { cwd, newText: t.newText })));
+    if (edits.length) return answerGuard(root, edits.map(({ file, ...edit }) => evaluateEdit(root, file, { ...edit, cwd })));
     // A shell event with no command in it is the same kind of drift as an edit event with no file.
     if (!command && !inputUnreadable) recordProblem('no-target', `no command found in a ${input.tool_name || input.toolCall?.name || 'tool'} event`);
     return answerGuard(root, command ? [evaluateCommand(root, command)] : []);

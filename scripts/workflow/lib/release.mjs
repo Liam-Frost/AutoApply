@@ -183,7 +183,12 @@ export function releaseReadiness(root, cfg, { status = null, smoke = null } = {}
     const threshold = cfg.delivery?.alert_threshold || 'high';
     const a = status.alerts || {};
     const n = atOrAbove(a.code, threshold) + atOrAbove(a.deps, threshold) + atOrAbove(a.secrets, threshold);
-    add('no-serious-alerts', n === 0, n ? `${n} open security alert(s) at "${threshold}" or above` : `no open security alerts at "${threshold}" or above`);
+    const unchecked = Object.entries({ 'code scanning': a.code, dependencies: a.deps, secrets: a.secrets })
+      .filter(([, result]) => result == null)
+      .map(([label]) => label);
+    if (n) add('no-serious-alerts', false, `${n} open security alert(s) at "${threshold}" or above`);
+    else if (unchecked.length) add('no-serious-alerts', false, `security alerts could not be checked: ${unchecked.join(', ')}`, false);
+    else add('no-serious-alerts', true, `no open security alerts at "${threshold}" or above`);
   } else {
     add('no-serious-alerts', false, 'security alerts could not be checked', false);
   }
