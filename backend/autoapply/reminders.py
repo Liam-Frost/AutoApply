@@ -296,7 +296,7 @@ def store_from_mail(
                 record_round_review(s, row, "deadline", title, summary, message_id)
                 _release_held(s, [t.ref, f"todo:{t.id}", f"alarm:todo:{t.id}"])
             if first_date or moved or payload["deadline"]["status"] != "confirmed":
-                _close_checkins(s, t.id, round_id, due if payload["deadline"]["status"] == "confirmed" else None)
+                _close_checkins(s, t, round_id, due if payload["deadline"]["status"] == "confirmed" else None)
     return t.id, MailFollowup(t.id, category, message_id, due, bool(payload.get("date_only")), first_date, moved, created)
 
 
@@ -434,7 +434,7 @@ def schedule_round(
                 _close_item(pending)
     s.flush()
     if deadline and category == "assessment":
-        _close_checkins(s, item.id, round_row.id, due)
+        _close_checkins(s, item, round_row.id, due)
     if round_row.assessment_availability == "expired":
         mark_assessment_expired(s, round_row.id)
         _stop_actions(s, [item], round_id=round_row.id)
@@ -458,12 +458,17 @@ def reminders_active(item: Todo) -> bool:
                 or p.get("deadline", {}).get("status", "confirmed") != "confirmed")
 
 
-def _close_checkins(s: Any, item_id: int, round_id: int, keep_due: datetime | None) -> None:
+def _close_checkins(s: Any, item: Todo, round_id: int, keep_due: datetime | None) -> None:
     current = keep_due.isoformat(timespec="minutes") if keep_due else None
     for card in s.query(Todo).filter_by(kind="checkin", round_id=round_id, status="open"):
         payload = card.payload or {}
-        if payload.get("item_id") == item_id and (current is None or payload.get("for") != current):
+        if payload.get("item_id") == item.id and (current is None or payload.get("for") != current):
             _stop_actions(s, [card])
+            # A superseded unanswered card must not prevent a later confirmation of the same date.
+            source = dict(item.payload or {})
+            if source.get("checkin_asked") == payload.get("for"):
+                source.pop("checkin_asked", None)
+                item.payload = source
 
 
 def close_round_review(s: Any, round_id: int, reason: str) -> None:
@@ -585,11 +590,11 @@ def set_due(todo_id: int, due: datetime | None, *, date_only: bool | None = None
         whole = bool(due) and (bool(date_only) if date_only is not None else due.hour == 0 and due.minute == 0)
         payload = {**(t.payload or {}), "date_only": whole, "date_by": "user"}
         if t.round_id is not None:
-            if payload.get("deadline") and due is not None and not payload.get("assessment_expired"):
+            confirm_deadline = payload.get("deadline") and due is not None and not payload.get("assessment_expired")
+            if confirm_deadline:
                 evidence = deadlines.evidence({"due": due.isoformat(), "due_zone": clock.zone_name()}, due, payload, None)
                 payload["deadline"] = deadlines.resolve(payload["deadline"], evidence, confirmed=True)
                 close_round_review(s, t.round_id, "deadline")
-                _close_checkins(s, t.id, t.round_id, due)
             if t.due_at != due:
                 payload.update(end_at="", original_time=due.isoformat() if due else "", original_timezone=clock.zone_name(),
                                due_zone="", due_said="", due_text="", zone_assumed=False)
@@ -599,6 +604,8 @@ def set_due(todo_id: int, due: datetime | None, *, date_only: bool | None = None
                     recruitment.audit(s, row, "rescheduled", source="user", before={"start": t.due_at.isoformat() if t.due_at else None},
                                       after={"id": t.id, "start": due.isoformat() if due else None})
             _keep_schedule(t, payload, due, "user")
+            if confirm_deadline:
+                _close_checkins(s, t, t.round_id, due)
         else:
             t.due_at, t.payload = due, payload
         kind = "own" if t.kind == "note" else "contact" if (t.payload or {}).get("contact_id") else str((t.payload or {}).get("category") or "")

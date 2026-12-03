@@ -30,7 +30,8 @@ def resolve(previous, candidate, *, replaces=False, confirmed=False):
     precise = [item for item in current if not item["date_only"]]
     different_days = len({item["at"][:10] for item in current}) > 1
     different_times = len({item["at"] for item in precise}) > 1
-    earliest = min(precise if precise and not different_days else current, key=lambda item: item["at"])
+    earliest = min(precise if precise and not different_days else current,
+                   key=lambda item: (item["at"], bool(item.get("zone_assumed"))))
     status = "conflict" if different_days or different_times else "candidate" if earliest.get("zone_assumed") else "confirmed"
     if confirmed:
         status, earliest = "confirmed", candidate

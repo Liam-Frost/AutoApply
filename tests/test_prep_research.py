@@ -258,6 +258,27 @@ def test_a_second_run_augments_the_web_claims_and_keeps_the_evidence_and_correct
     assert {c["id"] for c in first} < {c["id"] for c in after}
 
 
+def test_a_rediscovered_claim_is_verified_when_its_source_recovers(app_env, monkeypatch, pages):
+    from autoapply.prep import research, search
+
+    sid = _session()
+    monkeypatch.setattr(search, "state", _state("model"))
+    claim = MODEL_ANSWER["claims"][0]
+    url = claim["url"]
+    _model(monkeypatch, {"claims": [claim], "unknown": [], "queries": []})
+    pages["book"][url] = _page(url, read="error", why="timeout")
+    assert research.run(sid, "quick")["state"] == "done"
+    first, = [c for c in _claims(sid) if c["statement"] == claim["statement"]]
+    assert not first["verified"]
+
+    pages["book"][url] = _page(url)
+    assert research.run(sid, "quick")["state"] == "done"
+    current, = [c for c in _claims(sid) if c["statement"] == claim["statement"]]
+    assert current["id"] == first["id"]
+    assert current["verified"] and current["status"] == "confirmed"
+    assert pages["seen"].count(url) == 2
+
+
 def test_cancelled_between_steps_it_stops_and_keeps_what_is_stored(app_env, monkeypatch, pages):
     from autoapply.prep import research, search, sessions
 

@@ -25,11 +25,11 @@ def _world(monkeypatch, *, started=None):
 
     def submit(mid, subject, kind, *, type_="technical_interview", thread="", offset=0,
                category="interview", external_id="", schedule_id="", number=0, due="", outcome="", scope="",
-               timing="appointment", event="new", due_from="", due_text="", application_pause="",
+               timing="appointment", event="new", due_from="", due_text="", due_zone="UTC", application_pause="",
                extension_evidence="", extension_link=""):
         body = "\n".join((subject, external_id, schedule_id, due_text, application_pause, extension_evidence, extension_link))
         read[subject] = {"category": category, "company": "Fictional Employer", "job_title": "Prototype Designer",
-                         "summary": subject, "event": event, "due": due, "due_zone": "UTC", "due_from": due_from, "due_text": due_text,
+                         "summary": subject, "event": event, "due": due, "due_zone": due_zone, "due_from": due_from, "due_text": due_text,
                          "links": [{"url": extension_link, "what": "Review extension"}] if extension_link else [],
                          "recruitment": {"kind": kind, "round_type": type_, "round_number": number,
                                          "external_id": external_id, "schedule_id": schedule_id, "timing": timing,
@@ -252,6 +252,64 @@ def test_disagreeing_deadline_sources_require_confirmation_across_surfaces(app_e
     assert confirmed["status"] == "confirmed" and confirmed["confirmed_at"] == "2026-12-04"
     assert confirmed["candidates"][:2] == resolution["candidates"]
     assert sessions.for_todo(event["id"])["due_at"] == "2026-12-04T00:00"
+
+
+def test_an_imported_assessment_can_be_corrected_to_an_interview(app_env, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from autoapply import applications
+    from autoapply.api.main import app
+
+    aid, _, submit = _world(monkeypatch)
+    assert submit("invite", "Assessment invitation", "invitation", category="assessment", type_="online_assessment") == 1
+    round_, = applications.detail(aid)["recruitment"]["rounds"]
+    assert round_["assessment_availability"] == "available"
+    response = TestClient(app).patch(f"/api/applications/{aid}/rounds/{round_['id']}",
+                                     json={"revision": round_["revision"], "type": "technical_interview"})
+    assert response.status_code == 200, response.text
+    corrected, = response.json()["recruitment"]["rounds"]
+    assert corrected["type"] == "technical_interview" and corrected["assessment_availability"] == "unknown"
+
+
+def test_an_explicit_zone_confirms_the_same_assumed_deadline(app_env, monkeypatch):
+    from autoapply import applications
+
+    aid, started, submit = _world(monkeypatch, started=datetime(2033, 1, 15, 10, tzinfo=timezone.utc))
+    options = {"category": "assessment", "type_": "online_assessment", "thread": "assessment", "timing": "deadline"}
+    due = (started + timedelta(days=5)).isoformat(timespec="minutes")[:16]
+    assert submit("invite", "Assessment invitation", "invitation", due=due, due_zone="", **options) == 1
+    first, = applications.detail(aid)["recruitment"]["rounds"]
+    assert first["deadline"]["status"] == "candidate"
+    assert submit("reminder", "Assessment reminder", "reminder", due=due, event="reminder", offset=180, **options) == 1
+    round_, = applications.detail(aid)["recruitment"]["rounds"]
+    assert round_["deadline"]["status"] == "confirmed"
+    assert round_["deadline"]["confirmed_at"] == first["deadline"]["planning_at"]
+
+
+def test_confirming_an_original_deadline_restores_the_unanswered_checkin(app_env, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from autoapply import applications, checkin
+    from autoapply.api.main import app
+
+    start = datetime(2033, 1, 15, 10, tzinfo=timezone.utc)
+    aid, _, submit = _world(monkeypatch, started=start)
+    options = {"category": "assessment", "type_": "online_assessment", "thread": "assessment", "timing": "deadline"}
+    due = start.replace(tzinfo=None) + timedelta(days=2)
+    assert submit("invite", "Assessment invitation", "invitation", due=due.isoformat(timespec="minutes"), **options) == 1
+    after_due = due + timedelta(hours=1)
+    assert checkin.ask_due(after_due) == 1
+    assert submit("reminder", "Assessment reminder", "reminder", due=(due + timedelta(days=1)).isoformat(timespec="minutes"),
+                  event="reminder", offset=2 * 1440 + 120, **options) == 1
+    round_, = applications.detail(aid)["recruitment"]["rounds"]
+    assert round_["deadline"]["status"] == "conflict"
+    assert checkin.ask_due(after_due) == 0
+    event, = round_["events"]
+    response = TestClient(app).patch(f"/api/applications/{aid}/rounds/{round_['id']}",
+                                     json={"revision": round_["revision"], "event": {"id": event["id"], "due_at": due.isoformat(timespec="minutes")}})
+    assert response.status_code == 200, response.text
+    assert checkin.ask_due(after_due) == 1
+    assert checkin.ask_due(after_due) == 0
 
 
 def test_legacy_assessment_cancellation_repair_uses_attributed_source_quote(app_env, monkeypatch):

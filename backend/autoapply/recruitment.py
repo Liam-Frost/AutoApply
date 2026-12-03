@@ -107,6 +107,8 @@ def _apply(row, fields, source, at):
         values["priority"] = 0
     if "application_inactive" in values and type(values["application_inactive"]) is not bool:
         raise ValueError("invalid application_inactive")
+    if row.type in ASSESSMENTS and values.get("type", row.type) not in ASSESSMENTS:
+        values.setdefault("assessment_availability", "unknown")
     availability = values.get("assessment_availability", row.assessment_availability)
     if availability != "unknown" and values.get("type", row.type) not in ASSESSMENTS:
         raise ValueError("assessment availability requires an assessment round")

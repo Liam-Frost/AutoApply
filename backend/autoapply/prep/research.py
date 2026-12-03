@@ -407,7 +407,7 @@ class _Run:
         # a research of one part: what it looks for, what was listed before it (kept), the claims it added (checked)
         self.focus = ""
         self.was: dict[str, list[str]] = {"queries": [], "unknown": []}
-        self.new_ids: set[int] = set()
+        self.check_ids: set[int] = set()
         self.confirmable: set[int] = set()
         self._asked = 0.0
         self._was = False
@@ -822,7 +822,7 @@ def _store(sid: int, inv_source: dict[str, Any] | None, inv_claims: list[dict[st
         for page in {id(p): p for p in r.pages.values()}.values():
             if page.extra.get("url"):
                 source_for(page.extra["url"], str(page.extra.get("kind") or ""))
-        added, confirmable = [], []
+        added, checks, confirmable = [], [], []
         for c in found:
             if not c["quote"] and (_n(c["topic"]), _n(c["statement"])) in with_verified_source:
                 continue
@@ -836,11 +836,17 @@ def _store(sid: int, inv_source: dict[str, Any] | None, inv_claims: list[dict[st
                 row_c = _claim(sid, src, c, evidence_kind)
                 s.add(row_c)
                 added.append(row_c)
-                if c["status"] == "confirmed" and c["source_kind"] != "candidate" and not evidence_kind and src is not None and src.kind in ("employer", "platform"):
-                    confirmable.append(row_c)
                 by_claim[key] = row_c
+            row_c = by_claim[key]
+            if row_c.verified or row_c.correction is not None or evidence_kind or src is None:
+                continue
+            if not row_c.quote and c["quote"]:
+                row_c.quote = c["quote"]
+            checks.append(row_c)
+            if c["status"] == "confirmed" and c["source_kind"] != "candidate" and src.kind in ("employer", "platform"):
+                confirmable.append(row_c)
         s.flush()
-        r.new_ids = {c.id for c in added}
+        r.check_ids = {c.id for c in checks}
         r.confirmable = {c.id for c in confirmable}
     r.step("stored", f"{len(added)} claims")
 
@@ -861,7 +867,7 @@ def _check(r: _Run, provider: str) -> None:
         todo = []
         for c in claims:
             x = sources.get(c.source_id)
-            if x is not None and c.correction is None and c.id in r.new_ids and not c.evidence_kind:
+            if x is not None and c.correction is None and c.id in r.check_ids and not c.evidence_kind:
                 todo.append((c.id, x.id, x.url, c.quote or ""))
     # (the pages of quotes first: those are what the check is for; the others are read to say what they are, when time is left)
     wanted = list(dict.fromkeys([url for _, _, url, q in todo if q and _key(url) not in r.pages] + [url for _, _, url, q in todo if _key(url) not in r.pages]))
@@ -877,7 +883,7 @@ def _check(r: _Run, provider: str) -> None:
         for cid, xid, url, q in todo:
             page = r.pages.get(_key(url))
             c = s.get(PrepClaim, cid)
-            if c is None:
+            if c is None or c.correction is not None:
                 continue
             c.verified = bool(q) and page is not None and page.read == "ok" and quote_in(q, page.text)
             if c.verified:
