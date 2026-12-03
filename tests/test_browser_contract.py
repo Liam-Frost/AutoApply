@@ -163,6 +163,10 @@ def test_a_window_the_page_opens_is_another_page(page):
     with page.context.expect_page() as opened:
         page.get_by_role("button", name="Open window").click()
     assert opened.value.url == "about:blank"
+    page.evaluate("""() => {
+        document.documentElement.style.scrollBehavior = 'smooth';
+        Object.assign(document.getElementById('blank').style, {display: 'block', marginTop: '100vh'});
+    }""")
     with page.context.expect_page() as tab:
         page.locator("#blank").click()
     assert tab.value.url == "about:blank"
@@ -176,6 +180,10 @@ def test_the_mouse_events_and_what_is_far_down_the_page(page):
     at = page.evaluate("() => { const r = document.getElementById('count').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] }")
     page.mouse.click(at[0], at[1])
     assert _state(page, "count_state") == "3"
+    page.evaluate("""() => {
+        document.documentElement.style.scrollBehavior = 'smooth';
+        document.getElementById('hover').style.marginTop = '100vh';
+    }""")
     page.locator("#hover").hover()
     page.wait_for_function("() => Number(document.getElementById('hover_state').textContent) >= 1", timeout=5000)
     assert int(_state(page, "hover_state")) >= 1

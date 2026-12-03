@@ -8,7 +8,8 @@ import { t as T } from '../i18n/catalog'
 import { nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api, ROOT } from '../api'
-import { ask, toast } from '../ui'
+import { useRefresh } from '../data'
+import { ask, run, toast } from '../ui'
 import HelpPop from '../components/HelpPop.vue'
 import Icon from '../components/Icon.vue'
 import IconButton from '../components/IconButton.vue'
@@ -22,6 +23,7 @@ const st = reactive({ state: 'opening', src: '', page: { url: '', title: '', tab
 const stage = ref(null)
 const keys = ref(null)
 const screen = ref(null)
+const researchState = ref('')
 let rfb = null
 let alive = true
 let seq = 0
@@ -30,7 +32,7 @@ let flushing = null
 let composing = false
 let lastMove = 0
 
-const PURPOSE = { login: T('remote.signIn'), apply: T('remote.applicationForm'), scan: T('remote.readingASite') }
+const PURPOSE = { login: T('remote.signIn'), apply: T('remote.applicationForm'), scan: T('remote.readingASite'), research: T('prep.access.verify') }
 const SPECIAL = new Set(['Enter', 'Tab', 'Backspace', 'Delete', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', 'F5', 'Insert'])
 
 const send = (e) => {
@@ -116,6 +118,16 @@ const finish = async () => {
   send({ t: 'close' })
   toast(T('remote.closed'))
 }
+async function resumeSource() {
+  const result = await run(() => api.post(`/todos/${win.value.research_todo}/research-source`, { action: 'resume' }))
+  if (result) researchState.value = result.state
+}
+useRefresh(async () => {
+  const current = await api.get(`/todos/${win.value.research_todo}/research-source`).catch(() => null)
+  if (!current) return
+  if (!current.id) researchState.value = 'unavailable'
+  else if (current.restricted) researchState.value = 'restricted'
+}, { every: 1000, when: () => st.state === 'live' && researchState.value === 'checking' })
 
 // The virtual screen, through the VNC client library (noVNC), loaded only when a window needs it.
 const connectScreen = async () => {
@@ -153,11 +165,12 @@ onBeforeUnmount(() => { alive = false; if (st.src) URL.revokeObjectURL(st.src); 
 <template>
   <PageHead :title="win ? $t('remote.titleOf', { what: PURPOSE[win.purpose] || $t('remote.window'), title: win.title }) : $t('remote.remoteWindow')" :sub="$t('remote.thisIsABrowser')">
     <button @click="router.back()"><Icon name="back" />{{ $t('remote.back') }}</button>
-    <button v-if="st.state === 'live' && win && win.mode === 'frames'" class="primary" @click="finish"><Icon name="check" />{{ $t('remote.doneCloseTheWindow') }}</button>
+    <button v-if="st.state === 'live' && win?.research_todo" class="primary" :disabled="researchState === 'checking'" @click="resumeSource"><Icon name="check" />{{ $t('prep.access.resumeSource') }}</button>
+    <button v-else-if="st.state === 'live' && win && win.mode === 'frames'" class="primary" @click="finish"><Icon name="check" />{{ $t('remote.doneCloseTheWindow') }}</button>
   </PageHead>
 
   <div v-if="st.state === 'closed'" class="callout">
-    <Icon name="info" /><div>{{ $t('remote.thisWindowHasBeen') }}</div>
+    <Icon name="info" /><div>{{ $t('remote.thisWindowHasBeen') }} <RouterLink v-if="win?.research_todo" :to="{ path: '/todos', query: { todo: win.research_todo } }">{{ $t('todos.needsYou') }}</RouterLink></div>
   </div>
   <div v-else-if="st.state === 'refused'" class="callout warn"><Icon name="alert" /><div>{{ st.why }}</div></div>
 
@@ -167,6 +180,7 @@ onBeforeUnmount(() => { alive = false; if (st.src) URL.revokeObjectURL(st.src); 
   </template>
 
   <template v-else>
+    <p v-if="win?.research_todo" class="callout" role="status">{{ $t(researchState === 'checking' ? 'prep.access.checkingSource' : researchState === 'restricted' ? 'prep.access.stillRestricted' : researchState === 'unavailable' ? 'prep.access.windowUnavailable' : 'prep.access.verifyHelp') }}</p>
     <div class="rw-bar">
       <IconButton icon="back" :label="$t('remote.back2')" @click="nav('back')" />
       <IconButton icon="refresh" :label="$t('remote.reload')" @click="nav('reload')" />

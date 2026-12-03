@@ -5,6 +5,7 @@ import hashlib
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 
@@ -15,6 +16,7 @@ from .models import Application, MailEvent, RecruitmentRound, Todo
 KINDS = (
     "", "invitation", "reminder", "scheduling_request", "schedule_confirmation", "reschedule", "cancellation",
     "completion", "outcome", "next_round", "additional_information", "background_check", "reference_check", "offer",
+    "assessment_expired", "assessment_extended",
 )
 ROUND_TYPES = (
     "", "online_assessment", "video_assessment", "recruiter_screening", "interview", "technical_interview",
@@ -29,11 +31,25 @@ OPENING = {"invitation", "next_round", "scheduling_request", "background_check",
 SCHEDULING = {"invitation", "next_round", "scheduling_request", "schedule_confirmation", "reschedule"}
 ASSESSMENTS = {"online_assessment", "video_assessment"}
 CLOSED = {"completed", "cancelled", "missed"}
+AVAILABILITY_SIGNALS = {"assessment_expired", "assessment_extended"}
+_EXPIRED_WORDS = re.compile(r"(?:^|[.!。]\s*)(?:(?:your|the) )?(?:assessment(?: link| invitation)?|test link) (?:has |had |is |was |already )*expired(?=[.!。]|$)|"
+                            r"(?:^|[。！])(?:您的|你的)?(?:测评|测试)(?:链接|邀请)?(?:已|已经)过期(?=[。！]|$)|"
+                            r"(?:^|[.!]\s*)(?:votre |l’)?(?:évaluation|lien d’évaluation) (?:a|est) expiré[e]?(?=[.!]|$)", re.I)
+_PAUSE_WORDS = re.compile(r"\bapplication (?:is |has become )?(?:temporarily inactive|currently inactive|no longer active|no longer valid)\b|"
+                          r"申请(?:目前|当前|暂时)?(?:已)?(?:失效|无效)", re.I)
+_EXTENSION_WORDS = re.compile(r"\b(?:you may|you can|you are able to) (?:request an extension|extend|reactivate|restore)\b|"
+                              r"(?:你|您)?可以(?:申请)?(?:续期|延期|恢复)", re.I)
+_CANCELLATION_WORDS = re.compile(r"\bcancell?ed\b|取消|annulé", re.I)
+_INVITATION_REFERENCE = re.compile(r"\b(?:original|first|initial|assessment) invitation\b|\b(?:the|your) invitation\b|"
+                                   r"\binvitation initiale\b|原(?:始)?邀请|首次邀请", re.I)
 
 SCHEMA = llm.obj({
     "kind": {"type": "string", "enum": KINDS,
              "description": "The recruitment fact stated by the sender, or empty. next_round is an explicitly NEW round. "
-                            "outcome concerns one round. Only use completion when the sender confirms actual completion."},
+                            "outcome concerns one round. Only use completion when the sender confirms actual completion. "
+                            "Use assessment_expired when the sender states assessment access has expired, even if the "
+                            "application is temporarily inactive. Use assessment_extended only for a confirmed renewal "
+                            "of the same assessment, never when it is merely offered or requested."},
     "round_type": {"type": "string", "enum": ROUND_TYPES},
     "timing": {"type": "string", "enum": TIMING,
                "description": "appointment for a booked meeting; deadline for work to complete or time to respond."},
@@ -50,6 +66,12 @@ SCHEMA = llm.obj({
                                           "explicitly cancelled, otherwise empty."},
     "outcome": {"type": "string", "enum": OUTCOMES,
                 "description": "An explicit outcome for only this round. Empty if none or if only a later invitation."},
+    "application_pause": {"type": "string", "description": "Exact quote explicitly stating this application is temporarily inactive "
+                                                                "or invalid because the assessment expired. Empty otherwise."},
+    "extension_evidence": {"type": "string", "description": "Exact quote stating the applicant may extend or restore an expired "
+                                                                 "assessment. Empty if no recovery is offered."},
+    "extension_link": {"type": "string", "description": "Exact URL for the user to review the offered assessment extension. "
+                                                             "Not an assessment launch URL. Empty if absent."},
     "evidence": {"type": "string",
                  "description": "One contiguous quote from the latest message that states this fact. Ignore quoted "
                                 "older messages and forwarded content. Empty if no fact."},
@@ -86,6 +108,14 @@ def latest_text(subject: str, body: str) -> str:
     return " ".join((subject + " " + " ".join(latest)).split())
 
 
+def legacy_expiry(evidence: str) -> dict[str, str]:
+    """Recover an old cancellation only from the stored source quote."""
+    if not _EXPIRED_WORDS.search(evidence) or _CANCELLATION_WORDS.search(evidence):
+        return {}
+    return {"kind": "assessment_expired", "application_pause": evidence if _PAUSE_WORDS.search(evidence) else "",
+            "extension_evidence": evidence if _EXTENSION_WORDS.search(evidence) else "", "extension_link": "", "cancellation_scope": ""}
+
+
 def extract(facts: dict[str, Any], subject: str, body: str, links: list[dict[str, str]]) -> dict[str, Any] | None:
     """Validate copied identifiers and evidence against text supplied to triage."""
     raw = facts.get("recruitment")
@@ -95,7 +125,13 @@ def extract(facts: dict[str, Any], subject: str, body: str, links: list[dict[str
     round_type = _choice(raw.get("round_type"), ROUND_TYPES)
     category = facts.get("category")
     round_type = {"background_check": "background_check", "reference_check": "reference_check"}.get(kind, round_type)
-    if kind == "offer" or category in {"offer", "confirmation", "other"} or (category == "rejection" and kind != "outcome"):
+    text = latest_text(subject, body)
+    evidence = _literal(raw.get("evidence"), text)
+    expiry = legacy_expiry(evidence) if category == "assessment" and kind == "cancellation" else {}
+    kind = expiry.get("kind", kind)
+    if kind in AVAILABILITY_SIGNALS:
+        round_type = round_type if round_type in ASSESSMENTS else "online_assessment"
+    elif kind == "offer" or category in {"offer", "confirmation", "other"} or (category == "rejection" and kind != "outcome"):
         return None
     if not round_type and category in {"interview", "assessment"}:
         round_type = "interview" if category == "interview" else ""
@@ -103,10 +139,9 @@ def extract(facts: dict[str, Any], subject: str, body: str, links: list[dict[str
         return None
     if kind == "additional_information" and not round_type:
         return None
-    text = latest_text(subject, body)
-    evidence = _literal(raw.get("evidence"), text)
     personalized = raw.get("assessment_link") if round_type in ASSESSMENTS else None
     launch_key = next((_digest(link["url"]) for link in links if link["url"] == personalized), "")
+    recovery = _literal(raw.get("extension_evidence"), text) if kind == "assessment_expired" else ""
     return {
         "kind": kind,
         "round_type": round_type,
@@ -119,12 +154,17 @@ def extract(facts: dict[str, Any], subject: str, body: str, links: list[dict[str
         "timing": _choice(raw.get("timing"), TIMING),
         "cancellation_scope": _choice(raw.get("cancellation_scope"), CANCELLATIONS),
         "outcome": _choice(raw.get("outcome"), OUTCOMES),
+        "application_pause": _literal(raw.get("application_pause"), text) if kind == "assessment_expired" else "",
+        "extension_evidence": recovery,
+        "extension_link": next((link["url"] for link in links if link["url"] == raw.get("extension_link")), "") if recovery else "",
         "evidence": evidence,
         "disposition": "unplaced",
+        **expiry,
     }
 
 
-def dated_asks(asks: dict[str, Any], subject: str, body: str, received: datetime | None) -> dict[str, Any]:
+def dated_asks(asks: dict[str, Any], subject: str, body: str, received: datetime | None, *,
+               invitation: datetime | None = None) -> dict[str, Any]:
     """Resolve an explicitly stated relative deadline with the sender's original wording as evidence."""
     if asks.get("due_from") != "period":
         return asks
@@ -135,19 +175,34 @@ def dated_asks(asks: dict[str, Any], subject: str, body: str, received: datetime
     result.pop("due_end", None)
     phrase = _literal(asks.get("due_text"), latest_text(subject, body)).lower()
     found = re.search(r"(\d{1,3}|one|a|an|un|une|一|两)\s*(business[ -]+)?(days?|jours?|weeks?|semaines?|hours?|heures?|天|周|週|小时)", phrase)
-    if not found or found.group(2) or received is None:
+    if not found or found.group(2):
+        return result
+    if _INVITATION_REFERENCE.search(phrase):
+        result["due_anchor"] = "invitation"
+        received = invitation
+    if received is None:
         return result
     amount, _, units = found.groups()
     quantity = int(amount) if amount.isdigit() else 2 if amount == "两" else 1
     if not 0 < quantity <= 90:
         return result
+    result["due_reference_at"] = received.isoformat()
     if units.startswith(("hour", "heure", "小时")):
         deadline = clock.to_local(_time(received) + timedelta(hours=quantity))
         result["due"] = deadline.isoformat(timespec="minutes")
         result["due_zone"] = "applicant"
+        result["due_offset"] = {"hours": quantity}
     else:
         days = quantity * (7 if units.startswith(("week", "semaine", "周", "週")) else 1)
-        result["due"] = (clock.to_local(received).date() + timedelta(days=days)).isoformat()
+        zone = str(asks.get("due_zone") or "")
+        if clock.valid(zone):
+            reference_day = _time(received).astimezone(ZoneInfo(zone)).date()
+        elif zone == clock.APPLICANT or received.tzinfo is None:
+            reference_day = clock.to_local(received).date()
+        else:
+            reference_day = received.date()
+        result["due"] = (reference_day + timedelta(days=days)).isoformat()
+        result["due_offset"] = {"days": days}
     return result
 
 
@@ -157,8 +212,10 @@ def _time(value: datetime | None) -> datetime:
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
 
-def _compatible(round_type: str, row: RecruitmentRound) -> bool:
+def _compatible(round_type: str, row: RecruitmentRound, *, availability_notice: bool = False) -> bool:
     return not round_type or row.type == round_type or (
+        availability_notice and round_type in ASSESSMENTS and row.type in ASSESSMENTS
+    ) or (
         "interview" in {round_type, row.type}
         and all(value == "interview" or value.endswith("_interview") for value in (round_type, row.type))
     )
@@ -176,7 +233,7 @@ def _external_ids(linked: list[MailEvent], round_id: int) -> set[str]:
 
 
 def _identity(rows: list[RecruitmentRound], linked: list[MailEvent], mail: MailEvent, signal: dict[str, Any]) -> tuple[RecruitmentRound | None, str]:
-    compatible = [row for row in rows if _compatible(signal["round_type"], row)]
+    compatible = [row for row in rows if _compatible(signal["round_type"], row, availability_notice=signal["kind"] in AVAILABILITY_SIGNALS)]
     ids, number, opening = _identifiers(signal), signal.get("round_number"), signal["kind"] in OPENING
     by_id = {event.round_id for event in linked if ids & _identifiers(event.recruitment_signal or {})}
     if by_id:
@@ -220,6 +277,13 @@ def _fact_fields(signal: dict[str, Any], asks: dict[str, Any]) -> dict[str, str]
     kind = signal["kind"]
     if kind == "completion":
         return {"execution_status": "completed", "outcome": signal.get("outcome") or "pending_feedback"}
+    if kind == "assessment_expired":
+        fields = {"assessment_availability": "expired"}
+        if signal.get("application_pause"):
+            fields["application_inactive"] = True
+        return fields
+    if kind == "assessment_extended":
+        return {"assessment_availability": "available", "application_inactive": False}
     if kind == "outcome":
         return {"outcome": signal["outcome"]} if signal.get("outcome") else {}
     if kind == "cancellation":
@@ -233,7 +297,7 @@ def _fact_fields(signal: dict[str, Any], asks: dict[str, Any]) -> dict[str, str]
 
         due, facts = due_of(asks)
         if signal["round_type"] in ASSESSMENTS:
-            return {"execution_status": "pending"}
+            return {"execution_status": "pending", "assessment_availability": "available"} if kind in OPENING else {"execution_status": "pending"}
         if kind == "scheduling_request":
             return {"execution_status": "awaiting_scheduling"}
         if signal.get("timing") != "deadline" and due is not None and not facts["date_only"]:
@@ -275,6 +339,11 @@ def apply(s: Any, application: Application, mail: MailEvent, *, decision: str = 
 
     kind, received = signal["kind"], mail.received_at
     asks = dict(mail.asks or {})
+    if asks.get("due_anchor") == "invitation":
+        invitation = row.invited_at if row is not None else received if kind in OPENING else None
+        if invitation is not None:
+            asks = dated_asks(asks, "", asks.get("due_text") or "", received, invitation=_time(invitation))
+            mail.asks = asks
     fields = _fact_fields(signal, asks)
     source = {"source": "user" if decision else "mail", "at": None if decision else received, "source_mail_id": mail.message_id}
     if not decision and kind == "outcome" and not signal.get("outcome"):
@@ -289,33 +358,46 @@ def apply(s: Any, application: Application, mail: MailEvent, *, decision: str = 
         return _record(mail, signal, "applied")
 
     mail.round_id = row.id
-    if kind == "reminder":
+    if kind == "reminder" and (row.type not in ASSESSMENTS or not asks.get("due") or row.assessment_availability == "expired"
+                               or row.execution_status in CLOSED or row.outcome in recruitment.FINAL_OUTCOMES):
         return _record(mail, signal, "associated")
     newer = [event for event in linked if event.round_id == row.id
              and (event.recruitment_signal or {}).get("disposition") == "applied"]
     # Dates and execution are ordered against newer execution notices. Outcome notices can arrive independently.
     relevant = [event for event in newer if ((event.recruitment_signal or {}).get("kind") == "outcome") == (kind == "outcome")]
-    if not decision and (any(_time(event.received_at) > _time(received) for event in relevant)
+    chronology = [event for event in relevant if (event.recruitment_signal or {}).get("kind") != "reminder"]
+    if not decision and (any(_time(event.received_at) > _time(received) for event in chronology)
                          or (row.user_edited_at and _time(row.user_edited_at) >= _time(received))):
         return _record(mail, signal, "stale", "newer_fact")
-    if not decision and kind in {"reschedule", "cancellation", "schedule_confirmation"} and relevant and (
+    if not decision and kind in {"reschedule", "cancellation", "schedule_confirmation"} | AVAILABILITY_SIGNALS and chronology and (
         received is None or any(event.received_at is not None and _time(event.received_at) == _time(received)
-                                for event in relevant)
+                                for event in chronology)
     ):
         return _record(mail, signal, "review", "uncertain_chronology")
-    if not decision and row.user_edited_at and (kind in SCHEDULING | {"cancellation"} or
+    if not decision and row.user_edited_at and (kind in SCHEDULING | {"cancellation"} | AVAILABILITY_SIGNALS or
                                                 any(getattr(row, key) != value for key, value in fields.items())):
         return _record(mail, signal, "review", "manual_conflict")
     active_events = [event for event in s.query(Todo).filter_by(round_id=row.id, kind="followup", status="open")
                      if event.due_at is not None and not (event.payload or {}).get("tracking_only")]
-    if not decision and kind in SCHEDULING | {"cancellation"} and any(
+    if not decision and kind in SCHEDULING | {"cancellation"} | AVAILABILITY_SIGNALS and any(
         (event.payload or {}).get("date_by") == "user" for event in active_events
     ):
         return _record(mail, signal, "review", "manual_conflict")
+    if not decision and row.assessment_availability == "expired" and kind in SCHEDULING:
+        return _record(mail, signal, "review", "closed_round")
     if row.execution_status in CLOSED and kind in SCHEDULING and not decision:
         if kind != "reschedule" or row.execution_status != "cancelled":
             return _record(mail, signal, "review", "closed_round")
         fields["outcome"] = "unknown"
+    if kind in AVAILABILITY_SIGNALS:
+        if row.execution_status in CLOSED or row.outcome in recruitment.FINAL_OUTCOMES:
+            return _record(mail, signal, "associated")
+        if kind == "assessment_extended":
+            from .reminders import due_of
+
+            due, facts = due_of(asks)
+            if due is None or facts.get("zone_assumed"):
+                return _record(mail, signal, "review", "insufficient_evidence")
     if kind == "completion" and not signal.get("outcome") and row.outcome in {"passed", "failed"}:
         fields.pop("outcome", None)
 

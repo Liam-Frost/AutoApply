@@ -226,6 +226,24 @@ def test_a_piece_the_plan_could_not_write_is_written_for_its_task_when_tried_aga
     assert sessions.get(sid)["session"]["progress"]["pending"] == {}
 
 
+def test_replanning_keeps_user_changes_made_while_the_model_works(app_env, monkeypatch):
+    from autoapply.prep import materials, sessions
+
+    sid, _, _ = _session()
+    plan = [{"id": "old", "title": "Read the rules", "activity": {"type": "intel"}, "done": False}]
+    sessions.update(sid, plan=plan)
+
+    def model(_prompt, _schema, **_opts):
+        sessions.update(sid, plan=[{**plan[0], "done": True}])
+        return {"tasks": [_task("Study a new topic", "study", 10)]}
+
+    monkeypatch.setattr(llm, "json", model)
+    with pytest.raises(ValueError, match="plan changed"):
+        materials.plan(sid)
+    [kept] = sessions.get(sid)["session"]["plan"]
+    assert kept["id"] == "old" and kept["done"]
+
+
 # --- one piece --------------------------------------------------------------------------------------------------------------
 
 def test_a_piece_two_tasks_share_that_could_not_be_written_is_linked_to_both_when_tried_again(app_env, monkeypatch):
@@ -260,11 +278,166 @@ def test_a_markdown_piece_is_offered_as_a_document_and_never_linked_as_a_set_to_
                    _task("Read the old questions", "practice", 10, _spec("question_set", "Join questions", ["Something else"], reuse=old_id))])
     monkeypatch.setattr(llm, "json", model)
     out = materials.plan(sid)
-    assert f"id {old_id}: document (to study)" in model.calls[0]["prompt"]
+    assert f"id {old_id}: legacy document" in model.calls[0]["prompt"]
     drill, reread = out["plan"]
-    # the objective it covers does not stand in for a set: a set is written; reused by its id it is studied, not practised
-    assert drill["activity"]["type"] == "practice" and drill["activity"]["artifact_id"] != old_id and len(model.pieces()) == 1
-    assert reread["activity"] == {"type": "study", "artifact_id": old_id}
+    # The explicit reuse request is incompatible; the second activity still requires a real question set.
+    assert len(model.pieces()) == 2
+    assert all(p["activity"]["type"] == "practice" and p["activity"]["artifact_id"] != old_id for p in (drill, reread))
+
+
+def test_new_plan_material_flows_from_queue_to_practice_and_progress(app_env, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from autoapply.api.main import app
+    from autoapply.handlers import _prep_generate
+    from autoapply.models import Task
+
+    sid, _, _ = _session()
+    model = Model([_task("Read assessment rules", "intel", 5),
+                   _task("Study the module", "study", 5, _spec("knowledge_module", "Module", ["Recognize concepts"])),
+                   _task("Build STAR stories", "story", 5),
+                   _task("Practise responses", "practice", 15, _spec("question_set", "Responses", ["Explain joins"])),
+                   _task("Record a timed mock", "mock", 15, _spec("question_set", "Simulation", ["Work under the clock"], minutes=12)),
+                   _task("Complete the checklist", "checklist", 5)])
+    monkeypatch.setattr(llm, "json", model)
+    client = TestClient(app)
+    response = client.post(f"/api/preparation/sessions/{sid}/plan")
+    with db.session() as s:
+        task = s.get(Task, response.json()["task_id"])
+        s.expunge(task)
+    result = _prep_generate(task)
+    assert result["failed"] == []
+    prep_url = "/api/preparation"
+    session_url = f"{prep_url}/sessions/{sid}"
+    detail = client.get(session_url).json()
+    actions = {p["activity"]["type"]: p for p in detail["session"]["plan"]}
+    artifacts = {a["root"]: a for a in detail["artifacts"]}
+    assert set(actions) == {"intel", "story", "study", "practice", "mock", "checklist"}
+    assert [actions[key]["activity"]["artifact_id"] for key in ("intel", "story")] == [None, None]
+    assert {k: artifacts[actions[k]["activity"]["artifact_id"]]["ctype"] for k in ("practice", "mock", "study", "checklist")} == {
+        "practice": "question_set", "mock": "question_set", "study": "knowledge_module", "checklist": "checklist"}
+    set_id = actions["mock"]["activity"]["artifact_id"]
+    started = client.post(f"{prep_url}/sets/{set_id}/practice", json={"mode": "mock"})
+    assert started.status_code == 200, started.text
+    run = started.json()
+    assert run["seconds_allowed"] == 12 * 60 and run["deadline_at"] and run["question_ids"]
+    assert client.post(f"{prep_url}/practice/{run['id']}/finish").status_code == 200
+    check_id = actions["checklist"]["activity"]["artifact_id"]
+    check = client.post(f"{prep_url}/artifacts/{check_id}/checklist", json={"item_id": "i1", "checked": True})
+    assert check.status_code == 200, check.text
+    done = client.get(session_url).json()["session"]["plan"]
+    assert {p["activity"]["type"] for p in done if p["done"]} == {"mock", "checklist"}
+
+
+def test_old_mock_plan_keeps_its_source_and_launches_after_conversion(app_env, monkeypatch):
+    from autoapply.models import PrepArtifact, PrepSession
+    from autoapply.prep import convert, materials, practice, questions, sessions
+
+    sid, c1, _ = _session()
+    with db.session() as s:
+        old = PrepArtifact(session_id=sid, kind="questions", title="Mock questions", body="# Four practice questions",
+                           answers="Original answer notes", basis={"claims": [c1]}, by="user")
+        s.add(old)
+        s.flush()
+        old_id = old.id
+        sess = s.get(PrepSession, sid)
+        sess.plan = [{"id": "old", "title": "Run a timed mock", "minutes": 8, "artifact_id": old_id, "done": False}]
+        sess.progress = {"study": {str(old_id): {"done": True}}, "checklists": {}}
+    act = sessions.get(sid)["session"]["plan"][0]["activity"]
+    assert act == {"type": "mock", "artifact_id": None, "content_type": "question_set", "legacy_artifact_id": old_id}
+    model = Model(convert={**piece("question_set", ""), "problems": []})
+    monkeypatch.setattr(llm, "json", model)
+    upgraded = convert.run(old_id)
+    assert upgraded["root"] == old_id and upgraded["basis"]["claims"] == [c1] and upgraded["title"] == "Mock questions"
+    assert upgraded["content"]["config"]["minutes"] == 8 and len(questions.set_questions(old_id)) == 3
+    snapshot = sessions.get(sid)["session"]
+    assert snapshot["progress"]["study"][str(old_id)]["done"]
+    assert snapshot["next_action"]["artifact_id"] == old_id
+    with db.session() as s:
+        original = s.get(PrepArtifact, old_id)
+        assert original.body == "# Four practice questions" and original.answers == "Original answer notes"
+    assert practice.start(old_id, "mock")["seconds_allowed"] == 8 * 60
+    assert materials.regenerate(old_id)["content"]["config"]["minutes"] == 8
+
+
+def test_plain_markdown_checklist_converts_without_model_or_research(app_env, monkeypatch):
+    from autoapply.models import PrepArtifact
+    from autoapply.prep import convert, sessions
+
+    sid, _, _ = _session()
+    with db.session() as s:
+        old = PrepArtifact(session_id=sid, kind="checklist", title="Before recording",
+                           body="## Equipment\n- [ ] Test audio\n- [ ] Plug in laptop")
+        s.add(old)
+        s.flush()
+        old_id = old.id
+    sessions.update(sid, plan=[{"id": "checks", "title": "Before recording", "activity": {"type": "checklist", "artifact_id": old_id}}])
+    monkeypatch.setattr(llm, "json", lambda *_args, **_kwargs: pytest.fail("plain checklist conversion does not need a model"))
+    upgraded = convert.run(old_id)
+    assert [i["text"] for i in upgraded["content"]["items"]] == ["Test audio", "Plug in laptop"]
+    assert sessions.checklist(old_id, item_id="i1")["progress"]["done"] is False
+    assert sessions.checklist(old_id, item_id="i2")["plan"][0]["done"] is True
+
+
+def test_candidate_story_draft_is_extractive_and_confirmation_is_reusable(app_env, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from autoapply import knowledge
+    from autoapply.api.main import app
+    from autoapply.handlers import _prep_generate
+    from autoapply.models import Task
+    from autoapply.prep import materials, questions, sessions
+
+    sid, _, _ = _session()
+    sessions.update(sid, plan=[{"id": "story", "title": "Build a STAR story", "activity": {"type": "story"}}])
+    knowledge.write("stories", "# Applicant stories\n\n## Batch reporting\n\nReports were late. I checked the scheduler.")
+
+    def model(prompt, schema, **kwargs):
+        assert "Reports were late. I checked the scheduler." in prompt and "per cent" not in prompt
+        assert set(schema["properties"]) == {"stories"}
+        return {"stories": [{"title": {"source": "stories", "quote": "Batch reporting"},
+                             "situation": {"source": "stories", "quote": "Reports were late."},
+                             "task": {"source": "", "quote": ""},
+                             "action": {"source": "stories", "quote": "I checked the scheduler."},
+                             "result": {"source": "stories", "quote": "I improved performance by 50 per cent."},
+                             "competencies": ["Troubleshooting"]}]}
+
+    monkeypatch.setattr(llm, "json", model)
+    client = TestClient(app)
+    queued = client.post(f"/api/preparation/sessions/{sid}/stories/generate")
+    assert queued.status_code == 202
+    assert [task["id"] for task in client.get(f"/api/tasks?task_id={queued.json()['task_id']}").json()] == [queued.json()["task_id"]]
+    with db.session() as s:
+        task = s.get(Task, queued.json()["task_id"])
+        s.expunge(task)
+    ids = _prep_generate(task)["story_ids"]
+    assert ids == _prep_generate(task)["story_ids"]
+    [draft] = client.get("/api/preparation/stories").json()
+    assert draft["id"] == ids[0] and not draft["result"] and not draft["task"] and not draft["confirmed_at"]
+    assert [src["field"] for src in draft["sources"]] == ["title", "situation", "action"]
+    url = f"/api/preparation/stories/{draft['id']}"
+    assert client.patch(url, json={"revision": draft["revision"], "confirmed": True}).status_code == 400
+    assert client.post(f"{url}/answer-variants").status_code == 400
+    qset = questions.add_set(sid, title="Questions", questions=[q_open()])
+    [question] = client.get(f"/api/preparation/sessions/{sid}/story-questions").json()
+    assert question["key"] == qset["content"]["question_keys"][0] and question["local"]
+    payload = {"revision": draft["revision"], "task": "Check why the batch was late", "result": "I found overlapping runs. I recorded the findings.",
+               "confirmed": True, "session_id": sid, "plan_item_id": "story", "question_keys": [question["key"]]}
+    confirmed = client.patch(url, json=payload)
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["question_keys"] == [question["key"]]
+    assert client.patch(url, json=payload).status_code == 409
+    assert sessions.get(sid)["session"]["plan"][0]["done"]
+    other = sessions.create(manual={"company": "Fabrikam Example", "role": "Analyst"})["id"]
+    assert "I found overlapping runs." in materials.context(other)["stories"]
+    assert client.get(f"/api/preparation/sessions/{other}/story-questions").json() == [{**question, "local": False}]
+    variants = client.post(f"{url}/answer-variants").json()
+    assert "Check why the batch was late" in variants["full"] and "Check why the batch was late" not in variants["concise"]
+    assert "I recorded the findings." in variants["concise"]
+    assert all("per cent" not in text for text in variants.values())
+    removed = client.patch(url, json={"revision": confirmed.json()["revision"], "reusable": False})
+    assert removed.json()["confirmed_at"] and not removed.json()["reusable"]
+    assert "I found overlapping runs." not in materials.context(other)["stories"]
 
 
 def test_a_piece_gets_a_slim_context_and_is_stored_typed(app_env, monkeypatch):

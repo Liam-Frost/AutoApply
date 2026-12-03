@@ -41,7 +41,7 @@ const focused = ref(props.focusSource)
 
 // --- claims ------------------------------------------------------------------------------------------------------------------
 const TAG = { confirmed: 'info', reported: '', inferred: '', unknown: 'quiet' }
-const EVIDENCE = { verified: 'prep.ev.verified', search_only: 'prep.ev.searchOnly', unreadable: 'prep.ev.unreadable', quote_missing: 'prep.ev.quoteMissing' }
+const EVIDENCE = { verified: 'prep.ev.verified', search_only: 'prep.ev.searchOnly', unreadable: 'prep.ev.unreadable', quote_missing: 'prep.ev.quoteMissing', user_provided: 'prep.read.user_provided' }
 const fixing = ref(null)       // { id, statement, status, reason }
 function startFix(c) { const now = nowSays(c); fixing.value = { id: c.id, statement: now.statement, status: now.status, reason: '' } }
 async function saveFix(c) {
@@ -120,12 +120,22 @@ const usedBy = (id) => props.claims.filter((c) => c.source_id === id).length
           <div v-else class="t-meta prep-url">{{ $t('prep.src.invitation') }}</div>
           <div class="prep-source-facts">
             <Status :tone="READ_TONE[x.read] || ''" :label="$t('prep.read.' + x.read)" :tip="x.read === 'blocked' ? $t('prep.read.blockedTip') : x.read === 'search_only' ? $t('prep.read.searchOnlyTip') : ''" />
+            <Status v-if="x.access?.state && !['retrieved', 'provided', 'restricted', 'failed'].includes(x.access.state)" :tone="x.access.state === 'awaiting_human' ? 'warn' : ''" :label="$t('prep.access.state.' + x.access.state)" />
             <span v-if="x.published" class="t-meta atomic">{{ $t('prep.src.published', { day: x.published }) }}</span>
             <span v-if="x.fetched_at" class="t-meta atomic">{{ $t('prep.src.fetched', { when: fmtTime(x.fetched_at) }) }}</span>
             <span v-if="usedBy(x.id)" class="t-meta atomic">{{ $t('prep.src.used', { n: usedBy(x.id) }, usedBy(x.id)) }}</span>
           </div>
+          <p v-if="x.access?.snippet && x.read === 'blocked' && x.access.snippet === x.excerpt" class="t-meta">{{ $t('prep.access.snippet') }}</p>
           <div v-if="x.excerpt" class="prep-excerpt" data-notr tabindex="0" :aria-label="$t('prep.src.excerpt')">{{ x.excerpt }}</div>
           <p v-else class="t-meta">{{ x.read === 'ok' ? $t('prep.src.noText') : $t('prep.src.openYourself') }}</p>
+          <details v-if="x.access?.snippet && x.access.snippet !== x.excerpt" class="tech">
+            <summary>{{ $t('prep.access.snippet') }}</summary>
+            <p class="prep-excerpt" data-notr>{{ x.access.snippet }}</p>
+          </details>
+          <details v-if="x.read === 'ok' && x.access?.provided_excerpt" class="tech">
+            <summary>{{ $t('prep.read.user_provided') }}</summary>
+            <p class="prep-excerpt" data-notr>{{ x.access.provided_excerpt }}</p>
+          </details>
         </li>
       </ol>
     </template>

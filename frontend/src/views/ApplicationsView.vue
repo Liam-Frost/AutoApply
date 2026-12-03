@@ -19,7 +19,7 @@ import EntityCell from '../components/cells/EntityCell.vue'
 import Icon from '../components/Icon.vue'
 import Menu from '../components/Menu.vue'
 import Popover from '../components/Popover.vue'
-import { actionName, activeRounds, mainRound, nextAction, roundMatchesDates, roundMatchesTiming, roundName, roundState, ROUND_TYPES, ROUND_STATES, ROUND_OUTCOMES, ROUND_TIMES } from '../recruitment'
+import { actionName, activeRounds, mainRound, nextAction, pipelineLink, roundMatchesDates, roundMatchesTiming, roundName, roundState, roundVisual, ROUND_TYPES, ROUND_STATES, ROUND_OUTCOMES, ROUND_TIMES } from '../recruitment'
 import PageHead from '../components/PageHead.vue'
 import SideDrawer from '../components/SideDrawer.vue'
 import Status from '../components/Status.vue'
@@ -250,7 +250,7 @@ onMounted(async () => {
       <template #cell-job="{ row }"><EntityCell :primary="row.company" :secondary="row.title" :to="'/applications/' + row.id" /></template>
       <template #cell-stage="{ row }">
         <Status v-if="['accepted', 'closed', 'rejected', 'withdrawn'].includes(row.lifecycle)" :label="$t('recruitment.lifecycle.' + row.lifecycle)" :tone="row.tone" />
-        <div v-else-if="mainRound(row)" class="recruitment-cell">
+        <div v-else-if="mainRound(row)" class="recruitment-cell" :class="roundVisual(mainRound(row))">
           <div class="recruitment-cell-name">
             <Trunc :text="roundName(mainRound(row))">{{ [$t('recruitment.type.' + mainRound(row).type), mainRound(row).name].filter(Boolean).join(' · ') }}</Trunc>
             <span v-if="mainRound(row).round_number" v-tip="$t('recruitment.number', { n: mainRound(row).round_number })" class="atomic t-meta recruitment-round-number">
@@ -266,18 +266,18 @@ onMounted(async () => {
               <RouterLink :to="'/applications/' + row.id + '#pipeline'">{{ $t('recruitment.pipeline') }}</RouterLink>
             </Popover>
           </div>
-          <Trunc class="t-secondary" :text="roundState(mainRound(row))" />
+          <Trunc class="t-secondary" :text="row.lifecycle === 'inactive' ? [$t('recruitment.lifecycle.inactive'), roundState(mainRound(row))].join(' · ') : roundState(mainRound(row))" />
         </div>
         <Trunc v-else-if="EV[row.stage]" class="tag ev-tag" :class="EV[row.stage]" :text="row.stage_label" />
         <Trunc v-else-if="LOUD.includes(row.stage)" class="tag" :class="row.tone" :text="row.stage_label" />
         <Status v-else :tone="row.tone" :label="row.stage_label" />
       </template>
       <template #cell-next="{ row }">
-        <RouterLink v-if="nextAction(row)" class="recruitment-cell" :to="'/applications/' + row.id + '#pipeline'" @click.stop>
+        <RouterLink v-if="nextAction(row)" class="recruitment-cell" :to="pipelineLink(row, nextAction(row))" @click.stop>
           <Trunc :text="actionName(nextAction(row))" />
           <Trunc class="t-secondary" :text="$t('recruitment.owner.' + nextAction(row).owner)" />
         </RouterLink>
-        <div v-else-if="row.who && (row.next || row.act)" class="next-step">
+        <div v-else-if="row.next || row.act" class="next-step">
           <button v-if="row.act && ACT[row.act]" class="sm ghost" @click.stop="press(row)">{{ $t(ACT[row.act]) }}</button>
           <Trunc v-else class="next-what" :text="row.next" />
           <span v-if="WHO[row.who] && !oneOwner" class="t-meta atomic">{{ $t('applications.owner', { who: $t(WHO[row.who]) }) }}</span>
@@ -285,7 +285,10 @@ onMounted(async () => {
         <span v-else class="none">—</span>
       </template>
       <template #cell-schedule="{ row }">
-        <DateTimeCell v-if="eventOf(row)" v-bind="eventOf(row)" />
+        <RouterLink v-if="row.next_date && eventOf(row)" :to="{ path: '/calendar', query: { date: row.next_date.start.slice(0, 10), item: row.next_date.id } }" @click.stop>
+          <DateTimeCell v-bind="eventOf(row)" />
+        </RouterLink>
+        <DateTimeCell v-else-if="eventOf(row)" v-bind="eventOf(row)" />
         <span v-else class="none">—</span>
       </template>
       <template #cell-sent="{ row }"><span v-if="row.submitted_at" class="num atomic">{{ stampDay(row.submitted_at) }}</span><span v-else class="none">—</span></template>
@@ -338,6 +341,7 @@ onMounted(async () => {
 .recruitment-cell { display: grid; align-content: center; min-width: 0; }
 .recruitment-cell-name { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
 .recruitment-cell-name > :first-child { min-width: 0; flex: 1; }
+.recruitment-cell-name::before { content: ''; flex: none; border-radius: var(--r-pill); width: var(--s1); height: var(--s2); background: var(--a, var(--border-strong)); }
 .recruitment-round-number { flex: none; }
 .recruitment-round-count { padding-inline: var(--s1); }
 .recruitment-history { grid-column: 1 / -1; }

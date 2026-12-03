@@ -144,6 +144,8 @@ class Hands:
 
     def __init__(self, page: Any, *, files: dict[str, str] | None = None, shots: Path | None = None) -> None:
         self.page, self.files, self.shots = page, dict(files or {}), shots
+        self.snapshot_upload: Any = None
+        self.uploaded: dict[str, str] = {}
         self.n_shots = 0
         self._seen: dict[str, str] = {}      # the controls as they were last told to the agent: number -> its line
         self._quiet = False                  # inside `steps`: what changed is told once, at the end
@@ -330,6 +332,8 @@ class Hands:
         path = self.files[file]
         at = self._at(ref, selector)
         before = self._pages()
+        if self.snapshot_upload:
+            path = self.snapshot_upload(path)
         if at["tag"] == "input" and at["type"] == "file":
             field = self.page.locator(f'[data-aa="{at["ref"]}"]')
             for frame in getattr(self.page, "frames", None) or []:      # the controls are numbered through frames of the same site: the field is looked for where it is
@@ -344,6 +348,7 @@ class Hands:
             with self.page.expect_file_chooser(timeout=15000) as chooser:
                 self.page.mouse.click(at["x"], at["y"])
             chooser.value.set_files(path)
+        self.uploaded[file] = path
         return f"gave {file!r} to [{at['ref']}]." + self._settle(before, 1.5)
 
     def scroll(self, down: int = 600, ref: str = "") -> str:

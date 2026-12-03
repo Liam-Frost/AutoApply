@@ -45,7 +45,7 @@ PREP_STATUSES = ("to_research", "researching", "in_progress", "to_review", "done
 RESEARCH_STATES = ("none", "queued", "running", "done", "failed", "cancelled")
 RESEARCH_MODES = ("quick", "standard")
 SOURCE_KINDS = ("employer", "platform", "candidate", "guide", "other")
-READ_STATES = ("ok", "blocked", "search_only", "error")
+READ_STATES = ("ok", "blocked", "search_only", "error", "user_provided")
 CLAIM_STATUSES = ("confirmed", "reported", "inferred", "unknown")
 ARTIFACT_KINDS = ("brief", "review", "questions", "deep_dive", "va_guide", "ask_back", "checklist")
 ATTEMPT_MODES = ("text", "timed", "va")
@@ -53,10 +53,10 @@ REFLECTION_MODES = ("quick", "deep")
 # payload["what"] of a prep_generate task: the plan, a piece, a piece again; the intelligence synthesis of the claims
 # (research.synthesize), a Markdown piece turned into typed content (convert.run), a help on one question or piece
 # (assist.run)
-GENERATE_WHAT = ("plan", "artifact", "regenerate", "synthesize", "convert", "assist")
+GENERATE_WHAT = ("plan", "artifact", "regenerate", "synthesize", "convert", "assist", "stories")
 # what a task of the plan has the applicant do (plan item ``activity.type``); the first four are ticked by the program
 # when their work is done (sessions.sync_plan), the rest by the applicant
-ACTIVITY_TYPES = ("study", "practice", "mock", "checklist", "intel", "experience", "external", "custom")
+ACTIVITY_TYPES = ("study", "motivation", "story", "practice", "timed", "mock", "checklist", "intel", "experience", "external", "custom")
 PRACTICE_MODES = ("learning", "mock")
 PRACTICE_STATES = ("active", "finished", "abandoned")
 ASSIST_ACTIONS = ("hint", "explain", "similar", "deepen", "examples", "more_practice", "analyse")

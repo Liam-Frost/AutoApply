@@ -41,9 +41,10 @@ def _set(s: Any, artifact_id: int) -> tuple[PrepArtifact, int]:
     a = s.get(PrepArtifact, int(artifact_id))
     if a is None:
         raise KeyError(artifact_id)
-    if a.ctype != "question_set":
+    cur = _current_of(s, a)
+    if cur.ctype != "question_set":
         raise ValueError("this piece is not a question set")
-    return _current_of(s, a), root_of(a)
+    return cur, root_of(a)
 
 
 def set_questions(root: int) -> list[dict[str, Any]]:
@@ -83,22 +84,27 @@ def add_set(session_id: int, *, title: str, summary: str = "", objectives: list[
     left out and said). Returns artifact_json of the set with ``content`` and ``problems``. KeyError: no such session;
     ValueError: no usable question, no title."""
     with db.session() as s:
-        row = s.get(PrepSession, int(session_id))
-        if row is None:
-            raise KeyError(session_id)
-        claims = scope(s, row.id)[0]
-        clean, problems = _check(questions, claims)
-        if not clean:
-            raise ValueError("no usable question: " + "; ".join(problems)[:500])
-        content = {"intro": intro, "question_keys": [], "config": config or {}, "module_ids": list(module_ids)}
-        fields, more = _typed("question_set", content, s, row.id, title=title, summary=summary, objectives=objectives, minutes=minutes, component=component,
-                              language=language, shared=shared, basis=basis)
-        a = PrepArtifact(session_id=row.id, kind="question_set", version=1, current=True, by="model", **fields)
-        s.add(a)
-        s.flush()
-        keys = _add_rows(s, row.id, a.id, clean, fields["language"])
-        a.content = {**fields["content"], "question_keys": keys}
-        return {**artifact_json(a, content=True, root=a.id), "problems": problems + more}
+        return _add_set(s, int(session_id), questions=questions, intro=intro, config=config, module_ids=module_ids,
+                        title=title, summary=summary, objectives=objectives, minutes=minutes, component=component,
+                        language=language, shared=shared, basis=basis)
+
+
+def _add_set(s: Any, session_id: int, *, questions: list[dict[str, Any]], intro: str, config: dict[str, Any] | None = None,
+             module_ids: list[int] | tuple = (), replaces: int | None = None, by: str = "model", **meta: Any) -> dict[str, Any]:
+    from .sessions import _store
+
+    if s.get(PrepSession, session_id) is None:
+        raise KeyError(session_id)
+    clean, problems = _check(questions, scope(s, session_id)[0])
+    if not clean:
+        raise ValueError("no usable question: " + "; ".join(problems)[:500])
+    content = {"intro": intro, "question_keys": [], "config": config or {}, "module_ids": list(module_ids)}
+    fields, more = _typed("question_set", content, s, session_id, **meta)
+    artifact = _store(s, session_id, fields, replaces, by)
+    root = root_of(artifact)
+    keys = _add_rows(s, session_id, root, clean, fields["language"])
+    artifact.content = {**fields["content"], "question_keys": keys}
+    return {**artifact_json(artifact, content=True, root=root), "problems": problems + more}
 
 
 def append_to_set(root: int, questions: list[dict[str, Any]], *, by: str = "model") -> dict[str, Any]:

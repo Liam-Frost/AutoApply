@@ -27,8 +27,10 @@ import PlanPanel from './prep/PlanPanel.vue'
 import StudyPanel from './prep/StudyPanel.vue'
 import ReviewPanel from './prep/ReviewPanel.vue'
 import { dataState, useRefresh } from '../data'
-import { activityOf, artifactFor, failureText, isAssessment, nextStep, planItems, researching, rootOf, stageFamily, STAGES, statusTone, whenOf } from '../prep'
+import { activityAction, activityOf, artifactFor, assessmentOf, failureText, formatName, intelStatus, isAssessment, nextStep, planItems, researching, rootOf, stageFamily, STAGES, statusTone, whenOf } from '../prep'
 import { ask, run, toast } from '../ui'
+import StoryBank from './prep/StoryBank.vue'
+import { deadlineStatus } from '../recruitment'
 
 const props = defineProps({ id: { type: String, required: true } })
 const route = useRoute()
@@ -44,6 +46,7 @@ const s = computed(() => (data.value ? data.value.session : null))
 const roundLabel = computed(() => s.value ? [
   T('prep.stage.' + s.value.stage), s.value.round_number ? T('recruitment.number', { n: s.value.round_number }) : '', s.value.round_name,
 ].filter(Boolean).join(' · ') : '')
+const roundFormat = computed(() => assessmentOf(s.value).overview.find((item) => item.field === 'format' && item.value && item.status !== 'unknown'))
 
 // --- waiting for queued work ---------------------------------------------------------------------------------------------
 // { id, text, check(data) -> true once it is there, taskId, until }: shown as a line each while they wait; the page reads
@@ -76,8 +79,8 @@ async function retry(f) {
   if (f.what === 'plan') return makePlan()
   if (f.what === 'artifact' || f.what === 'piece') {
     const before = new Set(data.value.artifacts.map((a) => a.id))
-    const r = await run(() => api.post(`/preparation/sessions/${props.id}/artifacts`, { kind: f.kind, objective: f.objective || '' }), T('prep.mat.queued'), load)
-    if (r) { hide(f); expect('art-' + f.kind, T('prep.wait.material', { kind: T('prep.kind.' + f.kind) }), (x) => x.artifacts.some((a) => !before.has(a.id)), r.task_id) }
+    const r = await run(() => api.post(`/preparation/sessions/${props.id}/artifacts`, { kind: f.kind, objective: f.objective || '', plan_item_id: f.plan_item_id || undefined }), T('prep.mat.queued'), load)
+    if (r) { hide(f); expect('art-' + f.kind, T('prep.wait.material', { kind: formatName(f.kind) }), (x) => x.artifacts.some((a) => !before.has(a.id)), r.task_id) }
     return r
   }
   if (f.what === 'regenerate') {
@@ -146,26 +149,39 @@ async function startPractice(root, mode = 'learning') {
   const p = await run(() => api.post(`/preparation/sets/${rootOf(a) ?? root}/practice`, { mode, session_id: Number(props.id) }), '', null)
   if (p && (p.id || (p.practice && p.practice.id))) router.push(base.value + '/practice/' + (p.id || p.practice.id))
 }
-// what a plan item's activity opens
-function doActivity(item) {
+const stories = ref(null)
+function openStories(item = null) { stories.value = { item } }
+async function doActivity(item) {
   const a = activityOf(item)
-  if (a.type === 'study' || a.type === 'checklist') return a.root ? openLearn(a.root) : openTab('study')
-  if (a.type === 'practice' || a.type === 'mock') return a.root ? startPractice(a.root, a.type === 'mock' ? 'mock' : 'learning') : openTab('study')
+  const action = activityAction(item)
+  if (action === 'upgrade' || action === 'generate') {
+    const path = action === 'upgrade'
+      ? `/preparation/artifacts/${item.activity.legacy_artifact_id}/convert`
+      : `${base.value}/artifacts`
+    const body = action === 'upgrade' ? {} : { kind: item.activity.content_type, objective: item.title, plan_item_id: item.id }
+    const r = await run(() => api.post(path, body), T(action === 'upgrade' ? 'prep.ws.converting' : 'prep.mat.queued'), load)
+    if (r) expect('activity-' + item.id, T('prep.planx.preparingActivity', { title: item.title }),
+      (d) => !!activityOf(planItems(d.session.plan).find((p) => p.id === item.id)).root, r.task_id)
+    return r
+  }
+  if (['study', 'motivation', 'checklist'].includes(action)) return openLearn(a.root)
+  if (['practice', 'timed', 'mock'].includes(action)) return startPractice(a.root, action === 'practice' ? 'learning' : 'mock')
+  if (action === 'story') return openStories(item)
   if (a.type === 'intel') return openTab('intel')
   if (a.type === 'experience') return openTab('overview')
   if (a.type === 'external' && a.url) return window.open(a.url, '_blank', 'noopener')
   return openTab('plan')
 }
 async function tick(item, done) {
-  const next = planItems(s.value.plan).map((x) => (x.id === item.id ? { ...x, done } : x))
-  await run(() => api.patch('/preparation/sessions/' + props.id, { plan: next }), '', load)
+  await run(() => api.patch(`${base.value}/plan/${encodeURIComponent(item.id)}`, { done }), '', load)
 }
 
 provide('prep', reactive({ data, load, expect, openTab, waits, id: computed(() => Number(props.id)) }))
-provide('prepActions', { research, makePlan, synthesize, openLearn, startPractice, doActivity, tick, doNext: () => doNext() })
+provide('prepActions', { research, makePlan, synthesize, openLearn, startPractice, doActivity, openStories, tick, doNext: () => doNext() })
 
 // --- the head --------------------------------------------------------------------------------------------------------------
 const when = computed(() => (s.value ? whenOf(s.value.due_at, s.value.date_only) : null))
+const planning = computed(() => s.value?.deadline?.status !== 'confirmed' && whenOf(s.value?.deadline?.planning_at, s.value?.deadline?.date_only))
 const next = computed(() => (data.value ? nextStep(s.value, data.value.search) : null))
 // (not on the Overview, whose first card is that step with its button; nor when it only leads to the tab that is open:
 // there the tab's own controls are the thing to do)
@@ -183,10 +199,10 @@ async function doNext() {
   if (!n) return
   if (n.kind === 'research') return data.value.search && data.value.search.ready ? research('quick') : openTab('intel')
   if (n.kind === 'researching' || n.kind === 'synthesize') return n.kind === 'synthesize' ? synthesize() : openTab('intel')
+  if (n.item) return doActivity(n.item)
   if (n.kind === 'plan') return makePlan()
   if (n.kind === 'review') return openTab('review')
   if (n.kind === 'confirm_completion') return router.push('/applications/' + s.value.application_id + '#pipeline')
-  if (n.item) return doActivity(n.item)
   if (n.kind === 'study' || n.kind === 'checklist') return n.artifactId ? openLearn(n.artifactId) : openTab('study')
   if (n.kind === 'practice' || n.kind === 'mock') return n.artifactId ? startPractice(n.artifactId, n.kind === 'mock' ? 'mock' : 'learning') : openTab('study')
   return openTab('plan')
@@ -252,7 +268,12 @@ async function onMenu(k) {
           <router-link to="/preparation" class="app-back"><Icon name="back" />{{ $t('prep.back') }}</router-link>
           <Trunc v-if="s.company && s.role" class="app-job" :text="s.role" />
           <Trunc class="tag ev-tag" :class="stageFamily(s.stage)" :text="roundLabel" />
-          <span v-if="when" class="meta atomic" :class="{ 'warn-text': when.tone === 'warn' }">{{ isAssessment(s.stage) ? $t('prep.ws.due', { when: when.primary }) : when.primary }}<template v-if="s.date_only"> · {{ $t('prep.when.dayOnlyShort') }}</template> · {{ when.secondary }}</span>
+          <Status v-if="s.round_availability === 'expired'" tone="warn" :label="$t('recruitment.state.expired')" />
+          <template v-else-if="planning">
+            <Status tone="warn" :label="deadlineStatus(s.deadline)" />
+            <span class="meta">{{ $t('recruitment.deadline.planning') }} · {{ planning.primary }}</span>
+          </template>
+          <span v-else-if="when" class="meta atomic" :class="{ 'warn-text': when.tone === 'warn' }">{{ isAssessment(s.stage) ? $t('prep.ws.due', { when: when.primary }) : when.primary }}<template v-if="s.date_only"> · {{ $t('prep.when.dayOnlyShort') }}</template><template v-if="tab !== 'overview' || when.past"> · {{ when.secondary }}</template></span>
           <span v-else class="meta">{{ $t('prep.when.none') }}</span>
           <Status :tone="statusTone(s.prep_status)" :label="$t('prep.status.' + s.prep_status)" />
           <span v-if="budgetEdit === null" class="prep-budget">
@@ -265,6 +286,10 @@ async function onMenu(k) {
             <button type="submit" class="sm">{{ $t('common.save') }}</button>
             <button type="button" class="sm ghost" @click="budgetEdit = null">{{ $t('common.cancel') }}</button>
           </form>
+        </div>
+        <div v-if="roundFormat && tab !== 'overview'" class="app-sub prep-format-line">
+          <button type="button" class="link-btn app-job" @click="openTab('intel')"><Trunc :text="roundFormat.value" data-notr /></button>
+          <Status :tone="roundFormat.status === 'conflict' ? 'warn' : ''" :label="$t('prep.intel.status.' + intelStatus(roundFormat.status))" />
         </div>
       </template>
       <Menu :label="$t('prep.session.menu')" :items="menuItems" @pick="onMenu" />
@@ -309,5 +334,6 @@ async function onMenu(k) {
       <StudyPanel v-else-if="tab === 'study'" />
       <ReviewPanel v-else />
     </section>
+    <StoryBank v-if="stories" :session-id="Number(id)" :plan-item-id="stories.item?.id || ''" @close="stories = null" @changed="load" />
   </template>
 </template>

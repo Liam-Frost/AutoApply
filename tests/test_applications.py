@@ -5,6 +5,7 @@ list of runs. Following one took a tour; correcting one (a phone call, an interv
 the wrong application) could not be done at all.
 """
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -49,6 +50,39 @@ def world(app_env, monkeypatch, tmp_path):
         s.add(Contact(name="Dana", company="Acme Robotics Inc.", role="Engineer", relation="校友", follow_up="2026-12-01", note="met at the fair"))
         s.add(Todo(kind="submit", ref=f"application:{ids['open']}", title="Globex · Software Intern：提交结果待确认", body="…", payload={"application_id": ids["open"]}))
     return ids
+
+
+def test_submitted_attachment_shows_original_bytes_after_library_changes(world, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from autoapply.agent import run, work
+    from autoapply.api.main import app
+
+    application_id = world["draft"]
+    source = tmp_path / "Sample.pdf"
+    source.write_bytes(b"%PDF-original")
+    folder = work.folder_of(application_id)
+    snapshot = run.snapshot_upload(folder, str(source))
+    source.write_bytes(b"%PDF-replaced")
+    result = run.Result(outcome="submitted", record={
+        "confirmation": {"words": "Application received", "ties_to_posting": "Posting 7"},
+        "material_snapshots": [
+            {"name": source.name, "slot": "CV", "upload": Path(snapshot).relative_to(folder / run.UPLOADS).as_posix()},
+            {"name": "Unavailable.pdf", "slot": "Attachment", "upload": ""},
+        ],
+    })
+    with db.session() as s:
+        from autoapply.models import Application
+
+        job_id = s.get(Application, application_id).job_id
+    work.settle(application_id, job_id, "Fixture", "x.test", "execute", result, folder)
+    client = TestClient(app)
+    endpoint = f"/api/applications/{application_id}"
+    data = client.get(endpoint).json()
+    assert data["materials_from_draft"] is None
+    assert [m["exists"] for m in data["materials"]] == [True, False]
+    assert client.get(f"{endpoint}/materials/0/file").content == b"%PDF-original"
+    assert client.get(f"{endpoint}/materials/1/file").status_code == 404
 
 
 def test_every_application_is_listed_by_whose_move_it_is(world):

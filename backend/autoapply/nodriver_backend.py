@@ -540,9 +540,7 @@ class Locator:
     def hover(self, **kwargs):
         from nodriver import cdp
 
-        self.wait_for(timeout=kwargs.get("timeout"))
-        self.scroll_into_view_if_needed()
-        x, y = self.evaluate("e => { const r=e.getBoundingClientRect(); return [r.x+r.width/2,r.y+r.height/2]; }")
+        x, y = self._pointer_point(timeout=kwargs.get("timeout"))
         self.page.send(cdp.input_.dispatch_mouse_event("mouseMoved", x, y))
 
     def dispatch_event(self, kind, **kwargs):
@@ -577,17 +575,40 @@ class Locator:
         self.evaluate("e => e.blur()")
 
     def scroll_into_view_if_needed(self, **kwargs):
-        self.evaluate("e => e.scrollIntoView({block:'center', inline:'center'})")
+        self.evaluate("e => e.scrollIntoView({block:'center', inline:'center', behavior:'instant'})")
+
+    def _pointer_point(self, *, timeout, force=False, require_enabled=False):
+        deadline = time.monotonic() + (self.page.timeout if timeout is None else timeout) / 1000
+        self.wait_for(timeout=timeout)
+        if require_enabled and not force and not self.is_enabled():
+            raise RuntimeError("Element is disabled")
+        self.scroll_into_view_if_needed()
+        previous = None
+        while True:
+            # Read the point and its hit target together. A page can still shift after scrolling.
+            point = self.evaluate_all(f"""nodes => {{
+                if (nodes.length !== 1 || !({DOM}).visible(nodes[0])) return null;
+                const e = nodes[0], r = e.getBoundingClientRect();
+                const x = r.x + r.width / 2, y = r.y + r.height / 2;
+                if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) {{
+                    e.scrollIntoView({{block:'center', inline:'center', behavior:'instant'}});
+                    return null;
+                }}
+                const hit = document.elementFromPoint(x, y);
+                return {json.dumps(force)} || e === hit || e.contains(hit) ? [x, y] : null;
+            }}""")
+            if point is not None and (point == previous or timeout == 0):
+                return point
+            if time.monotonic() >= deadline:
+                if point is None:
+                    raise RuntimeError("Element is covered by another element")
+                raise TimeoutError("Timed out waiting for a stable pointer target")
+            previous = point
+            # Sample across frames even in background tabs, where requestAnimationFrame can stop.
+            time.sleep(.025)
 
     def click(self, timeout=None, force=False, **kwargs):
-        self.wait_for(timeout=timeout)
-        self.scroll_into_view_if_needed()
-        point = self.evaluate("e => { const r=e.getBoundingClientRect(); return [r.x+r.width/2,r.y+r.height/2]; }")
-        if not force and not self.is_enabled():
-            raise RuntimeError("Element is disabled")
-        if not force and not self.evaluate("(e,p) => {const hit=document.elementFromPoint(...p);return e===hit || e.contains(hit);}", point):
-            raise RuntimeError("Element is covered by another element")
-        self.page.mouse.click(*point)
+        self.page.mouse.click(*self._pointer_point(timeout=timeout, force=force, require_enabled=True))
 
     def fill(self, value, timeout=None):
         """Replace what the box holds, as the automated browser does it: its text is selected and the new text put in

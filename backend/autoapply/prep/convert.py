@@ -11,13 +11,37 @@ named, and the conversion fails saying so instead of inventing an answer; nothin
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from .. import db
-from ..models import PrepArtifact
+from ..models import PrepArtifact, PrepSession
 from . import materials, prompts
 
 log = logging.getLogger("autoapply.prep")
+_CHECKED = re.compile(r"^\s*[-*+]\s+\[[ xX]\]\s+(.+?)\s*$")
+
+
+def _checklist(row: PrepArtifact) -> dict[str, Any] | None:
+    """Convert plain Markdown checkboxes verbatim, keeping headings as groups."""
+    if (row.answers or "").strip():
+        return None
+    items = []
+    group = ""
+    for line in (row.body or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("#"):
+            group = line.lstrip("#").strip()
+            continue
+        match = _CHECKED.fullmatch(line)
+        if not match:
+            return None
+        items.append({"id": f"i{len(items) + 1}", "text": match.group(1), "required": True, "group": group, "claim_ids": []})
+    if not items:
+        return None
+    return {"title": row.title, "summary": "", "objectives": [], "minutes": None, "content": {"items": items}, "questions": [], "refs": {}}
 
 
 def _prompt(row: PrepArtifact, ctype: str, ctx: dict[str, Any], problems: list[str]) -> str:
@@ -38,7 +62,7 @@ def run(artifact_id: int) -> dict[str, Any]:
     """Convert a Markdown piece (by any id of its family: its current version is converted). Returns artifact_json of
     the new, typed version (with content and problems). KeyError: no such piece; ValueError: a piece that is typed
     already, one whose kind has no type, a document the model could not map without inventing (the problems said)."""
-    from .sessions import _current_of
+    from .sessions import TIMED_ACTIVITIES, _current_of, resolve_activity
 
     with db.session() as s:
         row = s.get(PrepArtifact, int(artifact_id))
@@ -50,27 +74,35 @@ def run(artifact_id: int) -> dict[str, Any]:
         ctype = materials.KIND_CTYPE.get(row.kind)
         if ctype is None:
             raise ValueError(f"a piece of kind {row.kind!r} has no typed form")
+        session = s.get(PrepSession, row.session_id)
+        timed_tasks = []
+        for p in session.plan or []:
+            if isinstance(p, dict):
+                activity = resolve_activity(s, session, p)
+                if activity["type"] in TIMED_ACTIVITIES and activity.get("legacy_artifact_id") == row.id:
+                    timed_tasks.append(p)
         s.expunge(row)
     ctx = materials.context(row.session_id)
     claims = {c["id"] for c in ctx["claims"]}
-    system = "\n\n".join([prompts.CONVERT_SYSTEM, "The type it becomes: " + prompts.CTYPE_GUIDE[ctype], prompts.QUESTION_GUIDE, prompts.EDITORIAL, prompts.SHARED_RULES])
-    schema = materials.piece_schema(ctype, problems=True)
     problems: list[str] = []
-    for _ in range(2):
-        got = materials.ask(_prompt(row, ctype, ctx, problems), schema, system=system, max_tokens=16000)
-        ready, problems, _minor = materials.check_piece(ctype, got, claims, strict=True)
-        if ready is not None:
-            break
-        if any(p.startswith("the model could not map") for p in problems):
-            break       # (what the document does not say is not there the second time either)
-    else:
-        ready = None
+    ready = _checklist(row) if ctype == "checklist" else None
+    if ready is None:
+        system = "\n\n".join([prompts.CONVERT_SYSTEM, "The type it becomes: " + prompts.CTYPE_GUIDE[ctype], prompts.QUESTION_GUIDE, prompts.EDITORIAL, prompts.SHARED_RULES])
+        schema = materials.piece_schema(ctype, problems=True)
+        for _ in range(2):
+            got = materials.ask(_prompt(row, ctype, ctx, problems), schema, system=system, max_tokens=16000)
+            ready, problems, _minor = materials.check_piece(ctype, got, claims, strict=True)
+            if ready is not None or any(p.startswith("the model could not map") for p in problems):
+                break
     if ready is None:
         raise ValueError("the document could not be converted without inventing: " + "; ".join(problems)[:500])
     from . import content as C
 
-    basis = {"claims": [c for c in C.cited([ready.get("content"), ready.get("intro"), ready["questions"]]) if c in claims],
+    cited = C.cited([ready.get("content"), ready.get("intro"), ready["questions"]])
+    basis = {"claims": list(dict.fromkeys(c for c in [*((row.basis or {}).get("claims") or []), *cited] if c in claims)),
              "materials": list((row.basis or {}).get("materials") or []), "converted_from": row.id}
-    spec = {"ctype": ctype, "title": "", "summary": "", "objectives": [], "component": row.component or "", "minutes": None, "shared": False}
+    spec = {"ctype": ctype, "title": row.title, "keep_title": row.by == "user", "summary": "", "objectives": [], "component": row.component or "", "minutes": row.minutes,
+            "mock_minutes": next((p["minutes"] for p in timed_tasks if p.get("minutes")), None), "shared": False}
     # (the document's own language is kept, and which one it is was never recorded: "")
-    return materials.store_piece(row.session_id, spec, ready, langs={"study": "", "practice": ""}, basis=basis, replaces=row.id)
+    return materials.store_piece(row.session_id, spec, ready, langs={"study": "", "practice": ""}, basis=basis,
+                                 replaces=row.id, mock=bool(timed_tasks))

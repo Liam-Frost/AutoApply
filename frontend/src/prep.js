@@ -8,6 +8,12 @@ export const STAGES = ['oa', 'va', 'screen', 'manager', 'technical', 'behavioral
 export const PREP_STATUSES = ['to_research', 'researching', 'in_progress', 'to_review', 'done', 'archived']
 export const CLAIM_STATUSES = ['confirmed', 'reported', 'inferred', 'unknown']
 export const ARTIFACT_KINDS = ['brief', 'review', 'questions', 'deep_dive', 'va_guide', 'ask_back', 'checklist']
+export const GENERATION_FORMATS = ['knowledge_module', 'question_set', 'simulation', 'checklist', 'company_brief', 'interview_guide']
+export function formatName(kind) {
+  if (kind === 'simulation') return t('prep.create.simulation')
+  if (GENERATION_FORMATS.includes(kind)) return t('prep.content.ctype.' + kind)
+  return t('prep.kind.' + (ARTIFACT_KINDS.includes(kind) ? kind : 'brief'))
+}
 export const MODES = ['text', 'timed', 'va']
 export const PROVIDERS = ['auto', 'model', 'browser', 'brave', 'searxng']
 
@@ -69,6 +75,8 @@ export const nowSays = (c) => (c.correction ? { statement: c.correction.statemen
 // How the claim's source was read, in a word: verified (the quote is in the page the program read), quote_missing (the page
 // was read and the quote is not in it), search_only, unreadable (blocked or an error), none (no source, or nothing to check).
 export function evidenceOf(c) {
+  if (c.evidence_kind === 'search_snippet') return 'search_only'
+  if (c.evidence_kind === 'user_provided') return 'user_provided'
   if (c.verified) return 'verified'
   const s = c.source
   if (!s) return 'none'
@@ -174,7 +182,7 @@ export function unknownText(u) {
 export function failureText(f, artifacts = []) {
   if (f.what === 'plan') return t('prep.fail.plan')
   if ((f.what === 'artifact' || f.what === 'piece') && f.ctype && f.objective) return t('prep.fail.piece', { title: f.objective })      // (a typed piece: named by its title)
-  if (f.what === 'artifact' || f.what === 'piece') return t('prep.fail.material', { kind: t('prep.kind.' + (ARTIFACT_KINDS.includes(f.kind) ? f.kind : 'brief')) })
+  if (f.what === 'artifact' || f.what === 'piece') return t('prep.fail.material', { kind: formatName(f.kind) })
   if (f.what === 'regenerate') {
     const a = artifacts.find((x) => x.id === f.artifact_id || x.replaces_id === f.artifact_id)
     return t('prep.fail.regenerate', { title: a ? a.title : '—' })
@@ -285,7 +293,7 @@ export function rowPlan(row) {
 }
 
 // --- the learning path ---------------------------------------------------------------------------------------------------
-export const ACTIVITIES = ['intel', 'study', 'practice', 'mock', 'checklist', 'experience', 'external', 'custom']
+export const ACTIVITIES = ['intel', 'study', 'motivation', 'story', 'practice', 'timed', 'mock', 'checklist', 'experience', 'external', 'custom']
 // What a plan item asks to do: { type, root, component, url }. An older item has no activity: one with a piece of
 // material is studying it; one without is a task the applicant ticks.
 export function activityOf(p) {
@@ -293,6 +301,14 @@ export function activityOf(p) {
   if (a && ACTIVITIES.includes(a.type)) return { type: a.type, root: a.artifact_id ?? null, component: a.component || '', url: a.url || '' }
   if (p && p.artifact_id) return { type: 'study', root: p.artifact_id, component: '', url: '' }
   return { type: 'custom', root: null, component: '', url: '' }
+}
+export function activityAction(item) {
+  const activity = activityOf(item)
+  if (activity.type === 'custom') return ''
+  if (activity.type === 'external') return activity.url ? 'external' : ''
+  if (item.activity?.content_type && !activity.root) return item.activity.legacy_artifact_id ? 'upgrade' : 'generate'
+  if (['study', 'motivation', 'practice', 'timed', 'mock', 'checklist'].includes(activity.type) && !activity.root) return ''
+  return activity.type
 }
 // The items of a plan that are objects (a plan is the server's JSON: nothing else is shown).
 export const planItems = (plan) => arr(plan).filter((p) => p && typeof p === 'object')
@@ -354,9 +370,10 @@ export function practiceFigures(p) {
 }
 
 // --- the content of a round --------------------------------------------------------------------------------------------
-export const CONTENT_GROUPS = ['modules', 'sets', 'guides', 'checklists', 'legacy']
+export const CONTENT_GROUPS = ['modules', 'sets', 'simulations', 'guides', 'checklists', 'legacy']
 const GROUP_OF = { knowledge_module: 'modules', question_set: 'sets', interview_guide: 'guides', company_brief: 'guides', external_resource: 'guides', checklist: 'checklists' }
-export const groupOf = (a) => GROUP_OF[a && a.ctype] || 'legacy'
+export const groupOf = (a) => a?.ctype === 'question_set' && (a.prefer_mock ?? (Number(a.timed_minutes) > 0))
+  ? 'simulations' : GROUP_OF[a?.ctype] || 'legacy'
 export const isLegacy = (a) => groupOf(a) === 'legacy'
 // The pieces by group, in the order of CONTENT_GROUPS, the empty groups left out.
 export function contentGroups(artifacts) {

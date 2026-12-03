@@ -232,7 +232,7 @@ def test_the_program_makes_plain_queries_when_no_model_answers(app_env, monkeypa
     assert any(x["url"] == "https://careers.acme.example/early-careers" and x["read"] == "ok" for x in got["sources"])
 
 
-def test_a_second_run_replaces_the_web_claims_but_keeps_a_corrected_one(app_env, monkeypatch, pages):
+def test_a_second_run_augments_the_web_claims_and_keeps_the_evidence_and_corrections(app_env, monkeypatch, pages):
     from autoapply.prep import research, search, sessions
 
     sid = _session()
@@ -253,9 +253,30 @@ def test_a_second_run_replaces_the_web_claims_but_keeps_a_corrected_one(app_env,
     kept = [c for c in after if c["id"] == wrong["id"]]
     assert kept and kept[0]["correction"]["statement"] == "It took 90 minutes for me." and kept[0]["source"]["url"] == "https://careers.acme.example/early-careers"
     web = [c for c in after if c["source"] and c["source"]["url"] and c["id"] != wrong["id"]]
-    assert [c["topic"] for c in web] == ["topics"] and web[0]["verified"] is True
-    assert sum(1 for c in after if c["source"] and not c["source"]["url"]) == mail_count          # (the invitation's: made again, not twice)
-    assert not any(c["topic"] == "platform" and c["source"] and c["source"]["url"] for c in after)
+    assert any(c["topic"] == "topics" and c["verified"] for c in web)
+    assert sum(1 for c in after if c["source"] and not c["source"]["url"]) == mail_count
+    assert {c["id"] for c in first} < {c["id"] for c in after}
+
+
+def test_a_rediscovered_claim_is_verified_when_its_source_recovers(app_env, monkeypatch, pages):
+    from autoapply.prep import research, search
+
+    sid = _session()
+    monkeypatch.setattr(search, "state", _state("model"))
+    claim = MODEL_ANSWER["claims"][0]
+    url = claim["url"]
+    _model(monkeypatch, {"claims": [claim], "unknown": [], "queries": []})
+    pages["book"][url] = _page(url, read="error", why="timeout")
+    assert research.run(sid, "quick")["state"] == "done"
+    first, = [c for c in _claims(sid) if c["statement"] == claim["statement"]]
+    assert not first["verified"]
+
+    pages["book"][url] = _page(url)
+    assert research.run(sid, "quick")["state"] == "done"
+    current, = [c for c in _claims(sid) if c["statement"] == claim["statement"]]
+    assert current["id"] == first["id"]
+    assert current["verified"] and current["status"] == "confirmed"
+    assert pages["seen"].count(url) == 2
 
 
 def test_cancelled_between_steps_it_stops_and_keeps_what_is_stored(app_env, monkeypatch, pages):
@@ -418,6 +439,267 @@ def test_the_task_runs_the_research(app_env, monkeypatch, pages):
         t = s.get(Task, tid)
         assert t.status == "done" and t.result["state"] == "done" and t.result["verified"] >= 1
     assert sessions.get(sid)["session"]["research"]["mode"] == "standard"
+
+
+def test_source_intervention_uses_action_required_and_resumes_only_the_user_excerpt(app_env, monkeypatch, pages):
+    from fastapi.testclient import TestClient
+
+    from autoapply import llm, tasks
+    from autoapply.api.main import app
+    from autoapply.prep import research, search
+
+    sid = _session()
+    blocked = "https://forum.example/t/acme-oa"
+    available = "https://careers.acme.example/early-careers"
+    excerpt = "A candidate was asked to explain an SQL join and then discuss past teamwork."
+    monkeypatch.setattr(search, "state", _state("browser"))
+    monkeypatch.setattr(search, "search", lambda *a, **k: [search.Result(blocked, "Candidate experience", "A candidate mentioned graph questions."),
+                                                            search.Result(available, "Early careers", "The official assessment outline.")])
+
+    def model(prompt, schema, **_):
+        if "queries" in schema["properties"]:
+            return {"queries": ["Acme Robotics online assessment"]}
+        if "overview" in schema["properties"]:
+            return {"overview": [], "components": [], "unknown": []}
+        if "USER-PROVIDED EXCERPT" in prompt:
+            assert excerpt in prompt and "SEARCH RESULT" not in prompt
+            return {"claims": [{"topic": "topics", "statement": "SQL joins and teamwork were reported.", "status": "confirmed", "url": blocked,
+                                "source_kind": "employer", "quote": excerpt}], "unknown": []}
+        assert "the page could not be read: check_page" in prompt
+        return {"claims": [{"topic": "questions", "statement": "Graph questions were reported.", "status": "confirmed", "url": blocked,
+                            "source_kind": "employer", "quote": "A candidate mentioned graph questions."},
+                           {"topic": "format", "statement": "There are two coding questions and one SQL question.", "status": "confirmed", "url": available,
+                            "source_kind": "employer", "quote": "It has two coding questions and one SQL question."}], "unknown": []}
+
+    monkeypatch.setattr(llm, "json", model)
+    assert research.run(sid)["state"] == "done"
+    client = TestClient(app)
+    before = client.get(f"/api/preparation/sessions/{sid}").json()
+    original = next(x for x in before["sources"] if x["url"] == blocked)
+    assert original["read"] == "blocked" and original["access"]["state"] == "awaiting_human"
+    assert original["access"]["snippet"] == "A candidate mentioned graph questions."
+    snippet = next(c for c in before["claims"] if c["source_id"] == original["id"])
+    assert snippet["status"] == "reported" and snippet["evidence_kind"] == "search_snippet" and not snippet["verified"]
+    assert any(c["status"] == "confirmed" and c["verified"] for c in before["claims"] if c["source"] and c["source"]["url"] == available)
+    card, = [t for t in client.get("/api/todos").json() if t["kind"] == "research_access"]
+    assert card["category"] == "login" and card["payload"]["url"] == blocked
+    assert client.post(f"/api/todos/{card['id']}/snooze", json={"until": "2099-01-01T09:00"}).status_code == 200
+    assert client.post(f"/api/todos/{card['id']}/snooze", json={"until": None}).status_code == 200
+    seen = list(pages["seen"])
+    path = f"/api/todos/{card['id']}/research-source"
+    queued = client.post(path, json={"action": "provide", "excerpt": excerpt}).json()
+    assert queued["state"] == "queued" and client.post(path, json={"action": "provide", "excerpt": excerpt}).json()["task_id"] == queued["task_id"]
+    assert tasks.drain() == 1
+    assert pages["seen"] == seen
+    after = client.get(f"/api/preparation/sessions/{sid}").json()
+    source = next(x for x in after["sources"] if x["id"] == original["id"])
+    assert source["read"] == "user_provided" and source["excerpt"] == excerpt and source["access"]["snippet"] == original["access"]["snippet"]
+    added = next(c for c in after["claims"] if c["evidence_kind"] == "user_provided")
+    assert added["source_id"] == source["id"] and added["status"] == "reported" and not added["verified"]
+    assert {c["id"] for c in before["claims"]} < {c["id"] for c in after["claims"]}
+    assert not any(t["id"] == card["id"] for t in client.get("/api/todos").json())
+
+
+@pytest.mark.parametrize("action, expected", [("skip", "skipped"), ("cancel", "cancelled")])
+def test_pending_source_can_be_skipped_or_cancelled_without_removing_evidence(app_env, monkeypatch, pages, action, expected):
+    from autoapply.models import Todo
+    from autoapply.prep import research, search, sessions
+
+    sid = _session()
+    monkeypatch.setattr(search, "state", _state("model"))
+    _model(monkeypatch)
+    research.run(sid)
+    with db.session() as s:
+        card_id = s.query(Todo).filter_by(kind="research_access", status="open").one().id
+    old_ids = {c["id"] for c in _claims(sid)}
+    if action == "skip":
+        assert research.intervene(card_id, "skip")["state"] == "skipped"
+    else:
+        assert research.cancel(sid)["state"] == "done"
+    got = sessions.get(sid)
+    assert any(x["access"].get("state") == expected for x in got["sources"])
+    assert {c["id"] for c in got["claims"]} == old_ids
+    with db.session() as s:
+        assert s.get(Todo, card_id).status == "dismissed"
+
+
+@pytest.mark.parametrize("action", ["resume", "skip", "timeout", "open"])
+def test_research_browser_handoff_keeps_the_original_source_context(app_env, monkeypatch, action):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Event, Thread
+    from time import monotonic, sleep
+
+    from fastapi.testclient import TestClient
+
+    from autoapply import llm, remote, tasks
+    from autoapply.api.main import app
+    from autoapply.models import Todo
+    from autoapply.prep import research, search, sessions, source_browser
+
+    if not search._playwright_installed():
+        pytest.skip("Chromium is required for the controlled research handoff")
+    clicks = Event()
+    other_while_parked = Event()
+    requests = []
+    statement = "The practice guide describes two coding questions."
+
+    class Site(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append((self.path, self.headers.get("Cookie")))
+            pending_challenge = False
+            if self.path == "/other":
+                with db.session() as s:
+                    card = s.query(Todo).filter_by(kind="research_access", status="open").first()
+                    if card and source_browser.view(card.id):
+                        other_while_parked.set()
+                html = "<main>" + PAGE_TEXT * 3 + "</main>"
+            elif self.path == "/source" and self.headers.get("Cookie") == "fixture_verified=yes":
+                html = "<main>" + (statement + " ") * 8 + "</main>"
+            else:
+                # The anonymous response is a JS shell. Only the rendered page offers the manual step.
+                html = """<!doctype html><script>addEventListener('DOMContentLoaded', () => {
+                    document.body.innerHTML = '<form method="post" action="/verify"><button style="position:absolute;left:0;top:0;width:180px;height:60px">Verify you are human</button></form>'
+                })</script><body></body>"""
+                pending_challenge = action == "open"
+            self.send_response(403 if pending_challenge else 200)
+            if pending_challenge:
+                self.send_header("cf-mitigated", "challenge")
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(html.encode())
+
+        def do_POST(self):
+            assert self.path == "/verify"
+            self.send_response(303)
+            self.send_header("Set-Cookie", "fixture_verified=yes; Path=/; HttpOnly")
+            self.send_header("Location", "/source")
+            self.end_headers()
+            clicks.set()
+
+        def log_message(self, *_args):
+            pass
+
+    def eventually(check):
+        limit = monotonic() + 12
+        while monotonic() < limit:
+            if result := check():
+                return result
+            sleep(0.04)
+        pytest.fail("the controlled browser did not reach the expected state")
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    url = base + "/source"
+    other = base + "/other"
+    sid = _session()
+    monkeypatch.setattr(search, "state", _state("browser"))
+    monkeypatch.setattr(search, "browser_backend", lambda: "playwright")
+    monkeypatch.setattr(search, "SETTLE_MS", 75)
+    monkeypatch.setattr(source_browser, "HOLD_SECONDS", 20)
+    expired = Event()
+    if action == "timeout":
+        class VisitClock:
+            @staticmethod
+            def monotonic():
+                return 21.0 if expired.is_set() else 0.0
+
+        monkeypatch.setattr(source_browser, "time", VisitClock)
+    monkeypatch.setattr(search, "public", lambda value: (value in (url, other, base + "/verify"), "private_address"))
+    monkeypatch.setattr(search, "search", lambda *a, **k: [search.Result(url, "Assessment guide"), search.Result(other, "Recruiting FAQ")])
+    monkeypatch.setattr(research, "pick", lambda results, *_: [(result, "guide") for result in results])
+
+    def model(prompt, schema, **_):
+        if "queries" in schema["properties"]:
+            return {"queries": ["Acme Robotics online assessment"]}
+        if "overview" in schema["properties"]:
+            return {"overview": [], "components": [], "unknown": []}
+        if "resumed browser" in prompt:
+            assert other not in prompt
+            return {"claims": [{"topic": "questions", "statement": statement, "status": "reported",
+                                "url": url, "source_kind": "guide", "quote": statement}]}
+        return {"claims": []}
+
+    monkeypatch.setattr(llm, "json", model)
+    todo_id = None
+    try:
+        assert research.run(sid)["state"] == "done"
+        client = TestClient(app, base_url="https://testserver")
+        card, = [t for t in client.get("/api/todos").json() if t["kind"] == "research_access"]
+        todo_id = card["id"]
+        path = f"/api/todos/{todo_id}/research-source"
+        if action == "open":
+            assert not client.get(path).json() and not clicks.is_set()
+            assert client.post(path, json={"action": "open"}).json()["state"] == "opening"
+        window = eventually(lambda: client.get(path).json().get("id"))
+        data = sessions.get(sid)
+        assert {p["url"]: p["read"] for p in data["sources"] if p["url"]} == {url: "blocked", other: "ok"}
+        assert other_while_parked.is_set() == (action != "open")
+        request_count = len(requests)
+        if action in ("resume", "open"):
+            assert client.post(path, json={"action": "resume"}).json()["state"] == "checking"
+            eventually(lambda: client.get(path).json().get("restricted"))
+            assert tasks.drain() == 0 and not clicks.is_set()
+            assert client.post(f"/api/remote/{window}/input", json={"events": [{"t": "click", "x": 80, "y": 30}]}).status_code == 200
+            assert clicks.wait(5)
+            eventually(lambda: ("/source", "fixture_verified=yes") in requests)
+            assert client.post(path, json={"action": "resume"}).json()["state"] == "checking"
+            from autoapply.models import Task
+
+            def queued():
+                with db.session() as s:
+                    return s.query(Task).filter_by(ref=card["ref"], status="queued").count()
+
+            eventually(queued)
+            assert tasks.drain() == 1
+            assert all(p != "/other" for p, _ in requests[request_count:])
+            current = sessions.get(sid)
+            old = next(s for s in data["sources"] if s["url"] == url)
+            new = next(s for s in current["sources"] if s["id"] == old["id"])
+            assert new["read"] == "ok" and new["access"]["state"] == "retrieved"
+            assert any(c["statement"] == statement and c["verified"] for c in current["claims"])
+        else:
+            if action == "skip":
+                assert client.post(path, json={"action": "skip"}).json()["state"] == "skipped"
+            else:
+                expired.set()
+            state = "skipped" if action == "skip" else "timed_out"
+            eventually(lambda: any(s["access"].get("state") == state for s in sessions.get(sid)["sources"]))
+            assert len(requests) == request_count and not clicks.is_set()
+            assert tasks.drain() == 0
+        eventually(lambda: remote.get(window) is None and not source_browser.view(todo_id))
+    finally:
+        if todo_id is not None:
+            source_browser.close(todo_id)
+            eventually(lambda: not source_browser.view(todo_id))
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def test_access_fields_migrate_without_losing_old_claims_and_snippets(app_env):
+    from sqlalchemy import text
+
+    from autoapply.models import PrepClaim, PrepSource
+    from autoapply.prep import sessions
+
+    sid = _session()
+    with db.session() as s:
+        source = PrepSource(session_id=sid, url="https://example.com/thread", read="search_only", excerpt="Earlier search snippet")
+        s.add(source)
+        s.flush()
+        claim = PrepClaim(session_id=sid, source_id=source.id, topic="format", statement="Candidates mention video questions.")
+        s.add(claim)
+        s.flush()
+        cid = claim.id
+    with db.get_engine().begin() as connection:
+        connection.execute(text("ALTER TABLE prep_claims DROP COLUMN evidence_kind"))
+        connection.execute(text("ALTER TABLE prep_sources DROP COLUMN access"))
+    db.init_db()
+    evidence = sessions.get(sid)
+    assert evidence["sources"][0]["access"] == {} and evidence["sources"][0]["excerpt"] == "Earlier search snippet"
+    assert evidence["claims"][0]["id"] == cid and evidence["claims"][0]["evidence_kind"] == ""
 
 
 # --- the model's own web search: the command line, its tools, its environment, its cost --------------------------------

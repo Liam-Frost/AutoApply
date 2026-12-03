@@ -140,6 +140,8 @@ class RecruitmentRound(Base):
     priority: Mapped[int] = mapped_column(Integer, default=0)
     execution_status: Mapped[str] = mapped_column(String, default="unknown")
     outcome: Mapped[str] = mapped_column(String, default="unknown")
+    assessment_availability: Mapped[str] = mapped_column(String, default="unknown")
+    application_inactive: Mapped[bool] = mapped_column(Boolean, default=False)
     invited_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -657,7 +659,8 @@ class PrepSource(Base):
     final_url: Mapped[str] = mapped_column(String, default="")                    # where it led after redirects
     title: Mapped[str] = mapped_column(String, default="")
     kind: Mapped[str] = mapped_column(String, default="other")                    # employer | platform | candidate | guide | other
-    read: Mapped[str] = mapped_column(String, default="search_only")              # ok | blocked | search_only | error
+    read: Mapped[str] = mapped_column(String, default="search_only")              # ok | blocked | search_only | error | user_provided
+    access: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)             # latest retrieval, with the search snippet if one was seen
     fetched_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     published: Mapped[str] = mapped_column(Text, default="")                      # its date, as found on the page
     excerpt: Mapped[str] = mapped_column(Text, default="")                        # what was read (at most ~4000 characters)
@@ -681,6 +684,7 @@ class PrepClaim(Base):
     source_id: Mapped[int | None] = mapped_column(ForeignKey("prep_sources.id", ondelete="SET NULL"), nullable=True)
     quote: Mapped[str] = mapped_column(Text, default="")                          # copied from the source; empty rather than made up
     verified: Mapped[bool] = mapped_column(Boolean, default=False)                # the quote was found in the page the program itself read
+    evidence_kind: Mapped[str] = mapped_column(String, default="")                 # search_snippet | user_provided, when the page was not the evidence
     scope: Mapped[str] = mapped_column(Text, default="")                          # the year / region / role it applies to
     said_on: Mapped[str] = mapped_column(String, default="")                      # the date it was said, as found
     correction: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)   # the applicant's: {statement, status, reason, at}; the original is kept
@@ -823,3 +827,24 @@ class PrepExperience(Base):
     reusable: Mapped[bool] = mapped_column(Boolean, default=False)
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class CandidateStory(Base):
+    """Reusable candidate-owned facts, independent of the application that prompted drafting."""
+
+    __tablename__ = "candidate_stories"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    title: Mapped[str] = mapped_column(String, default="")
+    situation: Mapped[str] = mapped_column(Text, default="")
+    task: Mapped[str] = mapped_column(Text, default="")
+    action: Mapped[str] = mapped_column(Text, default="")
+    result: Mapped[str] = mapped_column(Text, default="")
+    competencies: Mapped[list[str]] = mapped_column(JSON, default=list)
+    sources: Mapped[list[dict[str, str]]] = mapped_column(JSON, default=list)
+    question_keys: Mapped[list[str]] = mapped_column(JSON, default=list)
+    reusable: Mapped[bool] = mapped_column(Boolean, default=True)
+    fingerprint: Mapped[str | None] = mapped_column(String, nullable=True, unique=True)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now)

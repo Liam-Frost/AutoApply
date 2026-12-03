@@ -791,6 +791,111 @@ def test_parallel_rounds_in_list_and_pipeline(site):
     page.locator("#recruitment-round-form").get_by_text("Round type").wait_for()
 
 
+def test_application_tabs_stay_in_place_with_preparation(site):
+    aid = site.app_id(ui_data.CJK_COMPANY, "interview")
+    path = f"/api/applications/{aid}/rounds"
+    rid = site.api(path, {"type": "technical_interview", "name": "QA Preparation tab check"})["round_id"]
+    site.api(f"{path}/{rid}/preparation", {})
+    page = site.go(f"/applications/{aid}#record", width=1280, reload=True)
+    tabs = page.locator(".app-tabs")
+    overview = page.locator("section#record")
+    overview.get_by_role("link", name="Open", exact=True).first.wait_for()
+    top = tabs.bounding_box()["y"]
+    for label in ("Agent", "Recruitment pipeline", "Materials", "Email", "Timeline", "Posting"):
+        tabs.get_by_role("tab", name=label, exact=label not in {"Materials", "Email", "Timeline"}).click()
+        assert abs(tabs.bounding_box()["y"] - top) <= 1, label
+        assert not overview.is_visible()
+
+
+def test_preparation_plan_opens_the_timed_runner_and_interactive_checklist(site):
+    sid = next(r["session_id"] for r in site.api("/api/preparation/hub")["rows"] if r["company"] == "Harbor Bank")
+    base = f"/preparation/sessions/{sid}"
+    active_mock = next(
+        p for p in site.api(f"/api/preparation/sessions/{sid}")["practices"]
+        if p["mode"] == "mock" and p["state"] == "active"
+    )
+    page = site.go(base + "/plan", reload=True)
+    page.get_by_role("button", name="Resume the mock", exact=True).click()
+    page.wait_for_url(f"**/practice/{active_mock['id']}")
+    page.get_by_role("timer").wait_for()
+    page.locator(".pq-main").wait_for()
+    assert page.locator(".pq-nav-btn").count() > 1
+
+    page = site.go(base + "/plan")
+    checklist = page.get_by_role("button", name="Open checklist", exact=True)
+    checklist.click()
+    page.wait_for_url("**/learn/*")
+    item = page.locator(".pc-cl-item input").first
+    checked = item.is_checked()
+    method = item.uncheck if checked else item.check
+    with page.expect_response(lambda r: "/checklist" in r.url and r.request.method == "POST") as saved:
+        method()
+    assert saved.value.ok
+    page.reload()
+    assert item.is_checked() != checked
+
+
+def test_preparation_overview_opens_the_resource_directly(site):
+    sid = next(r["session_id"] for r in site.api("/api/preparation/hub")["rows"] if r["company"] == "Harbor Bank")
+    page = site.go(f"/preparation/sessions/{sid}", reload=True)
+    hero = page.locator(".overview-hero")
+    ring = hero.get_by_role("progressbar")
+    ring.wait_for()
+    assert ring.get_attribute("aria-valuenow") == "2"
+    assert ring.get_attribute("aria-valuemax") == "5"
+    assert "40%" in ring.inner_text()
+    page.locator(".overview-quick").get_by_role("button", name="Study materials").click()
+    page.wait_for_url(f"**/preparation/sessions/{sid}/learn/*")
+
+
+def test_study_cards_show_real_progress_and_reopen_attempts(site):
+    sid = next(r["session_id"] for r in site.api("/api/preparation/hub")["rows"] if r["company"] == "Harbor Bank")
+    base = f"/preparation/sessions/{sid}"
+    page = site.go(base + "/study", reload=True)
+    module = page.locator(".prep-resource-modules")
+    assert module.get_by_role("progressbar").get_attribute("value") == "0.5"
+    questions = page.locator(".prep-resource-sets")
+    assert questions.get_by_role("progressbar").get_attribute("value") == "0.875"
+    history = page.locator(".prep-practice-history")
+    history.get_by_text("14/16 points", exact=True).wait_for()
+    mock = page.locator(".prep-resource-simulations").get_by_role("link", name="Resume")
+    attempt = next(p for p in site.api(f"/api{base}")["practices"] if p["mode"] == "mock" and p["state"] == "active")
+    mock.click()
+    page.wait_for_url(f"**/practice/{attempt['id']}")
+
+
+def test_expired_assessment_is_renewed_from_its_round(site):
+    from datetime import date, timedelta
+
+    aid = site.app_id(ui_data.CJK_COMPANY, "interview")
+    path = f"/api/applications/{aid}"
+    first_day = date.today() + timedelta(days=4)
+    rid = site.api(path + "/rounds", {
+        "type": "online_assessment", "name": "QA renewable assessment", "event": {"due_at": str(first_day)},
+    })["round_id"]
+    prep = site.api(f"{path}/rounds/{rid}/preparation", {})["id"]
+    page = site.go(f"/applications/{aid}?round={rid}#pipeline", reload=True)
+    node = page.locator(f"#round-{rid}")
+    node.get_by_role("button", name="Manage round").click()
+    page.get_by_role("menuitem", name="Edit round", exact=True).click()
+    form = page.locator("#recruitment-round-form")
+    form.get_by_role("combobox", name="Assessment availability").click()
+    page.get_by_role("option", name="Expired", exact=True).click()
+    form.get_by_role("checkbox", name="On hold").check()
+    page.get_by_role("dialog", name="Edit round").get_by_role("button", name="Save", exact=True).click()
+    page.locator(".status-line").get_by_text("On hold", exact=True).wait_for()
+    node.get_by_role("button", name="Record renewed deadline").click()
+    renewed_day = first_day + timedelta(days=7)
+    page.get_by_label("Deadline", exact=True).fill(str(renewed_day))
+    page.get_by_role("dialog").get_by_role("button", name="Save", exact=True).click()
+    page.locator(".status-line").get_by_text("Recruitment in progress", exact=True).wait_for()
+    actual = site.api(path)
+    round_data = next(r for r in actual["recruitment"]["rounds"] if r["id"] == rid)
+    assert round_data["assessment_availability"] == "available"
+    assert round_data["preparation"]["id"] == prep
+    assert round_data["deadline"]["confirmed_at"] == str(renewed_day)
+
+
 def test_manual_interview_schedule_and_outcome_through_the_browser(site):
     """Editing a real calendar item keeps the round and its preparation, with execution and outcome recorded separately."""
     from datetime import date, timedelta

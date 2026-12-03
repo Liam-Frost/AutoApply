@@ -24,3 +24,7 @@ works from the invitation, the posting and your own material, and says so.
 
 "Research new invitations automatically" (off by default) starts a quick research of a round as soon as an invitation
 to an interview or assessment arrives.
+
+When a source needs manual access, open it from Action Required, postpone it, skip it or supply a public excerpt you can read. Research continues on its other sources. Evidence shows when a claim came from a search snippet or an excerpt you supplied.
+
+When the preparation browser encounters a verification page, its window stays available briefly in Action Required. After completing the site's verification yourself, resume that source in the same window. Other sources continue while the window is open.

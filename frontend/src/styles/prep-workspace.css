@@ -6,10 +6,17 @@
 .app-sub > .prep-budget { flex: none; }
 
 /* --- Overview: two columns where there is room, the main one first -------------------------------------------------------- */
-.prep-ov { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--s4); align-items: start; }
-.prep-ov-main, .prep-ov-side { display: grid; gap: var(--s4); min-width: 0; }
-.prep-ov .card { margin: 0; }
-@media (max-width: 1180px) { .prep-ov { grid-template-columns: minmax(0, 1fr); } }
+.prep-ov { display: grid; gap: var(--s4); }
+.prep-ov .card { margin: 0; min-width: 0; }
+.prep-ov .prep-ov-facts { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+.prep-round-facts { display: grid; gap: var(--s4); }
+.prep-round-facts > section { min-width: 0; }
+.prep-overview-notes > summary { cursor: pointer; font-weight: var(--fw-medium); }
+.prep-overview-notes[open] > summary { margin-bottom: var(--s3); }
+@media (min-width: 1180px) {
+  .prep-round-facts.has-parts { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .prep-round-facts.has-parts > section + section { padding-inline-start: var(--s4); border-inline-start: 1px solid var(--border); }
+}
 
 .prep-next { border-left: 3px solid var(--primary); }
 .prep-next-label { margin-bottom: var(--s1); text-transform: none; }
@@ -17,6 +24,10 @@
 .prep-next-what { min-width: 12rem; }
 .prep-next-title { font-size: var(--fs-lg); font-weight: var(--fw-medium); color: var(--text); overflow-wrap: anywhere; }
 .prep-next-line > button { flex: none; }
+.prep-format-line { margin-top: var(--s1); }
+.prep-step-state { color: var(--text-3); }
+.prep-step-state svg { width: 1em; height: 1em; }
+.prep-step.done .prep-step-state { color: var(--ok); }
 
 /* the plan's progress: a thin bar and its figures in words */
 .prep-meter { height: 6px; border-radius: var(--r-pill); background: var(--neutral-soft); overflow: hidden; margin: var(--s1) 0 var(--s2); }

@@ -12,6 +12,7 @@ export const family = (x) => 'ev-' + (FAMILY[x.kind] || 'system')
 export const kindName = (x) => t('calendar.kind.' + x.kind)
 // the words for where it stands: an interview still to come is "upcoming", other open things "to do"
 export function statusName(x, now) {
+  if (['expired', 'deadline_conflict', 'deadline_candidate'].includes(x.event_status)) return t('recruitment.state.' + x.event_status)
   const s = status(x, now)
   // (an event is coming, not waiting for the applicant: one of their own calendar is not a task either)
   if (s === 'open' && (x.kind === 'interview' || x.kind === 'assessment' || x.kind === 'own')) return t('calendar.status.upcoming')

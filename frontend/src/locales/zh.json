@@ -2874,7 +2874,8 @@
     "stop": "停止",
     "howItHears": "它会在下一步操作时看到你的话，这些话会保留在这份申请的记录中。停止后，它会在下一步操作前停下，网站上已保存的内容不受影响。",
     "told": "已发送，它会在下一步操作时看到",
-    "stopped": "已停止，Agent 会在下一步操作前停下"
+    "stopped": "已停止，Agent 会在下一步操作前停下",
+    "runSummary": "本次运行已结束，共 {n} 步"
   },
   "application": {
     "backToList": "申请",
@@ -2954,7 +2955,7 @@
     "fixNotePlaceholder": "例如：11 月 20 日电话面试",
     "recorded": "已记录",
     "tab": {
-      "record": "申请记录",
+      "record": "概览",
       "agent": "Agent",
       "materials": "材料",
       "mail": "邮件",
@@ -2969,7 +2970,7 @@
     "fileGone": "（文件已不在）",
     "inFiles": "在材料库中查看",
     "noMaterials": "这份申请没有上传材料的记录。",
-    "contacts": "你在这家公司的人脉",
+    "contacts": "公司联系人",
     "followUp": "跟进 {day}",
     "noContacts": "人脉中没有这家公司的联系人。",
     "addContact": "添加",
@@ -3035,7 +3036,9 @@
       "checkedNot": "{what}没有进行",
       "prepResearched": "已研究这一轮",
       "prepDebrief": "已记录复盘"
-    }
+    },
+    "materialsDraft": "申请记录中的材料",
+    "openTimeline": "查看完整时间线"
   },
   "applications": {
     "title": "申请",
@@ -3723,7 +3726,7 @@
     "status": {
       "to_research": "待研究",
       "researching": "研究中",
-      "in_progress": "已开始",
+      "in_progress": "准备进行中",
       "to_review": "待复盘",
       "done": "已完成",
       "archived": "已归档"
@@ -3876,8 +3879,9 @@
       "blocked": "网站拒绝访问",
       "search_only": "仅有搜索结果",
       "error": "无法读取",
-      "blockedTip": "该网站显示了人机验证或登录页。程序不会绕过它们，请自己打开链接查看。",
-      "searchOnlyTip": "只知道搜索引擎显示的摘要，页面本身没有读取。"
+      "blockedTip": "在浏览器中打开来源，查看是否可以阅读。",
+      "searchOnlyTip": "只知道搜索引擎显示的摘要，页面本身没有读取。",
+      "user_provided": "用户提供的摘录"
     },
     "research": {
       "title": "研究",
@@ -3903,7 +3907,7 @@
       "standard": "标准研究",
       "modes": "快速：约 2 次搜索、3 个页面，通常一到三分钟，最多约六分钟。标准：约 4 次搜索、8 个页面，最多约十四分钟。研究在后台进行，可以离开此页。",
       "again": "重新研究",
-      "againAsk": "重新研究这一轮？上次研究的结果会被替换，你的更正会保留。",
+      "againAsk": "重新研究这一轮？现有证据和更正会保留。",
       "queued": "已加入研究队列"
     },
     "mode": {
@@ -4139,7 +4143,7 @@
       "recorded": "已在别处作答（录制）：没有可供 AI 评价的文字。请在下方写下你的自评。"
     },
     "notes": {
-      "title": "面试前笔记",
+      "title": "准备笔记",
       "help": "你自己的笔记：要说什么、要问什么、当天要记住什么。只有你能看到。",
       "hint": "想记下的内容",
       "unsaved": "未保存",
@@ -4387,7 +4391,8 @@
         "sets": "题组",
         "guides": "指南与简报",
         "checklists": "清单",
-        "legacy": "旧版文档"
+        "legacy": "旧版文档",
+        "simulations": "限时模拟"
       },
       "notPractised": "尚未练习",
       "studied": "已学完",
@@ -4451,7 +4456,10 @@
         "checklist": "清单",
         "experience": "以往经验",
         "external": "外部资源",
-        "custom": "任务"
+        "custom": "任务",
+        "story": "STAR 故事",
+        "timed": "限时测评",
+        "motivation": "公司与求职动机"
       },
       "act": {
         "intel": "查看情报",
@@ -4460,7 +4468,12 @@
         "mock": "开始模拟",
         "checklist": "打开清单",
         "experience": "查看以往经验",
-        "external": "打开"
+        "external": "打开",
+        "story": "打开故事编辑器",
+        "timed": "开始限时测评",
+        "motivation": "阅读公司简报",
+        "upgrade": "升级材料",
+        "generate": "生成内容"
       },
       "basis": {
         "employer_ask": "雇主明确要求。",
@@ -4484,7 +4497,24 @@
       "resume": "继续",
       "reviewIt": "查看",
       "practise": "练习",
-      "mock": "模拟"
+      "mock": "模拟",
+      "preparingActivity": "正在准备「{title}」的内容",
+      "activityPending": "活动待完成",
+      "path": {
+        "completed": "已完成任务",
+        "planned": "计划用时",
+        "remaining": "剩余用时",
+        "current": "下一项活动",
+        "done": "已完成",
+        "pending": "待完成",
+        "activityProgress": "活动进度",
+        "sectionsRead": "已读 {done}/{total} 节",
+        "itemsChecked": "已检查 {done}/{total} 项",
+        "continueStudy": "继续学习",
+        "resumeMock": "继续模拟",
+        "resumePractice": "继续练习",
+        "resumeTimed": "继续限时测评"
+      }
     },
     "retro": {
       "title": "预期与实际",
@@ -4898,6 +4928,142 @@
       "versions": "版本",
       "versionsHint": "保存编辑或重新生成都会新增一个版本；早期版本仍可查看。",
       "what": "这份材料"
+    },
+    "access": {
+      "open": "在浏览器中打开",
+      "add": "添加摘录",
+      "intelligence": "查看招聘情报",
+      "skip": "跳过来源",
+      "skipped": "已跳过来源",
+      "excerpt": "公开内容摘录",
+      "excerptHelp": "自行打开来源后，可粘贴最多 4,000 字的公开内容，交由你配置的 AI 服务分析。",
+      "analyze": "分析摘录",
+      "queued": "已请求分析摘录",
+      "failed": "无法分析摘录。请重新添加摘录。",
+      "waiting": "{n} 个来源待处理",
+      "cancel": "取消待处理来源",
+      "state": {
+        "awaiting_human": "待人工处理",
+        "skipped": "已跳过",
+        "timed_out": "读取超时",
+        "cancelled": "已取消"
+      },
+      "snippet": "搜索摘要",
+      "verify": "打开验证窗口",
+      "opening": "正在打开验证窗口…",
+      "windowUnavailable": "验证窗口不可用。你仍可在自己的浏览器中打开来源或提交公开摘录。",
+      "resumeSource": "恢复此来源",
+      "checkingSource": "正在检查此来源的可访问性…",
+      "stillRestricted": "此来源仍受限制。请完成站点验证并返回原页面后重试。",
+      "verifyHelp": "请手动完成站点验证。公开页面显示后，恢复此来源。"
+    },
+    "create": {
+      "format": "内容形态",
+      "focus": "准备主题",
+      "simulation": "限时模拟",
+      "purpose": {
+        "technical": "技术知识",
+        "behavioral": "行为面试",
+        "project": "项目深挖",
+        "company": "公司与岗位",
+        "format": "测评形式",
+        "checklist": "最后准备",
+        "custom": "自定主题"
+      },
+      "questions": "{n} 道题"
+    },
+    "story": {
+      "bank": "经历故事库",
+      "editor": "STAR 故事编辑器",
+      "title": "故事标题",
+      "situation": "情境",
+      "task": "任务",
+      "action": "行动",
+      "result": "结果",
+      "competencies": "能力",
+      "onePerLine": "每行填写一项能力",
+      "sources": "来源",
+      "queued": "故事生成已排队",
+      "saved": "故事已保存",
+      "confirmAsk": "确认此故事准确反映你的经历？",
+      "confirm": "确认故事",
+      "confirmed": "已确认",
+      "none": "暂无经历故事",
+      "open": "打开故事",
+      "new": "撰写故事",
+      "generate": "根据我的材料起草",
+      "draftsReady": "{n} 份故事草稿已就绪",
+      "noDrafts": "未找到资料支持的故事草稿",
+      "cancelled": "故事草稿生成已取消",
+      "draftFailed": "故事草稿生成失败",
+      "generationDetails": "草稿生成详情",
+      "questions": "关联问题",
+      "unlink": "取消关联",
+      "linkQuestion": "关联练习题",
+      "chooseQuestion": "选择题目",
+      "questionUnavailable": "题目已不可用",
+      "answerVariants": "回答草稿",
+      "draftAnswers": "生成回答草稿",
+      "answerLength": "回答长度",
+      "concise": "简短版",
+      "full": "完整版",
+      "answerText": "回答草稿正文",
+      "copyAnswer": "复制回答",
+      "source": {
+        "profile": "个人资料中的经历",
+        "stories": "个人经历资料",
+        "resume": "简历",
+        "debrief": "已确认的复盘",
+        "other": "候选人资料"
+      },
+      "reusable": "在其他准备中复用"
+    },
+    "cards": {
+      "fraction": "{done}/{total}",
+      "questions": "题目数",
+      "questionsAnswered": "作答题数",
+      "answered": "已答 {count}",
+      "points": "最近一次练习得分 {count}",
+      "timeLimit": "限时",
+      "sectionsDone": "已完成章节",
+      "itemsChecked": "已勾选项目",
+      "unscored": "无自动评分",
+      "noResult": "无结果记录",
+      "practised": "已练习",
+      "checklistComplete": "检查清单已完成",
+      "notStarted": "尚未开始",
+      "continueStudy": "继续学习",
+      "legacy": "旧版文档",
+      "viewQuestions": "查看题目",
+      "history": {
+        "title": "题集",
+        "mode": "模式",
+        "date": "日期",
+        "action": "操作"
+      },
+      "resources": "学习资源"
+    },
+    "visual": {
+      "continueStudy": "继续学习",
+      "duration": "时长",
+      "components": "测评环节",
+      "format": "形式",
+      "quickStudy": "学习材料",
+      "quickPractice": "练习题",
+      "quickChecklist": "准备清单",
+      "points": "{points}/{max} 分",
+      "yourPrep": "你的准备进度",
+      "taskCount": "{done}/{total} 项任务",
+      "nextActivity": "下一项活动",
+      "itemCount": "已勾选 {done}/{total} 项",
+      "plannedMinutes": "计划 {n} 分钟",
+      "timeDone": "已完成计划用时",
+      "timeLeft": "计划剩余用时",
+      "lastPractice": "最近练习",
+      "assessmentBrief": "测评简报",
+      "roundBrief": "轮次简报",
+      "verifyFacts": "需要核实的细节",
+      "quickAccess": "快捷入口"
     }
   },
   "recruitment": {
@@ -4964,7 +5130,7 @@
       "other": "其他环节"
     },
     "state": {
-      "unknown": "执行情况未知",
+      "unknown": "活动状态待确认",
       "invited": "已获邀请",
       "awaiting_scheduling": "待安排",
       "scheduled": "已安排",
@@ -4972,7 +5138,10 @@
       "in_progress": "进行中",
       "completed": "已完成",
       "cancelled": "已取消",
-      "missed": "已错过"
+      "missed": "已错过",
+      "expired": "测评已过期",
+      "deadline_conflict": "截止日期有冲突",
+      "deadline_candidate": "截止时间待确认"
     },
     "outcome": {
       "unknown": "结果未知",
@@ -4998,7 +5167,12 @@
       "wait_for_feedback": "等待招聘反馈",
       "provide_information": "提交所需材料",
       "review_offer": "审阅 Offer",
-      "handle_pending_action": "处理待办"
+      "handle_pending_action": "处理待办",
+      "review_extension": "查看续期要求",
+      "review_expired_assessment": "查看已过期测评",
+      "resolve_deadline": "核实截止日期",
+      "update_recruitment_status": "更新招聘状态",
+      "attend_interview": "参加面试"
     },
     "owner": {
       "user": "你",
@@ -5011,12 +5185,13 @@
       "preparing": "准备投递",
       "submitting": "投递中",
       "submitted": "已投递",
-      "in_process": "招聘中",
+      "in_process": "招聘进行中",
       "offer_received": "已收到 Offer",
       "accepted": "已接受 Offer",
       "rejected": "申请被拒",
       "withdrawn": "已撤回申请",
-      "closed": "招聘已结束"
+      "closed": "招聘已结束",
+      "inactive": "招聘暂时失效"
     },
     "audit": {
       "created": "已添加招聘轮次",
@@ -5042,6 +5217,30 @@
     "cancelRoundAsk": "取消 {round}？",
     "losslessReassign": "现有记录及准备材料会保留。",
     "calendarTimezone": "使用日程时区",
-    "numberCompact": "第{n}轮"
+    "numberCompact": "第{n}轮",
+    "deadline": {
+      "planning": "准备目标日期",
+      "sources": "截止日期来源",
+      "use": "确认此截止日期",
+      "renew": "记录续期后的截止日期"
+    },
+    "viewPreparationHistory": "查看准备记录",
+    "activeRounds": "当前轮次",
+    "pastRounds": "历史轮次",
+    "availability": {
+      "label": "测评有效性",
+      "unknown": "有效性待确认",
+      "available": "有效",
+      "expired": "已过期"
+    },
+    "process": {
+      "history": "历史节点",
+      "other": "其他轮次",
+      "submitted": "已提交申请",
+      "historyCount": "{n} 个历史轮次",
+      "activeCount": "{n} 个当前轮次",
+      "otherCount": "{n} 个其他轮次",
+      "scheduleUnknown": "日程未确认"
+    }
   }
 }

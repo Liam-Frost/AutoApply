@@ -1055,7 +1055,10 @@ def save_recruitment_round(application_id: int, body: dict[str, Any] = Body(...)
                 revision = body.get("revision")
                 if type(revision) is not int:
                     raise ValueError("missing revision")
-                if scheduling and "execution_status" not in fields and row.execution_status in {
+                if (row.assessment_availability == "expired" and fields.get("assessment_availability") == "available"
+                        and not (event and event.get("due_at"))):
+                    raise ValueError("confirm the renewed deadline")
+                if scheduling and not event.get("id") and "execution_status" not in fields and row.execution_status in {
                     "unknown", "invited", "awaiting_scheduling", "scheduled", "pending", "cancelled",
                 }:
                     fields["execution_status"] = "pending" if event.get("due_at") else "scheduled"
@@ -1201,6 +1204,17 @@ def confirmation_picture(application_id: int) -> FileResponse:
     if p is None:      # (none, or not one the program itself kept)
         raise HTTPException(404, "no picture was kept")
     return FileResponse(p, media_type="image/png", content_disposition_type="inline")
+
+
+@app.get("/api/applications/{application_id}/materials/{index}/file")
+def application_material_file(application_id: int, index: int) -> FileResponse:
+    from .. import applications
+
+    with db.session() as s:
+        path = applications.submitted_material(_404(s.get(Application, application_id)), index)
+    if path is None:
+        raise HTTPException(404)
+    return FileResponse(path, filename=path.name)
 
 
 @app.post("/api/applications/{application_id}/budget")
@@ -1390,12 +1404,20 @@ def list_todos(status: str = "open") -> list[dict[str, Any]]:
 
     CAT = {"facts_changed": "answer", "mail_out": "submit", "takeover": "login", "login": "login", "captcha": "login", "code": "login", "confirm": "login", "resume": "login", "answer": "answer", "submit": "submit", "failed": "problem", "blocked": "problem", "config": "problem",
            "mail_unmatched": "answer", "followup": "dated", "note": "dated",
-           "checkin": "answer"}      # (a question to answer - never a notice "All read" puts away unanswered)
+           "checkin": "answer", "research_access": "login"}      # (questions and access requests are actionable)
     with db.session() as s:
         by_url = {j.apply_url: j for j in s.query(Job).filter(Job.apply_url != "")}
         own: dict[str, int] | None = None      # (the mails already on the applicant's own calendar, read once)
         for r in rows:
             p, j = r["payload"] or {}, None
+            if r["kind"] == "research_access":
+                from ..prep import source_browser
+
+                task = s.query(Task).filter_by(kind="prep_research", ref=r["ref"]).order_by(Task.id.desc()).first()
+                r["research_status"] = task.status if task is not None else ""
+                view = source_browser.view(r["id"])
+                r["research_window"] = view.get("id")
+                r["research_opening"] = bool(view and not view.get("id"))
             if p.get("job_id") or r["ref"].startswith("job:"):
                 j = s.get(Job, int(p.get("job_id") or r["ref"][4:]))
             elif p.get("draft_id") and (d := s.get(Draft, int(p["draft_id"]))) is not None:
@@ -1473,7 +1495,7 @@ def todos_bulk(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         n = 0
         for i in body.get("ids", [])[:500]:
             t = s.get(Todo, int(i))
-            if t is not None and t.status == "open":
+            if t is not None and t.status == "open" and t.kind != "research_access":
                 t.status, t.done_at = "dismissed", now()
                 n += 1
     return {"done": n}
@@ -1767,7 +1789,9 @@ def todo_due(todo_id: int, body: dict[str, Any] = Body(default={})) -> dict[str,
     from .. import reminders
 
     try:
-        reminders.set_due(todo_id, _when(body.get("due")))
+        value = body.get("due")
+        date_only = len(value.strip()) == 10 if isinstance(value, str) and value.strip() else None
+        reminders.set_due(todo_id, _when(value), date_only=date_only)
     except KeyError as e:
         raise HTTPException(404, "not found") from e
     return {"ok": True}
@@ -1907,6 +1931,8 @@ def todo_done(todo_id: int, body: dict[str, Any] = Body(default={})) -> dict[str
 
     with db.session() as s:
         t = _404(s.get(Todo, todo_id))
+        if t.kind == "research_access":
+            raise HTTPException(400, "research-access-requires-source-action")
         if body.get("status") == "dismissed" and t.ref and any((x.payload or {}).get("waits_for") == t.ref for x in s.query(Task).filter_by(status="waiting_human")):
             # Work is waiting for this card. "Not now" puts the card off until tomorrow morning; closing it would leave
             # that work waiting for something nobody can see any more.
@@ -1924,9 +1950,30 @@ def todo_done(todo_id: int, body: dict[str, Any] = Body(default={})) -> dict[str
     return {"resumed": resumed}
 
 
-@app.get("/api/tasks")
-def list_tasks(limit: int = 100) -> list[dict[str, Any]]:
+@app.post("/api/todos/{todo_id}/research-source")
+def todo_research_source(todo_id: int, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    from ..prep import research
+
+    return _prep(research.intervene, todo_id, str(body.get("action") or ""), body.get("excerpt") if isinstance(body.get("excerpt"), str) else "")
+
+
+@app.get("/api/todos/{todo_id}/research-source")
+def todo_research_window(todo_id: int) -> dict[str, Any]:
+    from ..prep import source_browser
+
     with db.session() as s:
+        card = _404(s.get(Todo, todo_id))
+        if card.kind != "research_access":
+            raise HTTPException(404)
+    return source_browser.view(todo_id)
+
+
+@app.get("/api/tasks")
+def list_tasks(limit: int = 100, task_id: int | None = None) -> list[dict[str, Any]]:
+    with db.session() as s:
+        work = s.query(Task)
+        if task_id is not None:
+            work = work.filter(Task.id == task_id)
         rows = [{"id": t.id, "kind": t.kind, "status": t.status, "ref": t.ref, "error": t.error, "result": t.result, "attempts": t.attempts,
                  "created_at": t.created_at.isoformat(), "started_at": t.started_at.isoformat() if t.started_at else None,
                  "finished_at": t.finished_at.isoformat() if t.finished_at else None,
@@ -1935,7 +1982,7 @@ def list_tasks(limit: int = 100) -> list[dict[str, Any]]:
                  # written down in "browser_detail" (shown with the technical details)
                  "browser_stages": [w for w in (humanize.browser_stage(x.get("stage", "")) for x in (t.stages or [])) if w],
                  "browser_detail": [x["stage"] for x in (t.stages or []) if x.get("stage", "").startswith("browser:")]}
-                for t in s.query(Task).order_by(Task.id.desc()).limit(limit)]
+                for t in work.order_by(Task.id.desc()).limit(limit)]
     for r in rows:
         if r["kind"] == "profile_init" and (r["result"] or {}).get("draft"):     # a whole profile: the page that shows it asks for it (/api/profile/init)
             r["result"] = {k: v for k, v in r["result"].items() if k != "draft"}
@@ -4103,6 +4150,13 @@ def prep_update(session_id: int, body: dict[str, Any] = Body(default={})) -> dic
     return _prep(sessions.update, session_id, **{str(k): v for k, v in body.items()})
 
 
+@app.patch("/api/preparation/sessions/{session_id}/plan/{item_id}")
+def prep_set_manual_task(session_id: int, item_id: str, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    from ..prep import sessions
+
+    return _prep(sessions.set_manual_task, session_id, item_id, body.get("done"))
+
+
 @app.delete("/api/preparation/sessions/{session_id}")
 def prep_delete(session_id: int) -> dict[str, Any]:
     from ..prep import sessions
@@ -4176,18 +4230,69 @@ def prep_plan(session_id: int) -> dict[str, Any]:
     return {"task_id": tasks.enqueue("prep_generate", ref=prep.ref_plan(session_id), payload={"what": "plan", "session_id": session_id}, priority=60)}
 
 
-@app.post("/api/preparation/sessions/{session_id}/artifacts")
-def prep_artifact_new(session_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
-    """{kind, objective?} -> {task_id}."""
-    from .. import prep
+@app.get("/api/preparation/stories")
+def prep_stories() -> list[dict[str, Any]]:
+    from ..prep import stories
+
+    return stories.all_stories()
+
+
+@app.post("/api/preparation/stories")
+def prep_story_create(body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    from ..prep import stories
+
+    return _prep(stories.create, body)
+
+
+@app.patch("/api/preparation/stories/{story_id}")
+def prep_story_edit(story_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    from ..prep import stories
+
+    try:
+        return stories.edit(story_id, body)
+    except stories.StaleStory as e:
+        raise HTTPException(409, str(e)) from None
+    except KeyError:
+        raise HTTPException(404, "not-found") from None
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+
+
+@app.post("/api/preparation/sessions/{session_id}/stories/generate", status_code=202)
+def prep_story_generate(session_id: int) -> dict[str, Any]:
     from ..prep import sessions
 
-    kind = str(body.get("kind") or "")
-    if kind not in prep.ARTIFACT_KINDS:
-        raise HTTPException(400, f"kind is one of {', '.join(prep.ARTIFACT_KINDS)}")
     _prep(sessions.require, session_id)
-    payload = {"what": "artifact", "session_id": session_id, "kind": kind, "objective": str(body.get("objective") or "")[:2000]}
-    return {"task_id": tasks.enqueue("prep_generate", ref=prep.ref_artifact(session_id, kind), payload=payload, priority=50)}
+    return {"task_id": tasks.enqueue("prep_generate", ref=f"prep:{session_id}:stories", payload={"what": "stories", "session_id": session_id}, priority=50)}
+
+
+@app.get("/api/preparation/sessions/{session_id}/story-questions")
+def prep_story_questions(session_id: int) -> list[dict[str, Any]]:
+    from ..prep import stories
+
+    return _prep(stories.related_questions, session_id)
+
+
+@app.post("/api/preparation/stories/{story_id}/answer-variants")
+def prep_story_variants(story_id: int) -> dict[str, str]:
+    from ..prep import stories
+
+    return _prep(stories.answer_variants, story_id)
+
+
+@app.post("/api/preparation/sessions/{session_id}/artifacts")
+def prep_artifact_new(session_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    """{kind, objective?, plan_item_id?} -> {task_id}."""
+    from .. import prep
+    from ..prep import materials, sessions
+
+    kind = str(body.get("kind") or "")
+    if kind not in (*materials.REQUESTED, *prep.ARTIFACT_KINDS):
+        raise HTTPException(400, f"kind is one of {', '.join(materials.REQUESTED)}")
+    _prep(sessions.require, session_id)
+    item_id = str(body.get("plan_item_id") or "")[:40]
+    payload = {"what": "artifact", "session_id": session_id, "kind": kind, "objective": str(body.get("objective") or "")[:2000], "plan_item_id": item_id}
+    return {"task_id": tasks.enqueue("prep_generate", ref=prep.ref_artifact(session_id, item_id or kind), payload=payload, priority=50)}
 
 
 def _prep_sid(value: Any) -> int | None:

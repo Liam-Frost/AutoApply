@@ -225,7 +225,7 @@ def context(s: Any, *, dates: bool = True) -> dict[str, Any]:
         try:
             for it in agenda.items(_clock.today(), _clock.today() + timedelta(days=120), kinds=("interview", "assessment", "offer", "info_request", "own")):
                 aid = (it.get("about") or {}).get("application_id")
-                if it.get("done"):      # (what was asked and has been done is not what comes next)
+                if it.get("done") or not it.get("reminders_active", True):
                     continue
                 # what is still to come before what was earlier today; among each, the earliest
                 rank = (not it.get("all_day") and str(it.get("start") or "") < clock, str(it.get("start") or ""))
@@ -434,6 +434,18 @@ def picture(evidence: dict[str, Any] | None) -> Path | None:
     return p if p.is_file() and config.DATA.resolve() in p.parents else None
 
 
+def submitted_material(app: Application, index: int) -> Path | None:
+    """Resolve a relative snapshot under this application's own attachment directory."""
+    from .agent import run as agent_run, work
+
+    records = (app.evidence or {}).get("material_snapshots") or []
+    if not 0 <= index < len(records) or not records[index].get("upload"):
+        return None
+    root = (work.folder_of(app.id) / agent_run.UPLOADS).resolve()
+    path = (root / records[index]["upload"]).resolve()
+    return path if path.is_relative_to(root) and path.is_file() else None
+
+
 def detail(application_id: int) -> dict[str, Any] | None:
     with db.session() as s:
         a = s.get(Application, application_id)
@@ -464,7 +476,13 @@ def detail(application_id: int) -> dict[str, Any] | None:
         used = next((d for d in reversed(drafts) if d.review_status in ("approved", "closed")), drafts[-1] if drafts else None)
         out["materials"] = [{"slot": m.get("slot_label") or m.get("slot") or "", "name": m.get("name") or "", "kind": m.get("kind") or "", "document_id": m.get("document_id"),
                              "exists": bool(m.get("path") and Path(str(m["path"])).exists())} for m in ((used.materials if used is not None else None) or [])]
-        out["materials_from_draft"] = used.id if used is not None else None
+        if "material_snapshots" in ev:
+            out["materials"] = [
+                {"slot": m.get("slot") or "", "name": m.get("name") or "", "kind": "file", "snapshot": i,
+                 "exists": submitted_material(a, i) is not None}
+                for i, m in enumerate(ev["material_snapshots"] or [])
+            ]
+        out["materials_from_draft"] = used.id if used is not None and "material_snapshots" not in ev else None
         mails = s.query(MailEvent).filter_by(application_id=a.id).order_by(MailEvent.received_at.desc().nullslast(), MailEvent.id.desc()).all()
         out["mails"] = [{"message_id": m.message_id, "received_at": _iso(m.received_at), "sender": m.sender, "subject": m.subject, "category": m.category,
                          "event": m.event or "new", "label": messages.mail_label(m.category, m.event or "new")[1], "summary": m.summary,

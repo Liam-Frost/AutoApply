@@ -1,7 +1,7 @@
 <script setup>
 import { t as T } from '../i18n/catalog'
-import { computed, inject, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, inject, nextTick, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 import EmptyState from '../components/EmptyState.vue'
 import HelpPop from '../components/HelpPop.vue'
@@ -22,9 +22,13 @@ import { t } from '../i18n/catalog'
 import { dateOf, dateTimeOf, dayText, listed } from '../i18n/format'
 
 const router = useRouter()
+const route = useRoute()
 const todos = ref([])
 const saveCred = ref(true)
 const picked = ref({})      // to-do id -> the application chosen for an e-mail that names no posting
+const researchExcerpt = ref({})
+const researchEdit = ref(null)
+const researchSending = ref(false)
 const reloadOverview = inject('reloadOverview', () => {})
 
 // How each kind of to-do is presented: icon, tone, the title and the one-line explanation.
@@ -37,6 +41,7 @@ const VIEW = {
                 : t.explained.message || T('todos.thisSiteNeedsYou')) },
   login: { icon: 'login', tone: '', title: (t) => T('todos.title.login', { site: t.site ? t.site.name : t.title }), what: (t) => t.explained.message },
   captcha: { icon: 'shield', tone: '', title: (t) => T('todos.title.captcha', { title: t.title }), what: () => T('todos.theSiteWantsTo') },
+  research_access: { icon: 'shield', tone: 'warn', title: (t) => t.title, what: (t) => t.body },
   answer: { icon: 'edit', tone: 'info', title: (t) => t.title, what: (t) => t.body || T('todos.theDraftHasRequired') },
   submit: {
     icon: 'send',
@@ -78,12 +83,21 @@ VIEW.blocked = { icon: 'alert', tone: 'bad', title: (t) => T('todos.title.blocke
   what: () => T('todos.theApplicationPageWont') }
 
 // Sorting and filtering. Urgency comes from the server: 0 a window is waiting for you now, 1 the deadline is within 3 days, 2 when you can, 3 just so you know.
-const CATS = [['all', T('todos.all')], ['dated', T('todos.withADate')], ['login', T('todos.signInOrVerify')], ['answer', T('todos.needsAnswers')], ['submit', T('todos.readyToSubmit')], ['problem', T('todos.somethingWentWrong')], ['info', T('todos.notifyOnly')]]
-const URGENCY = [T('todos.handleNow'), T('todos.closingSoon'), T('todos.whenYouHaveTime'), T('todos.justANoticeNothing')]
-const SORTS = { urgency: T('todos.byPriority'), newest: T('todos.newestFirst'), deadline: T('todos.byDeadline'), score: T('todos.byScore') }
+const CATS = computed(() => [['all', T('todos.all')], ['dated', T('todos.withADate')], ['login', T('todos.signInOrVerify')], ['answer', T('todos.needsAnswers')], ['submit', T('todos.readyToSubmit')], ['problem', T('todos.somethingWentWrong')], ['info', T('todos.notifyOnly')]])
+const URGENCY = computed(() => [T('todos.handleNow'), T('todos.closingSoon'), T('todos.whenYouHaveTime'), T('todos.justANoticeNothing')])
+const SORTS = computed(() => ({ urgency: T('todos.byPriority'), newest: T('todos.newestFirst'), deadline: T('todos.byDeadline'), score: T('todos.byScore') }))
 const cat = ref('all')
 const sort = ref(localStorage.getItem('todos.sort') || 'urgency')
 const q = ref('')
+let focusedTodo = null
+watch(() => [route.query.todo, todos.value], async ([id, rows], [previous]) => {
+  if (!id) { focusedTodo = null; return }
+  if (id !== previous) { cat.value = 'all'; q.value = '' }
+  if (id === focusedTodo || !rows.some((row) => String(row.id) === id)) return
+  await nextTick()
+  const card = document.getElementById('todo-' + id)
+  if (card) { focusedTodo = id; card.focus() }
+}, { flush: 'post' })
 // What the applicant put off until later is out of the way until then - and can be looked at, and brought back, below.
 const active = computed(() => todos.value.filter((t) => !t.snoozed_until))
 const later = computed(() => todos.value.filter((t) => t.snoozed_until).sort((a, b) => (a.snoozed_until < b.snoozed_until ? -1 : 1)))
@@ -101,7 +115,7 @@ const shown = computed(() => {
 // with the default order the list is cut into sections, so "what first" is visible without reading every card
 const sections = computed(() => {
   if (sort.value !== 'urgency') return [{ label: '', rows: shown.value }]
-  return URGENCY.map((label, u) => ({ label, u, rows: shown.value.filter((t) => t.urgency === u) })).filter((x) => x.rows.length)
+  return URGENCY.value.map((label, u) => ({ label, u, rows: shown.value.filter((t) => t.urgency === u) })).filter((x) => x.rows.length)
 })
 const setSort = (v) => { sort.value = v; try { localStorage.setItem('todos.sort', v) } catch { /* ignore */ } }
 const infoIds = computed(() => shown.value.filter((t) => t.category === 'info').map((t) => t.id))
@@ -141,6 +155,15 @@ async function read() {
   reloadOverview()
 }
 const act = (fn, ok) => runAction(fn, ok, load)
+async function submitResearchExcerpt(t) {
+  researchSending.value = true
+  try {
+    const result = await act(() => api.post(`/todos/${t.id}/research-source`, { action: 'provide', excerpt: researchExcerpt.value[t.id] }), T('prep.access.queued'))
+    if (result) researchEdit.value = null
+  } finally {
+    researchSending.value = false
+  }
+}
 const takeover = (t) => act(() => api.post('/accounts/takeover', { tenant_key: t.payload.tenant_key, url: t.payload.url, job_url: t.payload.job_url, save_credentials: !!t.remembers && saveCred.value }),
   T('todos.aBrowserWindowIs'))
 // "Register again": the account on record is given up; the agent makes a new one with the address chosen here (by default
@@ -235,7 +258,7 @@ function acts(t) {
   const p = t.payload || {}
   const appId = (t.application && t.application.id) || p.application_id
   const away = A(T('todos.dismiss'), 'x', { go: () => dismiss(t) })
-  const openApp = (label) => (appId ? [A(label || T(t.round_id ? 'recruitment.pipeline' : 'todos.openThisApplication'), 'external', { to: '/applications/' + appId + (t.round_id ? '#pipeline' : '') })] : [])
+  const openApp = (label) => (appId ? [A(label || T(t.round_id ? 'recruitment.pipeline' : 'todos.openThisApplication'), 'external', { to: '/applications/' + appId + (t.round_id ? '?round=' + t.round_id + '#pipeline' : '') })] : [])
   const draft = p.draft_id ? [A(T('todos.viewDraft'), 'draft', { to: '/drafts/' + p.draft_id })] : []
   const page = p.url ? [A(T('todos.openPage'), 'external', { href: p.url })] : []
   const goOn = (go) => A(T('todos.doneContinue'), 'check', { go })
@@ -281,6 +304,12 @@ function acts(t) {
     main = p.draft_id ? A(p.review ? T('todos.viewTheApplicationsMaterials') : T('todos.answer'), 'edit', { to: '/drafts/' + p.draft_id }) : null
     menu = [away]
   } else if (t.kind === 'followup' || t.kind === 'note') {
+    if (p.round_review) {
+      const review = openApp()[0]
+      const external = p.link ? A(T('recruitment.action.review_extension'), 'external', { href: p.link }) : null
+      return { shown: [external || review].filter(Boolean).map((a) => ({ ...a, primary: true })),
+        menu: [...(external && review ? [review] : []), away] }
+    }
     const finish = A(T('todos.done'), 'check', { go: () => done(t) })
     const open = p.link ? [A(T('calendar.open'), 'external', { href: p.link })] : []
     const reply = p.outgoing_id ? [A(T('todos.lookAtTheReply'), 'mail', { to: '/mail/' + p.outgoing_id })]
@@ -305,6 +334,18 @@ function acts(t) {
     }
   } else if (t.kind === 'captcha') {
     main = page[0] || goOn(() => done(t)); beside = page.length ? [goOn(() => done(t))] : []; menu = [away]
+  } else if (t.kind === 'research_access') {
+    const pending = ['queued', 'running', 'held'].includes(t.research_status)
+    const ordinary = A(T('prep.access.open'), 'external', { href: p.url })
+    main = t.research_window ? A(T('prep.access.verify'), 'shield', { to: '/remote/' + t.research_window })
+      : p.reason === 'check_page' && !pending ? A(T('prep.access.verify'), 'shield', { disabled: t.research_opening, go: async () => {
+        const result = await act(() => api.post(`/todos/${t.id}/research-source`, { action: 'open' }))
+        if (result?.state === 'unavailable') toast(T('prep.access.windowUnavailable'), 'warn')
+      } }) : ordinary
+    beside = [A(T('prep.access.add'), 'edit', { disabled: pending, go: () => { researchEdit.value = t.id } })]
+    more = { note: t.research_opening ? T('prep.access.opening') : pending ? T('prep.access.queued') : t.research_status === 'failed' ? T('prep.access.failed') : '' }
+    menu = [...(main === ordinary ? [] : [ordinary]), A(T('prep.access.intelligence'), 'search', { to: `/preparation/sessions/${p.session_id}/intel` }),
+      A(T('prep.access.skip'), 'x', { go: () => act(() => api.post(`/todos/${t.id}/research-source`, { action: 'skip' }), T('prep.access.skipped')) })]
   } else if (t.kind === 'mail_unmatched') {
     main = A(T('todos.linkToThisApplication'), 'check', { go: () => linkMail(t), disabled: !picked.value[t.id] })
     // (an application made elsewhere: the date it gives goes on the calendar; once there, the card leads to it)
@@ -321,6 +362,7 @@ function acts(t) {
 // (data.js: what is shown is being read, could not be read, or was read earlier - the page says which)
 const { st, load } = dataState(read)
 useRefresh(() => { loadRang(); return load() }, { every: 15000 })
+useRefresh(load, { every: 1000, when: () => todos.value.some((t) => t.research_opening) })
 // the reminders that went off in the last hours (the calendar's, alarms.py): what is about to happen, at the top
 const rang = ref([])
 const loadRang = () => api.get('/calendar/alarms/recent').then((r) => (rang.value = r)).catch(() => {})
@@ -366,7 +408,7 @@ onMounted(() => { load(); loadRang() })
 
   <template v-for="sec in sections" :key="sec.label">
   <div v-if="sec.label" class="todo-sec" :class="'u' + sec.u">{{ sec.label }}<span>{{ sec.rows.length }}</span></div>
-  <div v-for="t in sec.rows" :key="t.id" class="card todo" :class="'u' + t.urgency">
+  <div v-for="t in sec.rows" :id="'todo-' + t.id" :key="t.id" class="card todo" tabindex="-1" :class="'u' + t.urgency">
     <div class="ico" :class="view(t).tone"><Icon :name="view(t).icon" /></div>
     <div class="todo-body">
       <div class="head">
@@ -465,11 +507,23 @@ onMounted(() => { load(); loadRang() })
         </Popover>
         <Menu v-if="acts(t).menu.length" :label="$t('common.more')" :items="acts(t).menu.map((a, i) => ({ id: i, label: a.label, icon: a.icon, danger: a.danger }))" @pick="(i) => follow(acts(t).menu[i])" />
       </div>
+      <form v-if="researchEdit === t.id" class="todo-form" @submit.prevent="submitResearchExcerpt(t)">
+        <div class="field">
+          <label :for="'source-excerpt-' + t.id">{{ $t('prep.access.excerpt') }}</label>
+          <textarea :id="'source-excerpt-' + t.id" v-model="researchExcerpt[t.id]" v-focus maxlength="4000" rows="4" :aria-describedby="'source-excerpt-help-' + t.id" />
+          <p :id="'source-excerpt-help-' + t.id" class="t-secondary small todo-form-help">{{ $t('prep.access.excerptHelp') }}</p>
+        </div>
+        <div class="actions form-acts">
+          <span class="grow"></span>
+          <button type="button" class="sm" @click="researchEdit = null">{{ $t('todos.cancel') }}</button>
+          <button type="submit" class="sm primary" :disabled="researchSending || !researchExcerpt[t.id]?.trim()">{{ $t('prep.access.analyze') }}</button>
+        </div>
+      </form>
       <!-- "Register again": a new account instead of the one that cannot be signed into, with which address -->
-      <div v-if="registering[t.id]" class="reg-again">
+      <div v-if="registering[t.id]" class="todo-form">
         <div class="field"><label :for="'reg-' + t.id">{{ $t('todos.registerWith') }}</label>
           <input :id="'reg-' + t.id" v-model="registerAs[t.id]" v-focus class="w-full" type="email" autocomplete="off" @keyup.enter="registerAs[t.id] && registerAgain(t)" /></div>
-        <p class="t-secondary small reg-hint">{{ $t('todos.registerAgainHint') }}</p>
+        <p class="t-secondary small todo-form-help">{{ $t('todos.registerAgainHint') }}</p>
         <div class="actions">
           <span class="grow"></span>
           <button class="sm" @click="registering[t.id] = false">{{ $t('todos.cancel') }}</button>

@@ -16,7 +16,7 @@ from .say import say as T
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from . import db
+from . import db, recruitment, reminders
 from .models import SENT, Application, Contact, Job, MailEvent, Task, Todo
 
 KINDS = ("deadline", "interview", "assessment", "offer", "info_request", "contact", "own", "snoozed", "sent", "reply", "task")
@@ -88,13 +88,15 @@ def items(start: date, end: date, *, kinds: tuple[str, ...] = SHOWN, states: tup
 
     def add(id_: str, kind: str, title: str, at: datetime, whole: bool, *, job: Job | None = None, app: Application | None = None, todo: Todo | None = None,
             link: str = "", note: str = "", contact_id: int | None = None, done: bool = False) -> None:
-        links = list(((todo.payload or {}).get("links") or []) if todo is not None else [])
+        p = (todo.payload or {}) if todo is not None else {}
+        links = list(p.get("links") or []) if not p.get("assessment_expired") else []
+        fact = recruitment.event_status(todo) if todo is not None else None
         name = company_name(job.company) if job else ""
         out.append({"id": id_, "kind": kind, "title": title, "start": _iso(at), "all_day": whole, "link": link, "links": links, "note": note[:300], "done": done,
                     "round_id": todo.round_id if todo is not None else None,
-                    "event_status": ((todo.payload or {}).get("recruitment_event_status")
-                                     or ("cancelled" if (todo.payload or {}).get("cancelled") else None)) if todo is not None else None,
-                    "reminders_active": not (todo is not None and ((todo.payload or {}).get("recruitment_inactive") or (todo.payload or {}).get("cancelled"))),
+                    "event_status": None if fact in {"open", "done", "dismissed"} else fact,
+                    "deadline": p.get("deadline"),
+                    "reminders_active": todo is None or reminders.reminders_active(todo),
                     "company": name, "subject": f"{name} · {job.title}" if job else "",
                     "state": state_of(app) if (job or app) else "", "score": job.score if job else None,
                     "priority": bool(job and employers.is_priority(job.company, job.source, named)),
@@ -138,7 +140,8 @@ def items(start: date, end: date, *, kinds: tuple[str, ...] = SHOWN, states: tup
             k = "own" if kind == NOTE else "contact" if p.get("contact_id") else kind
             fact = p.get("recruitment_event_status")
             done = t.status == "done" if t.round_id is None else fact == "completed"
-            add(f"todo:{t.id}", k, t.title, t.due_at, bool(p.get("date_only") or p.get("all_day")), job=j, app=a, todo=t, link=str(p.get("link") or ""),
+            link = "" if p.get("assessment_expired") else str(p.get("link") or "")
+            add(f"todo:{t.id}", k, t.title, t.due_at, bool(p.get("date_only") or p.get("all_day")), job=j, app=a, todo=t, link=link,
                 note=t.body or "", contact_id=p.get("contact_id"), done=done)
         if "contact" in kinds and not company and not states and not priority:
             carded = {t.ref for t in s.query(Todo).filter(Todo.kind == "followup", Todo.ref.like("contact:%"))}

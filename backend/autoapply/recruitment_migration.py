@@ -5,8 +5,8 @@ from datetime import datetime
 
 from sqlalchemy import text
 
-from . import db, recruitment
-from .models import Application, ApplicationEvent, MailEvent, PrepSession, RecruitmentRound, Todo
+from . import db, deadlines, mail_recruitment, recruitment, reminders
+from .models import Application, ApplicationEvent, MailEvent, PrepSession, RecruitmentAudit, RecruitmentRound, Todo
 
 
 def _kind(category):
@@ -114,6 +114,7 @@ def backfill():
                 if kind and _family(kind) not in kinds[a.id]:
                     recruitment.create(s, a, source="migration", at=a.created_at, migration_key=f"status:{status}", type=kind)
                     kinds[a.id].add(_family(kind))
+        _repair_assessment_evidence(s, applications, mails.values())
 
 
 def _family(kind):
@@ -122,3 +123,84 @@ def _family(kind):
     if kind == "interview" or kind.endswith("_interview") or kind == "recruiter_screening":
         return "interview"
     return kind
+
+
+def _repair_assessment_evidence(s, applications, mails):
+    linked = defaultdict(list)
+    for mail in mails:
+        signal = mail.recruitment_signal or {}
+        if mail.round_id and signal.get("disposition") in {"applied", "associated"}:
+            linked[mail.round_id].append(mail)
+    for row in s.query(RecruitmentRound).filter(RecruitmentRound.type.in_(recruitment.ASSESSMENTS)):
+        application = applications[row.application_id]
+        if recruitment.lifecycle_of(application) in recruitment.TERMINAL:
+            continue
+        evidence = sorted(linked[row.id], key=lambda m: (mail_recruitment._time(m.received_at), m.id))
+        if not evidence:
+            continue
+        events = [item for item in s.query(Todo).filter_by(round_id=row.id, kind="followup") if item.due_at is not None
+                  and (item.payload or {}).get("category") == "assessment" and not (item.payload or {}).get("tracking_only")]
+        _repair_expiry(s, row, application, evidence, events)
+        if len(events) == 1 and row.assessment_availability != "expired":
+            _restore_deadline(s, row, application, evidence, events[0])
+
+
+def _repair_expiry(s, row, application, evidence, events):
+    if row.user_edited_at or row.assessment_availability == "expired" or row.execution_status == "completed" or row.outcome in recruitment.FINAL_OUTCOMES:
+        return
+    notices = [mail for mail in evidence if mail.recruitment_signal.get("disposition") == "applied"
+               and mail.recruitment_signal.get("kind") != "reminder"]
+    if not notices or notices[-1].recruitment_signal.get("kind") != "cancellation":
+        return
+    mail = notices[-1]
+    correction = mail_recruitment.legacy_expiry(mail.recruitment_signal.get("evidence") or "")
+    if not correction or mail.received_at is None:
+        return
+    changes = s.query(RecruitmentAudit).filter_by(round_id=row.id, source="mail", source_mail_id=mail.message_id).all()
+    fields = {"assessment_availability": "expired", "application_inactive": bool(correction["application_pause"])}
+    if row.execution_status == "cancelled":
+        prior = next((change.before for change in changes if change.change == "updated"
+                      and change.after.get("execution_status") == "cancelled" and "execution_status" in change.before), None)
+        if prior is None:
+            return
+        fields.update(execution_status=prior["execution_status"], outcome=prior["outcome"])
+    recruitment.update(s, row, source="migration", source_mail_id=mail.message_id, **fields)
+    for change in changes:
+        if change.change == "event_cancelled":
+            for event in events:
+                if event.id == change.after.get("id") and (event.payload or {}).get("date_by") != "user":
+                    event.payload = {**(event.payload or {}), "cancelled": False, "recruitment_event_status": "scheduled",
+                                     "recruitment_inactive": True, "assessment_expired": True}
+    mail.recruitment_signal = {**mail.recruitment_signal, **correction}
+    title = f"{application.job.company} · {application.job.title}"
+    reminders.expire_assessment(s, row, title, mail.summary, mail.message_id, extension_available=bool(correction["extension_evidence"]))
+
+
+def _restore_deadline(s, row, application, sources, item):
+    payload = item.payload or {}
+    if payload.get("deadline") or payload.get("date_by") == "user" or payload.get("cancelled"):
+        return
+    resolution = {}
+    for mail in sources:
+        kind = mail.recruitment_signal.get("kind")
+        if kind not in mail_recruitment.SCHEDULING | {"reminder", "assessment_extended"}:
+            continue
+        asks = mail.asks or {}
+        if not asks.get("due") or not mail.recruitment_signal.get("evidence"):
+            continue
+        if asks.get("due_from") == "period" and mail.received_at is not None:
+            received = mail_recruitment._time(mail.received_at)
+            asks = mail_recruitment.dated_asks(asks, "", asks.get("due_text") or "", received,
+                                              invitation=mail_recruitment._time(row.invited_at) if row.invited_at else None)
+        due, facts = reminders.due_of(asks)
+        if due is not None and (mail.message_id == payload.get("message_id") or item.status == "open"):
+            candidate = deadlines.evidence(asks, due, facts, mail.message_id)
+            resolution = deadlines.resolve(resolution, candidate, replaces=kind in {"reschedule", "assessment_extended"})
+    if not resolution:
+        return
+    proposed = datetime.fromisoformat(resolution["planning_at"])
+    reminders._keep_schedule(item, {**payload, "deadline": resolution, "date_only": resolution["date_only"]}, proposed, "migration")
+    if item.status == "open" and resolution["status"] != "confirmed":
+        reminders._close_checkins(s, item.id, row.id, None)
+        title = f"{application.job.company} · {application.job.title}"
+        reminders.record_round_review(s, row, "deadline", title, "", resolution["candidates"][-1]["message_id"])

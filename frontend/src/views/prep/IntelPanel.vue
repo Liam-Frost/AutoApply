@@ -29,11 +29,11 @@ const search = computed(() => d.value.search || { provider: 'none', ready: false
 const ENGINES = { bing: 'Bing', google: 'Google' }
 const PROVIDER = (p) => providerName(p) + (p === 'browser' && ENGINES[search.value.engine] ? ` (${ENGINES[search.value.engine]})` : '')
 const busy = computed(() => researching(r.value))
+const awaiting = computed(() => d.value.sources.filter((source) => source.access?.state === 'awaiting_human').length)
 // (each step is worded from its code: research.py writes "<code>" or "<code>: <detail>")
 const lastStep = computed(() => { const st = r.value.steps || []; return st.length ? stepText(st[st.length - 1].text) : '' })
 const cancel = () => run(() => api.post(`/preparation/sessions/${ctx.id}/research/cancel`), T('prep.research.cancelled'), ctx.load)
 async function again(mode) {
-  // (a new run replaces what the last one found; the applicant's corrections are kept)
   if (r.value.state === 'done' && !(await ask(T('prep.research.againAsk'), { ok: T('prep.research.again') }))) return
   await acts.research(mode)
 }
@@ -93,6 +93,11 @@ const showEvidence = (claim = null) => { drawer.value = { claim } }
       <span v-else>{{ search.why ? $t('prep.research.noSearchWhy', { why: whyText(search.why) }) : $t('prep.research.noSearch') }}</span>
       <router-link to="/settings/materials/preparation">{{ $t('prep.research.settings') }}</router-link>
     </div>
+    <div v-if="awaiting" class="callout warn prep-rbar-fail">
+      <Icon name="shield" />
+      <router-link to="/todos">{{ $t('prep.access.waiting', { n: awaiting }, awaiting) }}</router-link>
+      <button v-if="!busy" class="sm ghost" @click="cancel">{{ $t('prep.access.cancel') }}</button>
+    </div>
     <div v-if="r.state === 'failed' && !busy" class="callout warn prep-rbar-fail" role="alert"><Icon name="alert" />
       <div><div class="small" data-notr>{{ r.error || $t('prep.research.noReason') }}</div><div class="small">{{ $t('prep.research.failedStill') }}</div></div></div>
     <details v-if="(r.steps || []).length && r.state !== 'none'" class="tech prep-rbar-steps"><summary>{{ $t('prep.research.steps', { n: r.steps.length }, r.steps.length) }}</summary>
@@ -145,10 +150,9 @@ const showEvidence = (claim = null) => { drawer.value = { claim } }
   </div>
 
   <!-- 2. the parts of the round -->
-  <div class="card">
-    <CardHead :title="$t('prep.intel.parts')" :help="parts.length && parts[0].generic ? $t('prep.ws.partsGuessed') : $t('prep.intel.partsHelp')" />
-    <p v-if="!parts.length" class="t-secondary prep-empty-line">{{ $t('prep.ws.partsNone') }}</p>
-    <ul v-else class="prep-comps-list">
+  <div v-if="parts.length" class="card">
+    <CardHead :title="$t('prep.intel.parts')" :help="parts[0].generic ? $t('prep.ws.partsGuessed') : $t('prep.intel.partsHelp')" />
+    <ul class="prep-comps-list">
       <li v-for="p in parts" :key="p.key" class="prep-comp" :class="{ open: open.has(p.key) }">
         <button type="button" class="prep-comp-head" :aria-expanded="open.has(p.key)" @click="toggle(p.key)">
           <Icon name="chevron_right" class="prep-comp-chev" />

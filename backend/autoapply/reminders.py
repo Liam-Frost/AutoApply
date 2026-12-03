@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from . import alarms, clock, db, messages, notify, recruitment
+from . import alarms, clock, db, deadlines, messages, notify, recruitment
 from .models import EVENT_FOLLOWUPS, Application, Contact, MailEvent, Notification, PrepSession, RecruitmentRound, Task, Todo, now
 
 log = logging.getLogger("autoapply.reminders")
@@ -153,7 +153,7 @@ def _mail_items(s: Any, ref: str, round_id: int | None, category: str, event: st
     if cancel_scope == "round" or event == "completed":
         return candidates
     tracking = event_key.startswith("scheduling:")
-    candidates = [t for t in candidates if (t.payload or {}).get("category") == category
+    candidates = [t for t in candidates if not (t.payload or {}).get("round_review") and (t.payload or {}).get("category") == category
                   and bool((t.payload or {}).get("tracking_only")) == tracking]
     if event_key:
         matched = [t for t in candidates if (t.payload or {}).get("event_key") == event_key]
@@ -170,6 +170,7 @@ def store_from_mail(
     s: Any, application_id: int, title: str, category: str, event: str, summary: str,
     asks: dict[str, Any] | None, message_id: str, *, round_id: int | None = None,
     event_key: str = "", cancel_scope: str = "event", confirm_date: bool = False, source_mail_id: str | None = None,
+    replaces_deadline: bool = False,
 ) -> tuple[int | None, MailFollowup | None]:
     """Store mail and its follow-up in the caller's transaction. Deliver effects after it commits."""
     if category not in ASKS and event not in ("cancelled", "completed"):
@@ -187,6 +188,9 @@ def store_from_mail(
         event_key = "scheduling:" + (event_key or "request")
     ref = _ref(application_id, category) if round_id is None else f"round:{round_id}:{category}:{event_key}"
     candidates = _mail_items(s, ref, round_id, category, event, event_key, cancel_scope)
+    if not candidates and replaces_deadline and round_id is not None and category == "assessment":
+        candidates = [item for item in s.query(Todo).filter_by(round_id=round_id, kind=KIND)
+                      if (item.payload or {}).get("category") == category and not (item.payload or {}).get("tracking_only")]
     if event not in ("cancelled", "completed") and round_id is not None:
         candidates = [t for t in candidates if bool((t.payload or {}).get("tracking_only")) == tracking_only]
     if event in ("cancelled", "completed"):
@@ -231,7 +235,8 @@ def store_from_mail(
     old = dict(t.payload or {}) if t is not None else {}
     old_date = t.due_at if t is not None else None
     has_date = t is not None and t.due_at is not None
-    period_repeat = has_date and facts.get("due_from") == "period" and event != "changed"
+    assessment_deadline = category == "assessment" and source_mail_id and round_id is not None and not tracking_only
+    period_repeat = not assessment_deadline and has_date and facts.get("due_from") == "period" and event != "changed"
     preserve_user_date = round_id is not None and old.get("date_by") == "user" and not confirm_date
     if due is not None and (period_repeat or preserve_user_date):
         due, body = None, ""
@@ -241,6 +246,20 @@ def store_from_mail(
             payload.update(recruitment_event_status="scheduled", cancelled=False, date_by="user" if confirm_date else "mail",
                            recruitment_event="meeting" if category == "interview" else "deadline",
                            original_timezone=str(asks.get("due_zone") or "") or None, original_time=str(asks.get("due") or ""))
+        if assessment_deadline:
+            prior = old.get("deadline") or {}
+            if old_date and not prior:
+                older = deadlines.evidence({"due_text": old.get("due_text"), "due": old.get("original_time"),
+                                            "due_zone": old.get("original_timezone")}, old_date,
+                                           {"date_only": bool(old.get("date_only") or old.get("all_day")),
+                                            "zone_assumed": bool(old.get("zone_assumed"))}, old.get("message_id"))
+                prior = deadlines.resolve({}, older)
+            candidate = deadlines.evidence(asks, due, facts, source_mail_id)
+            resolution = deadlines.resolve(prior, candidate, replaces=replaces_deadline, confirmed=confirm_date)
+            payload["deadline"] = resolution
+            due = datetime.fromisoformat(resolution["planning_at"])
+            payload["date_only"] = resolution["date_only"]
+            payload["assessment_expired"] = False
     if len(links) == 1 and old.get("link_by") != "user":
         payload["link"] = links[0]["url"]
     first_date = due is not None and not has_date
@@ -258,6 +277,7 @@ def store_from_mail(
         if due is not None and reopen:
             t.status, t.done_at = "open", None
             payload["recruitment_inactive"] = False
+            payload["recruitment_suspended_by_round"] = None
         _keep_schedule(t, {**old, **payload}, due if due is not None else t.due_at, "mail", message_id)
     if round_id is not None and not tracking_only and due is not None:
         if first_date or moved or old.get("end_at", "") != facts.get("end_at", ""):
@@ -269,6 +289,14 @@ def store_from_mail(
             for pending in s.query(Todo).filter(Todo.round_id == round_id, Todo.kind == KIND, Todo.status == "open"):
                 if pending.id != t.id and (pending.payload or {}).get("tracking_only"):
                     _close_item(pending)
+        if assessment_deadline:
+            if payload["deadline"]["status"] == "confirmed":
+                close_round_review(s, round_id, "deadline")
+            else:
+                record_round_review(s, row, "deadline", title, summary, message_id)
+                _release_held(s, [t.ref, f"todo:{t.id}", f"alarm:todo:{t.id}"])
+            if first_date or moved or payload["deadline"]["status"] != "confirmed":
+                _close_checkins(s, t, round_id, due if payload["deadline"]["status"] == "confirmed" else None)
     return t.id, MailFollowup(t.id, category, message_id, due, bool(payload.get("date_only")), first_date, moved, created)
 
 
@@ -281,11 +309,14 @@ def deliver_mail_followup(effect: MailFollowup | None) -> None:
         if item is None or item.status != "open" or (item.payload or {}).get("recruitment_inactive"):
             return
         tracking_only = bool((item.payload or {}).get("tracking_only"))
+        confirmed = (item.payload or {}).get("deadline", {}).get("status", "confirmed") == "confirmed"
     ref = f"todo:{effect.todo_id}"
     category = effect.category
     if tracking_only:
         return
-    if effect.first_date:
+    if not confirmed:
+        return
+    if effect.due is not None and (effect.first_date or not alarms.of(ref)):
         alarms.give_defaults(ref, category, effect.due, effect.date_only)
     if category in EVENT_FOLLOWUPS and effect.due is not None and (effect.first_date or effect.moved):
         alarms.announce(ref, effect.due.isoformat(timespec="minutes"))
@@ -340,7 +371,7 @@ def schedule_round(
         p = item.payload or {}
         item_app = str(p.get("application_id") or "")
         if (item.round_id not in (None, round_row.id) or item.kind not in ("followup", "note")
-                or (item.round_id is None and item_app not in ("", str(a.id)))):
+                or p.get("round_review") or (item.round_id is None and item_app not in ("", str(a.id)))):
             raise ValueError("the calendar item does not belong to this application and round")
     if status == "cancelled":
         if item is None:
@@ -373,12 +404,21 @@ def schedule_round(
     payload = {**old, **facts, "application_id": a.id, "category": category, "date_by": "user",
                "recruitment_event_status": "scheduled", "cancelled": False,
                "recruitment_event": "deadline" if deadline else "meeting" if start else old.get("recruitment_event", "meeting"),
-               "original_timezone": zone or old.get("original_timezone") or clock.zone_name(), "tracking_only": False, "recruitment_inactive": False}
+               "original_timezone": old.get("original_timezone") if not value else zone or clock.zone_name(),
+               "tracking_only": False, "recruitment_inactive": False}
     if start or deadline:
         payload["original_time"] = str(value)
         payload["original_end"] = end or ""
         payload["due_said"] = str(value)
         payload["due_text"] = ""
+    if deadline and category == "assessment":
+        candidate = deadlines.evidence({"due": value, "due_zone": zone or clock.zone_name()}, due, facts, None)
+        payload["deadline"] = deadlines.resolve(old.get("deadline") or {}, candidate, confirmed=True)
+        if round_row.assessment_availability != "expired":
+            payload.pop("assessment_expired", None)
+            payload.pop("recruitment_suspended_by_round", None)
+            close_round_review(s, round_row.id, "deadline")
+            close_round_review(s, round_row.id, "assessment_expired")
     if item is None:
         title = round_row.name or (a.job.title if a.job is not None else "")
         item = Todo(kind=KIND, ref=f"round:{round_row.id}:manual", title=title, body=round_row.note or "",
@@ -393,18 +433,81 @@ def schedule_round(
             if pending is not item and (pending.payload or {}).get("tracking_only"):
                 _close_item(pending)
     s.flush()
+    if deadline and category == "assessment":
+        _close_checkins(s, item, round_row.id, due)
+    if round_row.assessment_availability == "expired":
+        mark_assessment_expired(s, round_row.id)
+        _stop_actions(s, [item], round_id=round_row.id)
     return item
 
 
 def schedule_defaults(todo_id: int) -> None:
     with db.session() as s:
         item = s.get(Todo, todo_id)
-        if item is None or item.status != "open" or item.due_at is None:
+        if item is None or item.status != "open" or item.due_at is None or not reminders_active(item):
             return
         p = item.payload or {}
         due, category, all_day = item.due_at, p.get("category"), bool(p.get("date_only") or p.get("all_day"))
     if category and not alarms.of(f"todo:{todo_id}"):
         alarms.give_defaults(f"todo:{todo_id}", category, due, all_day)
+
+
+def reminders_active(item: Todo) -> bool:
+    p = item.payload or {}
+    return not (p.get("recruitment_inactive") or p.get("cancelled") or p.get("assessment_expired")
+                or p.get("deadline", {}).get("status", "confirmed") != "confirmed")
+
+
+def _close_checkins(s: Any, item: Todo, round_id: int, keep_due: datetime | None) -> None:
+    current = keep_due.isoformat(timespec="minutes") if keep_due else None
+    for card in s.query(Todo).filter_by(kind="checkin", round_id=round_id, status="open"):
+        payload = card.payload or {}
+        if payload.get("item_id") == item.id and (current is None or payload.get("for") != current):
+            _stop_actions(s, [card])
+            # A superseded unanswered card must not prevent a later confirmation of the same date.
+            source = dict(item.payload or {})
+            if source.get("checkin_asked") == payload.get("for"):
+                source.pop("checkin_asked", None)
+                item.payload = source
+
+
+def close_round_review(s: Any, round_id: int, reason: str) -> None:
+    for card in s.query(Todo).filter_by(kind=KIND, round_id=round_id, status="open"):
+        if (card.payload or {}).get("round_review") == reason:
+            _close_item(card)
+
+
+def record_round_review(s: Any, row: RecruitmentRound, reason: str, title: str, summary: str, message_id: str | None, *,
+                        link: str = "", extension_available: bool = False) -> None:
+    ref = f"round:{row.id}:review:{reason}"
+    card = s.query(Todo).filter_by(kind=KIND, ref=ref, status="open").first()
+    label = T("server.recruitment.assessmentExpired", p0=title) if reason == "assessment_expired" else T("server.recruitment.resolveDeadline", p0=title)
+    payload = {"application_id": row.application_id, "category": "assessment", "tracking_only": True, "round_review": reason,
+               "message_id": message_id, "extension_available": extension_available, "link": link}
+    if card is None:
+        s.add(Todo(kind=KIND, round_id=row.id, ref=ref, title=label, body=summary, payload=payload))
+    else:
+        card.body, card.payload = summary, payload
+
+
+def mark_assessment_expired(s: Any, round_id: int) -> None:
+    for item in s.query(Todo).filter_by(round_id=round_id):
+        p = item.payload or {}
+        if item.due_at is not None and not p.get("tracking_only") and not p.get("cancelled") and p.get("category") == "assessment":
+            item.payload = {**p, "assessment_expired": True}
+
+
+def expire_assessment(s: Any, row: RecruitmentRound, title: str, summary: str, message_id: str, *,
+                      link: str = "", extension_available: bool = False) -> None:
+    mark_assessment_expired(s, row.id)
+    close_round_review(s, row.id, "deadline")
+    record_round_review(s, row, "assessment_expired", title, summary, message_id, link=link, extension_available=extension_available)
+
+
+def _release_held(s: Any, refs: list[str]) -> None:
+    if refs:
+        for n in s.query(Notification).filter(Notification.ref.in_(refs), Notification.held == 1):
+            n.held = 0
 
 
 def _stop_actions(s: Any, items: list[Todo], *, round_id: int | None = None) -> None:
@@ -418,9 +521,7 @@ def _stop_actions(s: Any, items: list[Todo], *, round_id: int | None = None) -> 
             p["recruitment_suspended_by_round"] = round_id
         t.payload = p
         refs.extend((t.ref, f"todo:{t.id}", f"alarm:todo:{t.id}"))
-    if refs:
-        for n in s.query(Notification).filter(Notification.ref.in_(refs), Notification.held == 1):
-            n.held = 0
+    _release_held(s, refs)
 
 
 def _stop_auto_preparation(s: Any, sessions: dict[int, PrepSession]) -> None:
@@ -455,6 +556,7 @@ def resume_round(s: Any, round_id: int) -> None:
             continue
         p.pop("recruitment_suspended_by_round")
         p.pop("recruitment_inactive", None)
+        p.pop("assessment_expired", None)
         item.status, item.done_at, item.payload = "open", None, p
 
 
@@ -478,15 +580,21 @@ def snooze(todo_id: int, until: datetime | None) -> None:
             t.payload = {**(t.payload or {}), "_snooze_told": False}
 
 
-def set_due(todo_id: int, due: datetime | None) -> None:
+def set_due(todo_id: int, due: datetime | None, *, date_only: bool | None = None) -> None:
     """The applicant corrects (or removes) the date of a card. It is said again for the new date."""
     with db.session() as s:
         t = s.get(Todo, todo_id)
         if t is None:
             raise KeyError(todo_id)
         first_date = due is not None and t.due_at is None
-        payload = {**(t.payload or {}), "date_only": bool(due) and due.hour == 0 and due.minute == 0, "date_by": "user"}
+        whole = bool(due) and (bool(date_only) if date_only is not None else due.hour == 0 and due.minute == 0)
+        payload = {**(t.payload or {}), "date_only": whole, "date_by": "user"}
         if t.round_id is not None:
+            confirm_deadline = payload.get("deadline") and due is not None and not payload.get("assessment_expired")
+            if confirm_deadline:
+                evidence = deadlines.evidence({"due": due.isoformat(), "due_zone": clock.zone_name()}, due, payload, None)
+                payload["deadline"] = deadlines.resolve(payload["deadline"], evidence, confirmed=True)
+                close_round_review(s, t.round_id, "deadline")
             if t.due_at != due:
                 payload.update(end_at="", original_time=due.isoformat() if due else "", original_timezone=clock.zone_name(),
                                due_zone="", due_said="", due_text="", zone_assumed=False)
@@ -496,6 +604,8 @@ def set_due(todo_id: int, due: datetime | None) -> None:
                     recruitment.audit(s, row, "rescheduled", source="user", before={"start": t.due_at.isoformat() if t.due_at else None},
                                       after={"id": t.id, "start": due.isoformat() if due else None})
             _keep_schedule(t, payload, due, "user")
+            if confirm_deadline:
+                _close_checkins(s, t, t.round_id, due)
         else:
             t.due_at, t.payload = due, payload
         kind = "own" if t.kind == "note" else "contact" if (t.payload or {}).get("contact_id") else str((t.payload or {}).get("category") or "")
