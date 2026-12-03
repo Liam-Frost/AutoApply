@@ -14,7 +14,7 @@ import Trunc from '../../components/Trunc.vue'
 import { STAGES, stageFamily, statusTone, whenOf } from '../../prep'
 import { run } from '../../ui'
 
-const props = defineProps({ applicationId: { type: Number, required: true }, offer: Boolean })
+const props = defineProps({ applicationId: { type: Number, required: true }, offer: Boolean, hasRounds: Boolean })
 const router = useRouter()
 const sessions = ref(null)
 const failed = ref('')
@@ -31,9 +31,10 @@ const dateOf = (s) => { const w = whenOf(s.due_at, s.date_only); return w ? w.pr
 </script>
 
 <template>
-  <div v-if="failed || (sessions && (sessions.length || offer))" class="card">
+  <div v-if="failed || (sessions && (sessions.length || offer || hasRounds))" class="card">
     <SectionHead :title="$t('prep.app.title')" :count="sessions && sessions.length ? sessions.length : null">
-      <Popover :label="$t('prep.app.prepare')" align="end" :width="320">
+      <RouterLink v-if="hasRounds && sessions && !sessions.length" :to="{ path: '/applications/' + applicationId, hash: '#pipeline' }" class="btn sm ghost">{{ $t('recruitment.pipeline') }}</RouterLink>
+      <Popover v-else-if="offer" :label="$t('prep.app.prepare')" align="end" :width="320">
         <template #trigger="{ toggle, attrs }"><button class="sm" v-bind="attrs" @click="toggle"><Icon name="plus" />{{ $t('prep.app.prepare') }}</button></template>
         <template #default="{ close }">
           <form class="prep-pop-form" @submit.prevent="start(close)">

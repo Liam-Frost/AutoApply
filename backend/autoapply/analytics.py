@@ -174,7 +174,7 @@ def sent_summary() -> dict[str, int]:
         rounds = _rounds_by_application(s)
         out = {"sent": 0, "dated": 0, "archived": 0, "heard": 0, "decided": 0, "progressed": 0}
         for a in s.query(Application).filter(Application.status.in_(SENT)):
-            life = recruitment.lifecycle_of(a, bool(rounds[a.id]))
+            life = recruitment.lifecycle_for_rounds(a, rounds[a.id])
             outcome_status = {"accepted": "offer", "rejected": "rejected"}.get(life, a.status)
             got = came_of(outcome_status, mails.get(a.id, []), been[a.id], round_progress=a.status in POSITIVE or _had_recruitment_round(rounds[a.id]))
             out["sent"] += 1
@@ -245,7 +245,7 @@ def applications(w: Window, bucket: str = "") -> dict[str, Any]:
             invited = [_naive(r.invited_at) for r in app_rounds if r.invited_at is not None and _naive(r.invited_at) >= sub_at]
             if invited:
                 invite_waits.append((min(invited) - sub_at).days)
-            life = recruitment.lifecycle_of(a, bool(app_rounds))
+            life = recruitment.lifecycle_for_rounds(a, app_rounds)
             outcome_status = {"accepted": "offer", "rejected": "rejected"}.get(life, a.status)
             got = came_of(outcome_status, mine, been[a.id], round_progress=a.status in POSITIVE or _had_recruitment_round(app_rounds))
             progressed, decided, heard = got["progressed"], got["decided"], got["heard"]

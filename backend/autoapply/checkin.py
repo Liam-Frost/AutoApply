@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
-from . import clock, db, lifecycle, notify, recruitment
+from . import clock, db, lifecycle, notify, recruitment, reminders
 from .models import EVENT_FOLLOWUPS, RANK, Application, RecruitmentRound, Todo, now
 
 KIND = "checkin"
@@ -27,7 +27,8 @@ def ask_due(at: datetime | None = None) -> int:
     for tid, title, p, due, round_id in items:
         wait = AFTER.get(str(p.get("category") or ""))
         when = due.isoformat(timespec="minutes")      # (this occurrence: a new date is asked about again)
-        if (wait is None or p.get("cancelled") or p.get("recruitment_inactive") or p.get("tracking_only")
+        if (wait is None or p.get("cancelled") or p.get("recruitment_inactive") or p.get("tracking_only") or p.get("assessment_expired")
+                or p.get("deadline", {}).get("status", "confirmed") != "confirmed"
                 or p.get("recruitment_event_status") == "completed" or p.get("checkin_asked") == when
                 or (p.get("checkin") or {}).get("for") == when):
             continue
@@ -41,7 +42,7 @@ def ask_due(at: datetime | None = None) -> int:
         with db.session() as s:
             hiring_round = s.get(RecruitmentRound, round_id) if round_id is not None else None
             a = s.get(Application, hiring_round.application_id) if hiring_round is not None else None
-            if (hiring_round is not None and hiring_round.execution_status in (recruitment.INACTIVE | {"completed"})
+            if (hiring_round is not None and recruitment.round_stopped(hiring_round)
                     or a is not None and recruitment.lifecycle_of(a, has_rounds=True) in recruitment.TERMINAL):
                 continue
         card_id = notify.add_todo(KIND, title, body="", ref=f"{KIND}:{tid}", payload={"item_id": tid, "category": p["category"], "application_id": p.get("application_id"), "for": when})
@@ -79,11 +80,11 @@ def answer(card_id: int, *, done: bool, feeling: str = "", note: str = "") -> di
             item.status, item.done_at = "done", now()
         moved = False
         app_id = (item.payload or {}).get("application_id") or p.get("application_id")
-        if item.round_id and asked == current and not (item.payload or {}).get("cancelled"):
+        if item.round_id and asked == current and reminders.reminders_active(item):
             hiring_round = s.get(RecruitmentRound, item.round_id)
             a = s.get(Application, hiring_round.application_id) if hiring_round is not None else None
             if (hiring_round is not None and a is not None and recruitment.lifecycle_of(a, has_rounds=True) not in recruitment.TERMINAL
-                    and hiring_round.execution_status not in (recruitment.INACTIVE | {"completed"})):
+                    and not recruitment.round_stopped(hiring_round)):
                 item.payload = {**(item.payload or {}), "recruitment_event_status": "completed" if done else "missed"}
                 if not done and item.status == "open":
                     item.status, item.done_at = "done", now()

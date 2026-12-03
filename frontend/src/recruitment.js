@@ -47,10 +47,15 @@ export const roundName = (round) => [
 ].filter(Boolean).join(' · ')
 export const roundMatchesTiming = (round, timing) => round.temporal_status === timing
   || (timing === 'completion_unconfirmed' && ['overdue', 'past_scheduled_time'].includes(round.temporal_status))
+export const deadlineStatus = (deadline) => deadline?.status === 'conflict' ? T('recruitment.state.deadline_conflict')
+  : deadline?.status === 'candidate' ? T('recruitment.state.deadline_candidate') : ''
 export function roundState(round) {
   const labels = []
   const unconfirmed = roundMatchesTiming(round, 'completion_unconfirmed')
-  if (!unconfirmed) labels.push(T('recruitment.state.' + round.execution_status))
+  if (round.assessment_availability === 'expired') labels.push(T('recruitment.state.expired'))
+  else if (!unconfirmed) labels.push(T('recruitment.state.' + round.execution_status))
+  const deadline = deadlineStatus(round.deadline)
+  if (deadline) labels.push(deadline)
   if (round.temporal_status) labels.push(T('recruitment.time.' + round.temporal_status))
   if (unconfirmed && round.temporal_status !== 'completion_unconfirmed') labels.push(T('recruitment.time.completion_unconfirmed'))
   if (!['unknown', 'not_applicable'].includes(round.outcome)) labels.push(T('recruitment.outcome.' + round.outcome))
@@ -58,3 +63,13 @@ export function roundState(round) {
 }
 export const actionName = (action) => action ? T('recruitment.action.' + action.type) : ''
 export const nextAction = (application) => application.recruitment?.actions[0]
+export const pipelineLink = (application, action = null) => ({
+  path: '/applications/' + application.id, hash: '#pipeline',
+  query: action?.round_id ? { round: String(action.round_id) } : {},
+})
+export const roundVisual = (round) => {
+  if (['video_assessment', 'online_assessment'].includes(round.type)) return 'ev-assessment'
+  if (round.type === 'offer_discussion') return 'ev-offer'
+  if (round.type.includes('interview') || ['recruiter_screening', 'portfolio_review'].includes(round.type)) return 'ev-interview'
+  return ''
+}

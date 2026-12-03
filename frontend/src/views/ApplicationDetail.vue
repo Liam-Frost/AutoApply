@@ -23,7 +23,7 @@ import { renderMarkdown } from '../md'
 import { ask, fmtTime, run, toast } from '../ui'
 import ActivityTimeline from '../components/ActivityTimeline.vue'
 import RecruitmentPipeline from './RecruitmentPipeline.vue'
-import { actionName, nextAction } from '../recruitment'
+import { actionName, nextAction, pipelineLink } from '../recruitment'
 import AppPrepBlock from './prep/AppPrepBlock.vue'
 import { asDate, dateTimeOf, dayText, stampDay } from '../i18n/format'
 import { dirLabel } from '../directions'
@@ -57,10 +57,9 @@ const firstTab = () => {
   if (TABS.includes(h)) return h
   if (d.value && ['pending', 'approved'].includes(d.value.review_status)) return 'record'
   if (a.value && (a.value.running_task || a.value.run_expected)) return 'agent'
-  if (a.value?.recruitment?.rounds.length) return 'pipeline'
-  return a.value && a.value.mails.length ? 'mail' : 'timeline'
+  return 'record'
 }
-function openTab(k) { tab.value = k; router.replace({ hash: '#' + k }) }
+function openTab(k) { tab.value = k; router.replace({ hash: '#' + k, query: {} }) }
 // (from the time line: the mail on its own tab, brought into view and marked)
 const pickedMail = ref('')
 function showMail(id) {
@@ -121,15 +120,15 @@ const mainKeys = computed(() => {
   const x = a.value
   if (!x) return []
   let keys
-  if (pending.value) keys = ['approve', 'rework', 'answer']
+  if (pending.value) keys = d.value.unresolved.length ? ['answer', 'rework'] : ['approve', 'rework']
   else if (x.act === 'budget') keys = ['budget', 'withdraw']
   else if (x.act === 'check_mail') keys = ['check_mail', 'mark_submitted', 'not_submitted']
   else if (x.act === 'rerun') keys = ['execute', 'rerun', 'mark_submitted']
   else if (x.act === 'answer') keys = ['answer', 'rerun']
   else if (x.act === 'handle') keys = ['handle', 'mark_submitted']
   else if (x.group === 'agent') keys = ['stop']
-  else if (x.group === 'sent') keys = ['check_mail', 'outcome']
-  else if (x.group === 'progress') keys = ['outcome']
+  else if (nextAction(x)?.owner === 'user') keys = []
+  else if (x.group === 'sent') keys = ['check_mail']
   else if (x.archived) keys = ['archive']
   else keys = []
   return keys.filter((k) => ACTIONS[k].when()).slice(0, 3)
@@ -147,6 +146,9 @@ const menuItems = computed(() => {
 // why a button that matters now cannot be pressed (a button that is off says nothing to a keyboard or a finger)
 const blocked = computed(() => mainKeys.value.map((k) => (ACTIONS[k].disabled ? ACTIONS[k].disabled() : '')).find(Boolean) || '')
 function doAction(k) { ACTIONS[k].run() }
+const latestCard = computed(() => a.value?.cards?.[0])
+const otherCards = computed(() => (a.value?.cards || []).slice(1).map((card) => ({ id: card.id, label: card.title })))
+const cardLink = (id) => ({ path: '/todos', query: { todo: id } })
 
 // --- the forms under the status: what came back, a note, a correction of the record -----------------------------------
 // (a day in the applicant's own calendar: toISOString would give the UTC day, a day off in the evening west of Greenwich)
@@ -221,9 +223,9 @@ onMounted(async () => { await load(); tab.value = firstTab() })
     </PageHead>
 
     <!-- where it stands, whose move it is, and what can be done now -->
-    <div class="card status-card" :class="'edge-' + (a.tone || 'none')">
+    <div class="card status-card">
       <div class="status-line">
-        <span v-if="a.recruitment?.rounds.length || ['accepted', 'closed'].includes(a.lifecycle)" class="tag" :class="a.tone">{{ $t('recruitment.lifecycle.' + a.lifecycle) }}</span>
+        <span v-if="a.recruitment?.rounds.length || ['accepted', 'closed'].includes(a.lifecycle)" class="tag" :class="{ warn: a.lifecycle === 'inactive', bad: a.lifecycle === 'rejected', ok: a.lifecycle === 'accepted', info: a.lifecycle === 'in_process' }">{{ $t('recruitment.lifecycle.' + a.lifecycle) }}</span>
         <span v-else-if="EV[a.stage]" class="tag ev-tag" :class="EV[a.stage]">{{ a.stage_label }}</span>
         <span v-else class="tag" :class="a.tone">{{ a.stage_label }}</span>
         <span v-if="a.archived" class="meta">{{ $t('application.archived') }}</span>
@@ -231,17 +233,22 @@ onMounted(async () => { await load(); tab.value = firstTab() })
         <span v-if="a.submitted_at" class="t-meta atomic">{{ $t('application.sentOn', { day: stampDay(a.submitted_at) }) }}</span>
         <span v-if="a.auto_approved" class="t-meta atomic">{{ $t('application.autoApproved') }}</span>
       </div>
-      <button v-if="nextAction(a)" class="sm ghost" @click="openTab('pipeline')">{{ actionName(nextAction(a)) }}</button>
-      <p v-else-if="a.next" class="status-next">{{ a.next }}</p>
+      <p v-if="nextAction(a) && nextAction(a).owner !== 'user'" class="status-next">{{ actionName(nextAction(a)) }}</p>
+      <p v-else-if="!nextAction(a) && a.next && !mainKeys.some((k) => ACTIONS[k].label() === a.next)" class="status-next">{{ a.next }}</p>
       <p v-if="a.next_why" class="status-why">{{ a.next_why }}</p>
       <p v-if="a.explained.message" class="status-why">{{ a.explained.message }}</p>
       <TechDetails :text="a.explained.detail" />
-      <div v-if="a.cards.length" class="status-cards">
-        <span class="t-meta">{{ $t('application.waitingForYou') }}</span>
-        <router-link v-for="c in a.cards" :key="c.id" to="/todos" class="tag warn cut" v-tip.overflow>{{ c.title }}</router-link>
+      <div v-if="latestCard" class="status-cards application-notice">
+        <Status class="application-notice-state" tone="warn" :label="$t('application.waitingForYou')" />
+        <RouterLink :to="cardLink(latestCard.id)" class="application-notice-link">
+          <Trunc :text="latestCard.title" />
+          <Icon name="chevron_right" />
+        </RouterLink>
+        <Menu v-if="otherCards.length" :label="$t('application.more')" :items="otherCards" @pick="(id) => router.push(cardLink(id))" />
       </div>
       <!-- at most three that matter now, the first the main one; everything else in the menu, what cannot be undone last -->
       <div class="actions status-acts">
+        <RouterLink v-if="nextAction(a)?.owner === 'user' && !mainKeys.length" class="btn primary" :to="pipelineLink(a, nextAction(a))">{{ actionName(nextAction(a)) }}</RouterLink>
         <button v-for="(k, i) in mainKeys" :key="k" :class="{ primary: i === 0 }" :disabled="!!(ACTIONS[k].disabled && ACTIONS[k].disabled())" @click="doAction(k)">{{ ACTIONS[k].label() }}</button>
         <Menu v-if="menuItems.length" :label="$t('application.more')" :items="menuItems" align="start" @pick="doAction">
           <template #trigger="{ toggle, attrs }"><button v-bind="attrs" @click="toggle"><Icon name="more" />{{ $t('application.more') }}</button></template>
@@ -249,6 +256,8 @@ onMounted(async () => { await load(); tab.value = firstTab() })
       </div>
       <p v-if="blocked" class="t-meta status-blocked">{{ blocked }}</p>
     </div>
+
+    <Tabs class="app-tabs" :model-value="tab" :label="$t('application.tabsLabel')" :items="TABS.map((k) => ({ id: k, label: $t(k === 'pipeline' ? 'recruitment.pipeline' : 'application.tab.' + k), count: tabCount(k) || null }))" @update:model-value="openTab" />
 
     <div v-if="panel === 'outcome'" class="card">
       <SectionHead :title="$t('application.outcomeTitle')" :help="$t('application.outcomeHow')" />
@@ -269,7 +278,7 @@ onMounted(async () => { await load(); tab.value = firstTab() })
       <textarea v-model="note" class="note-text" rows="4" maxlength="4000" :aria-label="$t('application.noteTitle')" :placeholder="$t('application.notePlaceholder')"></textarea>
       <div class="actions form-acts"><button class="primary" @click="saveNote">{{ $t('application.save') }}</button><button class="ghost" @click="panel = ''">{{ $t('application.cancel') }}</button></div>
     </div>
-    <div v-else-if="a.note" class="card note-card">
+    <div v-else-if="a.note && tab === 'record'" class="card note-card">
       <SectionHead :title="$t('application.noteTitle')"><IconButton icon="edit" :label="$t('application.do.editNote')" @click="openPanel('note')" /></SectionHead>
       <div class="note-body">{{ a.note }}</div>
     </div>
@@ -287,14 +296,15 @@ onMounted(async () => { await load(); tab.value = firstTab() })
       <div class="actions form-acts"><button class="primary" @click="saveFix">{{ $t('application.save') }}</button><button class="ghost" @click="panel = ''">{{ $t('application.cancel') }}</button></div>
     </div>
 
-    <!-- its hiring rounds being prepared for (the same sessions the calendar and the preparation page open) -->
-    <AppPrepBlock v-if="tab !== 'pipeline' || !a.recruitment?.rounds.length" :key="a.id" :application-id="a.id" :offer="!!a.sent" />
-
-    <Tabs class="app-tabs" :model-value="tab" :label="$t('application.tabsLabel')" :items="TABS.map((k) => ({ id: k, label: $t(k === 'pipeline' ? 'recruitment.pipeline' : 'application.tab.' + k), count: tabCount(k) || null }))" @update:model-value="openTab" />
-
     <section v-if="tab === 'record'" id="record">
       <RecordPanel v-if="d" :d="d" @update="d = $event" @reload="load" />
-      <div v-else class="card muted">{{ $t('application.noRecord') }}</div>
+      <AppPrepBlock :key="a.id" :application-id="a.id" :offer="!!a.sent && !a.recruitment?.rounds.length" :has-rounds="!!a.recruitment?.rounds.length" />
+      <details v-if="a.timeline.length" class="card">
+        <summary>{{ $t('application.tab.timeline') }}</summary>
+        <ActivityTimeline :events="a.timeline.slice(0, 3)" @open-mail="showMail" />
+        <button v-if="a.timeline.length > 3" type="button" class="sm ghost" @click="openTab('timeline')">{{ $t('application.openTimeline') }}</button>
+      </details>
+      <div v-if="!d && !a.sent" class="card muted">{{ $t('application.noRecord') }}</div>
     </section>
 
     <RecruitmentPipeline v-else-if="tab === 'pipeline'" :application="a" @changed="load" @open-mail="showMail" />
@@ -307,10 +317,12 @@ onMounted(async () => { await load(); tab.value = firstTab() })
       <div>
         <div class="card">
           <SectionHead :title="$t('application.materials')"><router-link v-if="a.materials.length" to="/files" class="btn sm ghost">{{ $t('application.inFiles') }}</router-link></SectionHead>
+          <p v-if="a.sent && a.materials_from_draft && a.materials.length" class="t-meta">{{ $t('application.materialsDraft') }}</p>
           <div v-if="a.materials.length" class="plain-list">
             <div v-for="(m, i) in a.materials" :key="i" class="file-line">
               <span v-if="m.slot" class="meta">{{ m.slot }}</span>
-              <Trunc v-if="m.document_id && m.exists" as="a" :href="`api/documents/${m.document_id}/file`" target="_blank" rel="noopener" data-notr :text="m.name" />
+              <Trunc v-if="m.snapshot != null && m.exists" as="a" :href="`api/applications/${a.id}/materials/${m.snapshot}/file`" data-notr :text="m.name" />
+              <Trunc v-else-if="m.document_id && m.exists" as="a" :href="`api/documents/${m.document_id}/file`" target="_blank" rel="noopener" data-notr :text="m.name" />
               <template v-else><Trunc data-notr :text="m.name" /><span v-if="!m.exists" class="t-meta atomic">{{ $t('application.fileGone') }}</span></template>
             </div>
           </div>
@@ -402,3 +414,14 @@ onMounted(async () => { await load(); tab.value = firstTab() })
     </section>
   </template>
 </template>
+
+<style scoped>
+.application-notice { display: flex; align-items: center; gap: var(--s1) var(--s3); flex-wrap: nowrap; min-width: 0; }
+.application-notice-state { flex: none; }
+.application-notice-link { min-width: 0; max-width: 42rem; display: inline-flex; align-items: center; gap: var(--s2); font-size: var(--fs-sm); }
+.application-notice-link svg { flex: none; width: var(--s3); height: var(--s3); }
+@media (max-width: 540px) {
+  .application-notice { flex-wrap: wrap; }
+  .application-notice-link { flex: 1 1 12rem; }
+}
+</style>

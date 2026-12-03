@@ -24,6 +24,7 @@ import ExperiencesPanel from './prep/ExperiencesPanel.vue'
 import NewPrep from './prep/NewPrep.vue'
 import { dataState, useRefresh } from '../data'
 import { filterRows, hubTabOf, PREP_STATUSES, rowAction, rowPlan, stageFamily, STAGES, statusTone, TAB_STATUSES, whenOf } from '../prep'
+import { deadlineStatus } from '../recruitment'
 import { fromQuery, sameQuery, toQuery } from '../urlstate'
 import { ask, run } from '../ui'
 
@@ -152,7 +153,9 @@ function made(s) { adding.value = false; if (s && s.id) router.push('/preparatio
         <template #cell-job="{ row }"><EntityCell :primary="row.company || row.role || '—'" :secondary="row.company ? row.role : ''" :to="linkOf(row)" /></template>
         <template #cell-stage="{ row }"><Trunc class="tag ev-tag" :class="stageFamily(row.stage)" :text="roundOf(row)" /></template>
         <template #cell-when="{ row }">
-          <DateTimeCell v-if="whenOf(row.due_at, row.date_only)" v-bind="whenOf(row.due_at, row.date_only)" />
+          <Status v-if="row.round_availability === 'expired'" tone="warn" :label="$t('recruitment.state.expired')" />
+          <Status v-else-if="deadlineStatus(row.deadline)" tone="warn" :label="deadlineStatus(row.deadline)" />
+          <DateTimeCell v-else-if="whenOf(row.due_at, row.date_only)" v-bind="whenOf(row.due_at, row.date_only)" />
           <span v-else class="none">—</span>
         </template>
         <template #cell-status="{ row }"><Status :tone="statusTone(row.prep_status)" :label="$t('prep.status.' + row.prep_status)" /></template>

@@ -9,3 +9,7 @@ summary:
 ---
 
 The research is summed up into an overview of the round and its parts, each value citing its sources; one part or one claim can be researched again without losing what was found. Planning keeps finished and locked tasks, reuses general modules from other rounds and never writes the same objective twice. Pieces are written from only what they need: short titles with a summary and objectives, no dates or 'today', recruiting facts cited where used, questions stored one by one for practice. Older Markdown pieces can be converted to the new format; a hint, an explanation, similar questions, an analysis of an answer or deeper sections are written for just that item.
+
+Learning activities keep their intended format. When a task needs content, upgrade its original document or generate the missing format from the plan. Converted practice sets start directly in the runner and retain any recorded timing. Draft STAR stories from your materials, review their sources and confirm them for reuse.
+
+The preparation overview joins the recommended activity and task completion in one progress panel, with an evidence-aware assessment brief and direct learning shortcuts. Follow the recommended learning path, see section and checklist progress on resource cards, and resume the same timed attempt from the path or practice history.

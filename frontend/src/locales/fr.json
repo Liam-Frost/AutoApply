@@ -2874,7 +2874,8 @@
     "stop": "Arrêter",
     "howItHears": "Il entend ce que vous dites à sa prochaine action, et cela reste dans le dossier de cette candidature. Arrêté, il s’interrompt avant sa prochaine action ; ce qui est déjà enregistré sur le site reste.",
     "told": "C’est dit ; il le verra à sa prochaine action",
-    "stopped": "Arrêté : l’agent s’interrompt avant sa prochaine action"
+    "stopped": "Arrêté : l’agent s’interrompt avant sa prochaine action",
+    "runSummary": "Exécution terminée après {n} action | Exécution terminée après {n} actions"
   },
   "application": {
     "backToList": "Candidatures",
@@ -2954,7 +2955,7 @@
     "fixNotePlaceholder": "ex. entretien téléphonique le 20 novembre",
     "recorded": "Noté",
     "tab": {
-      "record": "Dossier",
+      "record": "Vue d’ensemble",
       "agent": "Agent",
       "materials": "Documents",
       "mail": "Courriels",
@@ -2969,7 +2970,7 @@
     "fileGone": " (le fichier n’existe plus)",
     "inFiles": "Voir dans Documents",
     "noMaterials": "Aucun fichier n’est enregistré pour cette candidature.",
-    "contacts": "Vos contacts sur place",
+    "contacts": "Contacts de l’entreprise",
     "followUp": "relancer le {day}",
     "noContacts": "Aucun contact dans cette entreprise.",
     "addContact": "Ajouter",
@@ -3035,7 +3036,9 @@
       "checkedNot": "N’a pas eu lieu : {what}",
       "prepResearched": "Recherche sur l’étape faite",
       "prepDebrief": "Bilan rédigé"
-    }
+    },
+    "materialsDraft": "Documents du dossier de candidature",
+    "openTimeline": "Voir toute la chronologie"
   },
   "applications": {
     "title": "Candidatures",
@@ -3723,7 +3726,7 @@
     "status": {
       "to_research": "Pas commencée",
       "researching": "Recherche en cours",
-      "in_progress": "Commencée",
+      "in_progress": "Préparation en cours",
       "to_review": "Bilan à faire",
       "done": "Terminée",
       "archived": "Archivée"
@@ -3876,8 +3879,9 @@
       "blocked": "Refusée par le site",
       "search_only": "Résultat de recherche seulement",
       "error": "Illisible",
-      "blockedTip": "Le site a affiché une vérification ou une page de connexion. Le programme ne les contourne pas : ouvrez le lien vous-même.",
-      "searchOnlyTip": "Seul l’extrait affiché par le moteur de recherche est connu ; la page elle-même n’a pas été lue."
+      "blockedTip": "Ouvrez la source dans votre navigateur pour vérifier si vous pouvez la lire.",
+      "searchOnlyTip": "Seul l’extrait affiché par le moteur de recherche est connu ; la page elle-même n’a pas été lue.",
+      "user_provided": "Extrait fourni par l’utilisateur"
     },
     "research": {
       "title": "Recherche",
@@ -3903,7 +3907,7 @@
       "standard": "Recherche standard",
       "modes": "Rapide : environ 2 recherches et 3 pages, en général une à trois minutes, six au plus. Standard : environ 4 recherches et 8 pages, jusqu’à quatorze minutes environ. La recherche se fait en arrière-plan ; vous pouvez quitter la page.",
       "again": "Rechercher à nouveau",
-      "againAsk": "Rechercher à nouveau cette étape ? Les résultats précédents sont remplacés ; vos corrections sont conservées.",
+      "againAsk": "Relancer la recherche sur cette étape ? Les preuves et les corrections existantes sont conservées.",
       "queued": "Recherche en file d’attente"
     },
     "mode": {
@@ -4139,7 +4143,7 @@
       "recorded": "Réponse donnée ailleurs (enregistrée) : il n’y a pas de texte sur lequel l’IA puisse donner un retour. Ajoutez votre propre évaluation ci-dessous."
     },
     "notes": {
-      "title": "Notes avant l’étape",
+      "title": "Notes de préparation",
       "help": "Vos propres notes : quoi dire, quoi demander, quoi retenir le jour J. Vous seul les voyez.",
       "hint": "Ce que vous voulez retenir",
       "unsaved": "Non enregistré",
@@ -4387,7 +4391,8 @@
         "sets": "Séries de questions",
         "guides": "Guides et fiches",
         "checklists": "Listes de contrôle",
-        "legacy": "Documents plus anciens"
+        "legacy": "Documents plus anciens",
+        "simulations": "Évaluations chronométrées"
       },
       "notPractised": "Pas encore pratiquée",
       "studied": "Étudié",
@@ -4451,7 +4456,10 @@
         "checklist": "Liste de contrôle",
         "experience": "Étapes précédentes",
         "external": "Ressource externe",
-        "custom": "Tâche"
+        "custom": "Tâche",
+        "story": "Récit STAR",
+        "timed": "Évaluation chronométrée",
+        "motivation": "Entreprise et motivation"
       },
       "act": {
         "intel": "Voir les renseignements",
@@ -4460,7 +4468,12 @@
         "mock": "Commencer l’examen",
         "checklist": "Ouvrir la liste",
         "experience": "Voir les étapes précédentes",
-        "external": "Ouvrir"
+        "external": "Ouvrir",
+        "story": "Ouvrir l’éditeur de récits",
+        "timed": "Démarrer l’évaluation chronométrée",
+        "motivation": "Lire la fiche entreprise",
+        "upgrade": "Convertir le contenu",
+        "generate": "Générer le contenu"
       },
       "basis": {
         "employer_ask": "L’employeur le demande.",
@@ -4484,7 +4497,24 @@
       "resume": "Reprendre",
       "reviewIt": "Revoir",
       "practise": "S’entraîner",
-      "mock": "Examen blanc"
+      "mock": "Examen blanc",
+      "preparingActivity": "Préparation du contenu pour {title}",
+      "activityPending": "Activité à terminer",
+      "path": {
+        "completed": "Tâches terminées",
+        "planned": "Temps prévu",
+        "remaining": "Temps restant",
+        "current": "Prochaine activité",
+        "done": "Terminé",
+        "pending": "À faire",
+        "activityProgress": "Progression de l’activité",
+        "sectionsRead": "{done}/{total} sections lues",
+        "itemsChecked": "{done}/{total} éléments cochés",
+        "continueStudy": "Continuer l’étude",
+        "resumeMock": "Reprendre la simulation",
+        "resumePractice": "Reprendre l’exercice",
+        "resumeTimed": "Reprendre l’évaluation chronométrée"
+      }
     },
     "retro": {
       "title": "Avant et après",
@@ -4898,6 +4928,142 @@
       "versions": "Versions",
       "versionsHint": "Enregistrer une modification ou réécrire ajoute une version ; les précédentes restent lisibles.",
       "what": "ce contenu"
+    },
+    "access": {
+      "open": "Ouvrir dans le navigateur",
+      "add": "Ajouter un extrait",
+      "intelligence": "Voir les renseignements sur le recrutement",
+      "skip": "Ignorer la source",
+      "skipped": "Source ignorée",
+      "excerpt": "Extrait public",
+      "excerptHelp": "Après avoir ouvert la source, collez jusqu’à 4 000 caractères de texte public à analyser par votre service d’IA.",
+      "analyze": "Analyser l’extrait",
+      "queued": "Analyse de l’extrait demandée",
+      "failed": "L’extrait n’a pas pu être analysé. Essayez de l’ajouter à nouveau.",
+      "waiting": "{n} source requiert votre intervention | {n} sources requièrent votre intervention",
+      "cancel": "Annuler les sources en attente",
+      "state": {
+        "awaiting_human": "En attente de votre intervention",
+        "skipped": "Ignorée",
+        "timed_out": "Délai de lecture dépassé",
+        "cancelled": "Annulée"
+      },
+      "snippet": "Extrait de recherche",
+      "verify": "Ouvrir la fenêtre de vérification",
+      "opening": "Ouverture de la fenêtre de vérification…",
+      "windowUnavailable": "La fenêtre de vérification est indisponible. Vous pouvez ouvrir la source dans votre navigateur ou fournir un extrait public.",
+      "resumeSource": "Reprendre cette source",
+      "checkingSource": "Vérification de l’accès à cette source…",
+      "stillRestricted": "L’accès reste restreint. Terminez la vérification du site puis revenez à la page d’origine avant de réessayer.",
+      "verifyHelp": "Terminez vous-même la vérification du site, puis reprenez la source lorsque sa page publique est visible."
+    },
+    "create": {
+      "format": "Format du contenu",
+      "focus": "Thème de préparation",
+      "simulation": "Évaluation chronométrée",
+      "purpose": {
+        "technical": "Connaissances techniques",
+        "behavioral": "Entretien comportemental",
+        "project": "Analyse de projet",
+        "company": "Entreprise et poste",
+        "format": "Format de l’évaluation",
+        "checklist": "Derniers préparatifs",
+        "custom": "Sujet personnalisé"
+      },
+      "questions": "{n} question | {n} questions"
+    },
+    "story": {
+      "bank": "Banque de récits",
+      "editor": "Éditeur de récits STAR",
+      "title": "Titre du récit",
+      "situation": "Situation",
+      "task": "Tâche",
+      "action": "Action",
+      "result": "Résultat",
+      "competencies": "Compétences",
+      "onePerLine": "Une compétence par ligne",
+      "sources": "Sources",
+      "queued": "Génération de récits en attente",
+      "saved": "Récit enregistré",
+      "confirmAsk": "Confirmer que ce récit décrit fidèlement votre expérience ?",
+      "confirm": "Confirmer le récit",
+      "confirmed": "Confirmé",
+      "none": "Aucun récit pour le moment",
+      "open": "Ouvrir le récit",
+      "new": "Rédiger un récit",
+      "generate": "Rédiger à partir de mes documents",
+      "draftsReady": "{n} brouillon prêt | {n} brouillons prêts",
+      "noDrafts": "Aucun brouillon étayé trouvé",
+      "cancelled": "Rédaction des récits annulée",
+      "draftFailed": "Échec de la rédaction des récits",
+      "generationDetails": "Détails de la rédaction",
+      "questions": "Questions associées",
+      "unlink": "Dissocier",
+      "linkQuestion": "Associer une question",
+      "chooseQuestion": "Choisir une question",
+      "questionUnavailable": "Question indisponible",
+      "answerVariants": "Brouillons de réponse",
+      "draftAnswers": "Préparer des réponses",
+      "answerLength": "Longueur de la réponse",
+      "concise": "Courte",
+      "full": "Complète",
+      "answerText": "Texte du brouillon",
+      "copyAnswer": "Copier la réponse",
+      "source": {
+        "profile": "Expérience du profil",
+        "stories": "Récits personnels",
+        "resume": "CV",
+        "debrief": "Bilan confirmé",
+        "other": "Documents du candidat"
+      },
+      "reusable": "Réutiliser dans d’autres préparations"
+    },
+    "cards": {
+      "fraction": "{done}/{total}",
+      "questions": "Questions",
+      "questionsAnswered": "Questions répondues",
+      "answered": "{count} répondues",
+      "points": "{count} points au dernier entraînement",
+      "timeLimit": "Temps imparti",
+      "sectionsDone": "Sections terminées",
+      "itemsChecked": "Éléments cochés",
+      "unscored": "Sans note automatique",
+      "noResult": "Aucun résultat enregistré",
+      "practised": "Entraînement effectué",
+      "checklistComplete": "Liste de vérification terminée",
+      "notStarted": "Pas commencé",
+      "continueStudy": "Reprendre l’étude",
+      "legacy": "Ancien document",
+      "viewQuestions": "Voir les questions",
+      "history": {
+        "title": "Série de questions",
+        "mode": "Mode",
+        "date": "Date",
+        "action": "Action"
+      },
+      "resources": "Ressources d’étude"
+    },
+    "visual": {
+      "continueStudy": "Continuer à étudier",
+      "duration": "Durée",
+      "components": "Parties",
+      "format": "Format",
+      "quickStudy": "Supports de cours",
+      "quickPractice": "Questions d’entraînement",
+      "quickChecklist": "Liste de préparation",
+      "points": "{points}/{max} points",
+      "yourPrep": "Votre préparation",
+      "taskCount": "{done}/{total} tâches",
+      "nextActivity": "Prochaine activité",
+      "itemCount": "{done}/{total} éléments cochés",
+      "plannedMinutes": "{n} min prévues",
+      "timeDone": "Temps effectué",
+      "timeLeft": "Temps restant prévu",
+      "lastPractice": "Dernier entraînement",
+      "assessmentBrief": "Aperçu de l’évaluation",
+      "roundBrief": "Aperçu de l’étape",
+      "verifyFacts": "Informations à vérifier",
+      "quickAccess": "Accès rapide"
     }
   },
   "recruitment": {
@@ -4964,7 +5130,7 @@
       "other": "Autre tour"
     },
     "state": {
-      "unknown": "État inconnu",
+      "unknown": "État de l’étape à confirmer",
       "invited": "Invitation reçue",
       "awaiting_scheduling": "Créneau à fixer",
       "scheduled": "Planifié",
@@ -4972,7 +5138,10 @@
       "in_progress": "En cours",
       "completed": "Terminé",
       "cancelled": "Annulé",
-      "missed": "Manqué"
+      "missed": "Manqué",
+      "expired": "Évaluation expirée",
+      "deadline_conflict": "Échéances contradictoires",
+      "deadline_candidate": "Échéance à confirmer"
     },
     "outcome": {
       "unknown": "Résultat inconnu",
@@ -4998,7 +5167,12 @@
       "wait_for_feedback": "Attendre le résultat",
       "provide_information": "Fournir les renseignements",
       "review_offer": "Examiner l’offre",
-      "handle_pending_action": "Traiter la demande"
+      "handle_pending_action": "Traiter la demande",
+      "review_extension": "Voir les options de prolongation",
+      "review_expired_assessment": "Consulter l’évaluation expirée",
+      "resolve_deadline": "Vérifier les échéances contradictoires",
+      "update_recruitment_status": "Actualiser l’état du recrutement",
+      "attend_interview": "Assister à l’entretien"
     },
     "owner": {
       "user": "Vous",
@@ -5016,7 +5190,8 @@
       "accepted": "Offre acceptée",
       "rejected": "Candidature refusée",
       "withdrawn": "Candidature retirée",
-      "closed": "Recrutement clos"
+      "closed": "Recrutement clos",
+      "inactive": "Recrutement suspendu"
     },
     "audit": {
       "created": "Tour de recrutement ajouté",
@@ -5042,6 +5217,30 @@
     "cancelRoundAsk": "Annuler {round} ?",
     "losslessReassign": "Les éléments et le matériel de préparation sont conservés.",
     "calendarTimezone": "Utiliser le fuseau de l’agenda",
-    "numberCompact": "n° {n}"
+    "numberCompact": "n° {n}",
+    "deadline": {
+      "planning": "Objectif de préparation",
+      "sources": "Sources des échéances",
+      "use": "Confirmer cette échéance",
+      "renew": "Saisir la nouvelle échéance"
+    },
+    "viewPreparationHistory": "Consulter la préparation passée",
+    "activeRounds": "Étapes en cours",
+    "pastRounds": "Étapes passées",
+    "availability": {
+      "label": "Disponibilité de l’évaluation",
+      "unknown": "Disponibilité à confirmer",
+      "available": "Disponible",
+      "expired": "Expirée"
+    },
+    "process": {
+      "history": "Historique",
+      "other": "Autres étapes",
+      "submitted": "Candidature envoyée",
+      "historyCount": "{n} étape passée | {n} étapes passées",
+      "activeCount": "{n} étape active | {n} étapes actives",
+      "otherCount": "{n} autre étape | {n} autres étapes",
+      "scheduleUnknown": "Horaire non confirmé"
+    }
   }
 }

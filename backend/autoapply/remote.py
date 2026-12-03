@@ -66,11 +66,13 @@ class Window:
         self.dirty = True
         self.closed = False
         self.vnc: dict[str, Any] | None = None      # set when the window is a real one on a virtual screen (vscreen.py)
+        self.research_todo: int | None = None
 
     # --- the side of the web page (any thread) ---
 
     def describe(self) -> dict[str, Any]:
         return {"id": self.id, "title": self.title, "purpose": self.purpose, "tenant": self.tenant, "since": int(self.created),
+                **({"research_todo": self.research_todo} if self.research_todo is not None else {}),
                 "mode": "screen" if self.vnc else "frames", "page": self.state, **VIEWPORT}
 
     def send(self, events: list[dict[str, Any]]) -> None:

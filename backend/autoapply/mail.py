@@ -529,8 +529,8 @@ TRIAGE_SCHEMA = llm.obj(
         "due": {"type": "string", "description": "the date, or date and time, by which or at which that is to be done, exactly as the e-mail states it - on the clock the "
                                                  "e-mail uses: do NOT convert it to another time zone. ISO form: 2026-11-24 or 2026-11-24T10:00. Use the year the e-mail "
                                                  "implies. When the e-mail states no date but a period that fixes one - 'you have 14 days to complete it', 'the link expires "
-                                                 "in 5 days', 'within one week of this e-mail' - work the date out from the day the e-mail was sent (the Date line above) and "
-                                                 "give that day, without a time. Empty when the e-mail gives neither a date nor such a period ('as soon as possible' is not one)."},
+                                                 "in 5 days', 'within one week of this e-mail' - report due_from as period and copy the expression into due_text. "
+                                                 "Empty when the e-mail gives neither a date nor such a period ('as soon as possible' is not one)."},
         "due_zone": {"type": "string", "description": "the time zone the time in `due` is said in, as an IANA name ('America/Vancouver', 'America/Toronto', 'Europe/Berlin', "
                                                       "'Asia/Shanghai'). Decide it from the whole e-mail: a place it gives for the employer, the office or the interview "
                                                       "('Surrey local time', an address in the signature) names that place's zone; an abbreviation alone ('PT', 'ET', 'PST') "
@@ -542,9 +542,8 @@ TRIAGE_SCHEMA = llm.obj(
         "due_text": {"type": "string", "description": "that date and time in the e-mail's own words, with the time zone if it names one ('Tuesday, Nov 24 at 10:00 AM PST'). Empty when none."},
         "due_from": {"type": "string", "enum": ["stated", "period", ""],
                      "description": "where `due` comes from. stated: the e-mail gives the date itself. period: worked out from a period it states ('within 14 "
-                                    "days'), counted from this e-mail. Empty when `due` is empty. A reminder that repeats the period of an earlier "
-                                    "invitation ('a reminder: you have 14 days to complete your assessment') is still 'period': the program keeps the date "
-                                    "the invitation gave."},
+                                    "days'), counted from this e-mail. For a reminder that quotes the original invitation's period, identify "
+                                    "that reference explicitly in the copied due_text. Empty when the message does not give a deadline."},
         "due_end": {"type": "string", "description": "when what `due` names ENDS, when the e-mail says so - an interview from 10:00 to 10:45 gives "
                                                      "2026-11-24T10:45 - on the same clock as `due`, ISO form. Empty when it gives no end (a duration "
                                                      "alone - 'a 45-minute interview' - gives the end: the start plus that)."},
@@ -583,6 +582,8 @@ Remember that a round may have several appointments. Repeating a deadline or giv
 Use the rejection category only for a decision about the whole application, not a round result. For an outcome, use
 the category of the corresponding recruitment activity. Do not treat a cancelled appointment as an application
 rejection, the end of the round, or an outcome. A background or reference check is an information request.
+An expired assessment is category 'assessment', recruitment kind 'assessment_expired'. Copy any explicit application pause or
+recovery instructions verbatim. A link to request an extension does not confirm that the deadline was extended.
 Dates must retain the sender's local clock and zone. Identify whether a date is a booked appointment or a deadline.
 When due_from is period, copy the relative expression from the message into due_text, even when it gives no absolute date.
 If the message contains only a reminder or a new round invitation, do not infer who passed earlier rounds."""
@@ -847,6 +848,10 @@ def _store_recruitment_followup(s: Any, application: Application, mail: MailEven
         return updated, "", None
     if kind == "outcome":
         return updated, "", None
+    if kind == "assessment_expired":
+        reminders.expire_assessment(s, row, title, mail.summary, mail.message_id, link=signal.get("extension_link") or "",
+                                    extension_available=bool(signal.get("extension_evidence")))
+        return updated, title, None
     if kind == "completion":
         from .models import Todo
 
@@ -856,9 +861,10 @@ def _store_recruitment_followup(s: Any, application: Application, mail: MailEven
             return updated, "", None
     asks = dict(mail.asks or {})
     due, _ = reminders.due_of(asks)
-    if history and (due is None or due <= clock.now().replace(tzinfo=None)) and kind not in {"cancellation", "completion"}:
+    if history and category != "assessment" and (due is None or due <= clock.now().replace(tzinfo=None)) and kind not in {"cancellation", "completion"}:
         return updated, "", None
-    event = {"cancellation": "cancelled", "completion": "completed", "reschedule": "changed",
+    event = {"cancellation": "cancelled", "completion": "completed", "reschedule": "changed", "assessment_extended": "changed",
+             "reminder": "reminder",
              "schedule_confirmation": "changed"}.get(kind, "new")
     # An undated booking request is actionable, and a deadline to book does not indicate a scheduled interview.
     if category == "interview" and (kind == "scheduling_request" or signal.get("timing") == "deadline"):
@@ -866,8 +872,9 @@ def _store_recruitment_followup(s: Any, application: Application, mail: MailEven
     cancel_scope = signal.get("cancellation_scope") or ("round" if kind == "completion" else "event")
     _, effect = reminders.store_from_mail(s, application.id, title, category, event, mail.summary, asks, mail.message_id,
                                           round_id=row.id, event_key=signal.get("schedule_id") or "",
-                                          cancel_scope=cancel_scope, confirm_date=confirmed, source_mail_id=mail.message_id)
-    return updated, title if kind in mail_recruitment.OPENING | {"cancellation", "schedule_confirmation", "reschedule"} else "", effect
+                                          cancel_scope=cancel_scope, confirm_date=confirmed, source_mail_id=mail.message_id,
+                                          replaces_deadline=kind in {"assessment_extended", "reschedule"})
+    return updated, title if kind in mail_recruitment.OPENING | {"cancellation", "schedule_confirmation", "reschedule", "assessment_extended"} else "", effect
 
 
 def _deliver_recruitment_followup(effect: Any) -> None:
@@ -1360,7 +1367,7 @@ def track(days: int = 3, max_results: int = 80, *, quick: bool = False, since: d
             if signal is None and app_id is not None and t["category"] != "other" and not superseded:
                 changed, early, title = _record(app_id, t["category"], t["summary"], received, mid, t.get("event") or "new", session=s)
         new += 1
-        if t["category"] == "other":
+        if t["category"] == "other" and signal is None:
             continue      # (placed by its conversation, it is on the application's page; it changes nothing)
         if app_id is None:
             unmatched += 1

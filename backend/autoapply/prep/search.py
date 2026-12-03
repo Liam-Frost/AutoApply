@@ -61,7 +61,7 @@ USER_AGENT = "AutoApply (preparation research; one page at a time)"      # an ho
 CHECK = re.compile(r"unusual traffic|captcha|are you a robot|verify you are (a )?human|not a robot|prove your humanity|press (&|and) hold|just a moment|humans only|"
                    r"checking your browser|access denied|enable javascript and cookies|security check|attention required|"
                    r"正在进行安全验证|请稍候|人机验证", re.I)
-REFUSED = (401, 403, 405, 406, 407, 409, 418, 429, 451, 503)      # an HTTP answer that means "not to you, not like this": the browser may still read it
+REFUSED = (401, 403, 405, 406, 407, 409, 418, 429, 451, 503)      # explicit access failures, handled without an automatic retry
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
 # A name looked up on a computer behind a proxy tool in "fake IP" mode (Clash, sing-box, Surge - the owner's machine)
 # comes back as an address of this range, reserved for network tests and never a host on the internet: the tool connects
@@ -95,6 +95,7 @@ class Page:
     read: str = "ok"
     why: str = ""
     extra: dict = field(default_factory=dict)      # anything else worth keeping (the engine, the HTTP status, "by": http | browser)
+    handoff: Any = field(default=None, repr=False, compare=False)
 
 
 class Blocked(Exception):
@@ -638,8 +639,12 @@ def search(query: str, *, limit: int = 8) -> list[Result]:
 def public(url: str) -> tuple[bool, str]:
     """May the program read this address: http(s), and a host that is on the public internet - not this computer, not
     a private or link-local network. (ok, why)."""
-    u = urlparse(url or "")
-    if u.scheme not in ("http", "https") or not u.hostname:
+    try:
+        u = urlparse(url or "")
+        port = u.port
+    except ValueError:
+        return False, "not_http"
+    if u.scheme not in ("http", "https") or not u.hostname or u.username or u.password:
         return False, "not_http"
     host = u.hostname.lower().rstrip(".")
     if host in ("localhost",) or host.endswith((".localhost", ".local", ".internal", ".lan", ".home.arpa")):
@@ -650,7 +655,7 @@ def public(url: str) -> tuple[bool, str]:
     except ValueError:
         literal = False
         try:
-            ips = list({ipaddress.ip_address(i[4][0].split("%", 1)[0]) for i in socket.getaddrinfo(host, u.port or (443 if u.scheme == "https" else 80), proto=socket.IPPROTO_TCP)})
+            ips = list({ipaddress.ip_address(i[4][0].split("%", 1)[0]) for i in socket.getaddrinfo(host, port or (443 if u.scheme == "https" else 80), proto=socket.IPPROTO_TCP)})
         except (socket.gaierror, UnicodeError, OSError):
             # (a name this computer cannot look up: where the proxy looks names up, it may still be reached through it)
             return (True, "") if net.proxy_url() else (False, "error")
@@ -665,8 +670,7 @@ def public(url: str) -> tuple[bool, str]:
 
 
 def _get(url: str) -> Page:
-    """The anonymous HTTP read. A Page; read "blocked" with why "http_<status>" / "check_page" / "empty" means: the
-    browser may still read it."""
+    """Read anonymously, distinguishing an explicit refusal from an empty JavaScript shell."""
     import httpx
 
     current = url
@@ -681,6 +685,8 @@ def _get(url: str) -> Page:
                         current = urljoin(current, r.headers["location"])
                         continue
                     status = r.status_code
+                    if r.headers.get("cf-mitigated", "").lower() == "challenge":
+                        return Page(final_url=current, read="blocked", why="check_page", extra={"by": "http", "status": status})
                     if status in REFUSED:
                         return Page(final_url=current, read="blocked", why=f"http_{status}", extra={"by": "http", "status": status})
                     if status >= 400:
@@ -713,6 +719,25 @@ def _get(url: str) -> Page:
     return Page(final_url=current, title=title, text=text, extra={"by": "http", "status": status})
 
 
+def browser_result(url: str, final: str, raw: str, status: int) -> Page:
+    ok, why = public(final)
+    extra = {"by": "browser", "status": status}
+    if not ok:
+        return Page(final_url=final, read="error", why=why, extra=extra)
+    if len(raw) > MAX_BYTES:
+        return Page(final_url=final, read="error", why="too_big", extra=extra)
+    title, text = html_text(raw)
+    if checked(text, title, final):
+        return Page(final_url=final, title=title, read="blocked", why="check_page", extra=extra)
+    if walled(url, final):
+        return Page(final_url=final, title=title, read="blocked", why="login_wall", extra=extra)
+    if status >= 400:
+        return Page(final_url=final, title=title, read="blocked" if status in REFUSED else "error", why=f"http_{status}", extra=extra)
+    if len(text) < 200:
+        return Page(final_url=final, title=title, read="blocked", why="empty", extra=extra)
+    return Page(final_url=final, title=title, text=text, extra=extra)
+
+
 def _in_browser(url: str) -> Page:
     """The page read in the run's browser (no saved sign-in)."""
     try:
@@ -720,7 +745,7 @@ def _in_browser(url: str) -> Page:
             page = b.get()
             b.pace()
             try:
-                page.goto(url, timeout=30000)
+                response = page.goto(url, timeout=30000)
             except Exception as e:  # noqa: BLE001
                 if "timeout" in f"{type(e).__name__} {e}".lower():
                     return Page(final_url=url, read="error", why="timeout", extra={"by": "browser"})
@@ -737,31 +762,38 @@ def _in_browser(url: str) -> Page:
         return Page(final_url=url, read="error", why="error", extra={"by": "browser", "error": str(e)[:300]})
     except Exception as e:  # noqa: BLE001
         return Page(final_url=url, read="error", why="error", extra={"by": "browser", "error": f"{type(e).__name__}: {str(e)[:200]}"})
-    title, text = html_text(raw)
-    if checked(text, title, final):
-        return Page(final_url=final, title=title, read="blocked", why="check_page", extra={"by": "browser"})
-    if walled(url, final):
-        return Page(final_url=final, title=title, read="blocked", why="login_wall", extra={"by": "browser"})
-    if len(text) < 200:
-        return Page(final_url=final, title=title, read="blocked", why="empty", extra={"by": "browser"})
-    return Page(final_url=final, title=title, text=text, extra={"by": "browser"})
+    status = getattr(response, "status", 0)
+    return browser_result(url, final, raw, status if isinstance(status, int) else 0)
+
+
+_source_reader: ContextVar[Any] = ContextVar("prep_source_reader", default=None)
+
+
+@contextlib.contextmanager
+def source_reader(reader: Any) -> Iterator[None]:
+    token = _source_reader.set(reader)
+    try:
+        yield
+    finally:
+        _source_reader.reset(token)
 
 
 def read(url: str) -> Page:
     """Read one public page: an anonymous HTTP GET first (through net's proxy setting, a short timeout, HTML only, size
-    limited, public http(s) addresses only - no private / loopback address, checked again on every redirect); when that
-    is refused (a 401/403/429..., a check page, an empty shell that needs scripts), the program's browser in a context
-    with no saved sign-ins. Never raises for a page that cannot be read: returns a Page with read "blocked" or "error"
+    limited, public http(s) addresses only - no private / loopback address, checked again on every redirect). An empty
+    shell that needs scripts is read in the program's browser, using a fresh context without saved sign-ins.
+    An explicit refusal or challenge is returned to the caller without an automatic retry. A page that cannot be read has read "blocked" or "error"
     and why."""
     ok, why = public(url)
     if not ok:
         return Page(final_url=url, read="error", why=why)
     got = _get(url)
-    if got.read != "blocked":
+    if got.read != "blocked" or got.why != "empty":
         return got
     if not browser_backend():
         return got
-    seen = _in_browser(got.final_url or url)
+    reader = _source_reader.get()
+    seen = (reader or _in_browser)(got.final_url or url)
     if seen.read == "error" and seen.why in ("no_browser", "error"):
         return got          # (the browser could not be used: what HTTP said stands)
     seen.extra = {**seen.extra, "http": got.why}

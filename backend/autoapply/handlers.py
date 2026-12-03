@@ -168,6 +168,8 @@ def _prep_research(t: Task) -> dict[str, Any]:
     from .prep import research, sessions
 
     sid = int(t.payload["session_id"])
+    if t.payload.get("todo_id") and t.payload.get("source_id"):
+        return research.analyze_excerpt(int(t.payload["todo_id"]), str(t.payload["excerpt"]), t.payload.get("browser_source"))
     focus = t.payload.get("focus")
     try:
         if focus:       # (a research of one part: the research must take it - else it would quietly research everything)
@@ -217,7 +219,10 @@ def _prep_generate(t: Task) -> dict[str, Any]:
     if what == "plan":
         return materials.plan(int(p["session_id"]))
     if what == "artifact":
-        return materials.generate(int(p["session_id"]), str(p["kind"]), str(p.get("objective") or ""))
+        args = (int(p["session_id"]), str(p["kind"]), str(p.get("objective") or ""))
+        return materials.generate(*args, plan_item_id=str(p["plan_item_id"])) if p.get("plan_item_id") else materials.generate(*args)
+    if what == "stories":
+        return _prep_part("stories", "generate")(int(p["session_id"]))
     if what == "regenerate":
         return materials.regenerate(int(p["artifact_id"]))
     if what == "synthesize":

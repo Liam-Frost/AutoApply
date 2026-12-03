@@ -2874,7 +2874,8 @@
     "stop": "Stop",
     "howItHears": "It sees your message at its next action, and the message stays in this application’s record. When stopped, it halts before its next action; what is already saved on the site stays.",
     "told": "Sent; it sees it at its next action",
-    "stopped": "Stopped: the agent halts before its next action"
+    "stopped": "Stopped: the agent halts before its next action",
+    "runSummary": "Run ended after {n} action | Run ended after {n} actions"
   },
   "application": {
     "backToList": "Applications",
@@ -2954,7 +2955,7 @@
     "fixNotePlaceholder": "e.g. phone interview on 20 November",
     "recorded": "Recorded",
     "tab": {
-      "record": "Record",
+      "record": "Overview",
       "agent": "Agent",
       "materials": "Materials",
       "mail": "Email",
@@ -2969,7 +2970,7 @@
     "fileGone": " (file no longer there)",
     "inFiles": "View in Files",
     "noMaterials": "No files recorded for this application.",
-    "contacts": "Your contacts there",
+    "contacts": "Company contacts",
     "followUp": "follow up {day}",
     "noContacts": "No contacts at this company.",
     "addContact": "Add",
@@ -3035,7 +3036,9 @@
       "checkedNot": "Did not happen: {what}",
       "prepResearched": "Round researched",
       "prepDebrief": "Debrief written"
-    }
+    },
+    "materialsDraft": "Materials from the application record",
+    "openTimeline": "View full timeline"
   },
   "applications": {
     "title": "Applications",
@@ -3723,7 +3726,7 @@
     "status": {
       "to_research": "Not started",
       "researching": "Researching",
-      "in_progress": "Started",
+      "in_progress": "Preparation in progress",
       "to_review": "Debrief due",
       "done": "Done",
       "archived": "Archived"
@@ -3876,8 +3879,9 @@
       "blocked": "Refused by the site",
       "search_only": "Search result only",
       "error": "Could not be read",
-      "blockedTip": "The site showed a check or a sign-in page. The program does not get around those: open the link yourself.",
-      "searchOnlyTip": "Only the snippet the search engine showed is known; the page itself was not read."
+      "blockedTip": "Open the source in your browser to check whether you can read it.",
+      "searchOnlyTip": "Only the snippet the search engine showed is known; the page itself was not read.",
+      "user_provided": "User-provided excerpt"
     },
     "research": {
       "title": "Research",
@@ -3903,7 +3907,7 @@
       "standard": "Standard research",
       "modes": "Quick: about 2 searches and 3 pages, usually one to three minutes, six at most. Standard: about 4 searches and 8 pages, up to about fourteen minutes. It runs in the background; you can leave the page.",
       "again": "Research again",
-      "againAsk": "Research this round again? What the last research found is replaced; your corrections are kept.",
+      "againAsk": "Research this round again? Existing evidence and corrections are kept.",
       "queued": "Research queued"
     },
     "mode": {
@@ -4139,7 +4143,7 @@
       "recorded": "Answered elsewhere (recorded): there is no text for the AI to give feedback on. Add your own assessment below."
     },
     "notes": {
-      "title": "Notes before the round",
+      "title": "Preparation notes",
       "help": "Your own notes: what to say, what to ask, what to remember on the day. Only you see them.",
       "hint": "What you want to remember",
       "unsaved": "Not saved",
@@ -4387,7 +4391,8 @@
         "sets": "Question sets",
         "guides": "Guides and briefs",
         "checklists": "Checklists",
-        "legacy": "Older documents"
+        "legacy": "Older documents",
+        "simulations": "Timed assessments"
       },
       "notPractised": "Not practised yet",
       "studied": "Studied",
@@ -4451,7 +4456,10 @@
         "checklist": "Checklist",
         "experience": "Earlier rounds",
         "external": "Outside resource",
-        "custom": "Task"
+        "custom": "Task",
+        "story": "STAR story",
+        "timed": "Timed assessment",
+        "motivation": "Company and motivation"
       },
       "act": {
         "intel": "Open intelligence",
@@ -4460,7 +4468,12 @@
         "mock": "Start the mock",
         "checklist": "Open checklist",
         "experience": "See earlier rounds",
-        "external": "Open"
+        "external": "Open",
+        "story": "Open story builder",
+        "timed": "Start timed assessment",
+        "motivation": "Read company brief",
+        "upgrade": "Upgrade material",
+        "generate": "Generate content"
       },
       "basis": {
         "employer_ask": "The employer asks for it.",
@@ -4484,7 +4497,24 @@
       "resume": "Resume",
       "reviewIt": "Review",
       "practise": "Practise",
-      "mock": "Mock"
+      "mock": "Mock",
+      "preparingActivity": "Preparing content for {title}",
+      "activityPending": "Activity pending",
+      "path": {
+        "completed": "Tasks completed",
+        "planned": "Planned time",
+        "remaining": "Time remaining",
+        "current": "Next activity",
+        "done": "Done",
+        "pending": "To do",
+        "activityProgress": "Activity progress",
+        "sectionsRead": "{done}/{total} sections read",
+        "itemsChecked": "{done}/{total} items checked",
+        "continueStudy": "Continue studying",
+        "resumeMock": "Resume the mock",
+        "resumePractice": "Resume practice",
+        "resumeTimed": "Resume timed assessment"
+      }
     },
     "retro": {
       "title": "Before and after",
@@ -4898,6 +4928,142 @@
       "versions": "Versions",
       "versionsHint": "Saving an edit or writing it again adds a version; earlier ones stay readable.",
       "what": "this piece"
+    },
+    "access": {
+      "open": "Open in browser",
+      "add": "Add excerpt",
+      "intelligence": "View recruitment intelligence",
+      "skip": "Skip source",
+      "skipped": "Source skipped",
+      "excerpt": "Public excerpt",
+      "excerptHelp": "After opening the source yourself, paste up to 4,000 characters of public text you want your AI service to analyze.",
+      "analyze": "Analyze excerpt",
+      "queued": "Excerpt analysis requested",
+      "failed": "The excerpt could not be analyzed. Try adding it again.",
+      "waiting": "{n} source needs your attention | {n} sources need your attention",
+      "cancel": "Cancel pending sources",
+      "state": {
+        "awaiting_human": "Awaiting your input",
+        "skipped": "Skipped",
+        "timed_out": "Timed out",
+        "cancelled": "Cancelled"
+      },
+      "snippet": "Search snippet",
+      "verify": "Open verification window",
+      "opening": "Opening the verification window…",
+      "windowUnavailable": "The verification window is unavailable. You can open the source in your browser or submit a public excerpt.",
+      "resumeSource": "Resume this source",
+      "checkingSource": "Checking access to this source…",
+      "stillRestricted": "The source is still restricted. Complete the site’s verification and return to the original page before trying again.",
+      "verifyHelp": "Complete the site’s verification yourself, then resume this source when its public page is visible."
+    },
+    "create": {
+      "format": "Content format",
+      "focus": "Preparation focus",
+      "simulation": "Timed assessment",
+      "purpose": {
+        "technical": "Technical knowledge",
+        "behavioral": "Behavioral interview",
+        "project": "Project deep dive",
+        "company": "Company and role",
+        "format": "Assessment format",
+        "checklist": "Final preparation",
+        "custom": "Custom topic"
+      },
+      "questions": "{n} question | {n} questions"
+    },
+    "story": {
+      "bank": "Story bank",
+      "editor": "STAR story builder",
+      "title": "Story title",
+      "situation": "Situation",
+      "task": "Task",
+      "action": "Action",
+      "result": "Result",
+      "competencies": "Competencies",
+      "onePerLine": "One competency per line",
+      "sources": "Sources",
+      "queued": "Story generation queued",
+      "saved": "Story saved",
+      "confirmAsk": "Confirm that this story accurately describes your experience?",
+      "confirm": "Confirm story",
+      "confirmed": "Confirmed",
+      "none": "No stories yet",
+      "open": "Open story",
+      "new": "Write a story",
+      "generate": "Draft from my materials",
+      "draftsReady": "{n} story draft ready | {n} story drafts ready",
+      "noDrafts": "No supported story drafts found",
+      "cancelled": "Story drafting cancelled",
+      "draftFailed": "Story drafting failed",
+      "generationDetails": "Drafting details",
+      "questions": "Related questions",
+      "unlink": "Unlink",
+      "linkQuestion": "Link a practice question",
+      "chooseQuestion": "Choose a question",
+      "questionUnavailable": "Question unavailable",
+      "answerVariants": "Answer drafts",
+      "draftAnswers": "Draft answers",
+      "answerLength": "Answer length",
+      "concise": "Concise",
+      "full": "Full",
+      "answerText": "Answer draft",
+      "copyAnswer": "Copy answer",
+      "source": {
+        "profile": "Profile experience",
+        "stories": "Personal stories",
+        "resume": "Résumé",
+        "debrief": "Confirmed debrief",
+        "other": "Candidate material"
+      },
+      "reusable": "Reuse in other preparations"
+    },
+    "cards": {
+      "fraction": "{done}/{total}",
+      "questions": "Questions",
+      "questionsAnswered": "Questions answered",
+      "answered": "{count} answered",
+      "points": "{count} points in latest practice",
+      "timeLimit": "Time limit",
+      "sectionsDone": "Sections completed",
+      "itemsChecked": "Items checked",
+      "unscored": "No automatic score",
+      "noResult": "No result recorded",
+      "practised": "Practised",
+      "checklistComplete": "Checklist complete",
+      "notStarted": "Not started",
+      "continueStudy": "Continue studying",
+      "legacy": "Older document",
+      "viewQuestions": "View questions",
+      "history": {
+        "title": "Question set",
+        "mode": "Mode",
+        "date": "Date",
+        "action": "Action"
+      },
+      "resources": "Study resources"
+    },
+    "visual": {
+      "continueStudy": "Continue studying",
+      "duration": "Duration",
+      "components": "Components",
+      "format": "Format",
+      "quickStudy": "Study materials",
+      "quickPractice": "Practice questions",
+      "quickChecklist": "Preparation checklist",
+      "points": "{points}/{max} points",
+      "yourPrep": "Your preparation",
+      "taskCount": "{done}/{total} tasks",
+      "nextActivity": "Next activity",
+      "itemCount": "{done}/{total} items checked",
+      "plannedMinutes": "{n} min planned",
+      "timeDone": "Time completed",
+      "timeLeft": "Planned remaining",
+      "lastPractice": "Latest practice",
+      "assessmentBrief": "Assessment brief",
+      "roundBrief": "Round brief",
+      "verifyFacts": "Details to verify",
+      "quickAccess": "Quick access"
     }
   },
   "recruitment": {
@@ -4964,7 +5130,7 @@
       "other": "Other round"
     },
     "state": {
-      "unknown": "Execution unknown",
+      "unknown": "Activity status unconfirmed",
       "invited": "Invited",
       "awaiting_scheduling": "Awaiting scheduling",
       "scheduled": "Scheduled",
@@ -4972,7 +5138,10 @@
       "in_progress": "In progress",
       "completed": "Completed",
       "cancelled": "Cancelled",
-      "missed": "Missed"
+      "missed": "Missed",
+      "expired": "Assessment expired",
+      "deadline_conflict": "Conflicting deadlines",
+      "deadline_candidate": "Unconfirmed deadline"
     },
     "outcome": {
       "unknown": "Outcome unknown",
@@ -4998,7 +5167,12 @@
       "wait_for_feedback": "Wait for feedback",
       "provide_information": "Provide requested information",
       "review_offer": "Review offer",
-      "handle_pending_action": "Handle request"
+      "handle_pending_action": "Handle request",
+      "review_extension": "Review extension options",
+      "review_expired_assessment": "Review expired assessment",
+      "resolve_deadline": "Resolve conflicting deadlines",
+      "update_recruitment_status": "Update recruitment status",
+      "attend_interview": "Attend interview"
     },
     "owner": {
       "user": "You",
@@ -5016,7 +5190,8 @@
       "accepted": "Offer accepted",
       "rejected": "Application rejected",
       "withdrawn": "Application withdrawn",
-      "closed": "Recruitment closed"
+      "closed": "Recruitment closed",
+      "inactive": "On hold"
     },
     "audit": {
       "created": "Recruitment round added",
@@ -5042,6 +5217,30 @@
     "cancelRoundAsk": "Cancel {round}?",
     "losslessReassign": "Existing records and preparation materials are kept.",
     "calendarTimezone": "Use the calendar time zone",
-    "numberCompact": "#{n}"
+    "numberCompact": "#{n}",
+    "deadline": {
+      "planning": "Planning target",
+      "sources": "Deadline sources",
+      "use": "Confirm this deadline",
+      "renew": "Record renewed deadline"
+    },
+    "viewPreparationHistory": "View preparation history",
+    "activeRounds": "Active rounds",
+    "pastRounds": "Past rounds",
+    "availability": {
+      "label": "Assessment availability",
+      "unknown": "Availability unknown",
+      "available": "Available",
+      "expired": "Expired"
+    },
+    "process": {
+      "history": "History",
+      "other": "Other rounds",
+      "submitted": "Application submitted",
+      "historyCount": "{n} past round | {n} past rounds",
+      "activeCount": "{n} active round | {n} active rounds",
+      "otherCount": "{n} other round | {n} other rounds",
+      "scheduleUnknown": "Schedule not confirmed"
+    }
   }
 }

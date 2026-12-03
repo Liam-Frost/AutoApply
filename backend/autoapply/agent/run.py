@@ -11,8 +11,10 @@ followed by another that knows what this one did - whatever became of the browse
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -30,10 +32,33 @@ SAID = "said.jsonl"
 WINDOW = "window"            # in an application's folder: its next run opens in a window the applicant can see
 SCENE = "scene.json"         # ... and where its last run stopped: the address, the page, what the page showed
 MADE = "made"                # ... and the files its runs made out of the applicant's files (make_file), with what each holds
+UPLOADS = "uploads"
 WAIT_MINUTES = 10            # how long a run waits for the applicant's code or confirmation before it ends
 STAYS_SECONDS = 8            # a page that asks something of the applicant is still there after this long; one that only passes through is not
 BROWSERS = {"playwright": "the automated browser (a Chromium this program starts and drives; some sites recognise and refuse it)",
             "nodriver": "the applicant's ordinary browser (a plain Chrome window driven from outside; a site sees an ordinary visitor)"}     # what the applicant said to the agent about this application, a line each (work.say)
+
+
+def snapshot_upload(folder: Path, path: str) -> str:
+    """Keep the exact local bytes given to the browser, with the original filename."""
+    source = Path(path)
+    data = source.read_bytes()
+    target = folder / UPLOADS / hashlib.sha256(data).hexdigest() / source.name
+    if not target.is_file():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as output:
+            temp = Path(output.name)
+            try:
+                output.write(data)
+            except OSError:
+                output.close()
+                temp.unlink(missing_ok=True)
+                raise
+        try:
+            temp.replace(target)
+        finally:
+            temp.unlink(missing_ok=True)
+    return str(target)
 
 
 def said_so_far(folder: Path) -> int:
@@ -528,7 +553,7 @@ class Desk:
             if (rows.length !== 1 || rows[0].matches('html, body, input, textarea')) return '';
             return (rows[0].innerText || '').trim();
         }""", selector)
-        local = Path(self.hands.files[file])
+        local = Path(self.hands.uploaded.get(file) or self.hands.files[file])
         if not row or len(row) > 500 or local.name.casefold() not in row.casefold():
             return "Unverified: the named file was not read back in a single visible attachment row."
         url = urlsplit(self.hands.page.url)
@@ -918,6 +943,13 @@ class Desk:
                          "at": datetime.now().isoformat(timespec="seconds"), "mode": self.mode}
         (self.folder / "record.json").write_text(json.dumps(self.reported, ensure_ascii=False, indent=1), encoding="utf-8")
         self.reported["not_sent"], self.reported["shot"] = str(not_sent)[:600], shot
+        if outcome == "submitted":
+            self.reported["material_snapshots"] = [
+                {"name": str(f.get("file") or ""), "slot": str(f.get("field") or "")[:200],
+                 "upload": Path(self.hands.uploaded[f["file"]]).relative_to(self.folder / UPLOADS).as_posix()
+                 if f.get("file") in self.hands.uploaded and self.hands.snapshot_upload else ""}
+                for f in self.reported["files"] if isinstance(f, dict) and isinstance(f.get("file"), str)
+            ]
         self.write("report", outcome=outcome, summary=str(summary)[:600], open=len(open or []), sent=self.reported["sent"], not_sent=str(not_sent)[:600])
         return "recorded. The run is over: stop here."
 
@@ -1084,6 +1116,7 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
 
     site = brief.site_key(posting.url)
     hands = Hands(page, files=applicant.files, shots=folder / "shots")
+    hands.snapshot_upload = lambda path: snapshot_upload(folder, path)
     from urllib.parse import urlparse as _urlparse
 
     desk = Desk(folder, hands, site=site, mode=mode, login=applicant.login, answers=answers, job_id=job_id, home=_urlparse(posting.url).hostname or "", on_hand=on_hand, heard=heard)

@@ -868,9 +868,10 @@ textarea.prose { font-family: inherit; font-size: var(--fs-md); min-height: 0; }
 .todo-check { display: inline-flex; align-items: center; gap: 6px; white-space: normal; }
 .todo-note { margin: var(--s2) 0 0; }
 .snooze { display: grid; gap: var(--s2); }
-.reg-hint { margin: var(--s2) 0 0; line-height: 1.5; }
-.reg-again { margin-top: var(--s3); padding: var(--s3); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-2); max-width: 560px; }
-.reg-again .actions { margin-top: var(--s2); }
+.todo-form-help { margin: var(--s2) 0 0; line-height: 1.5; }
+.todo-form { margin-top: var(--s3); padding: var(--s3); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-2); max-width: 560px; }
+.todo-form .actions { margin-top: var(--s2); }
+.todo-form textarea { font-family: inherit; }
 .facts-changed { margin-bottom: var(--s3); font-size: var(--fs-sm); display: grid; gap: var(--s2); }
 .fc-line { overflow-wrap: anywhere; }
 .fc-app label { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }

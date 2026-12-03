@@ -223,18 +223,22 @@ def test_a_page_is_read_as_text(app_env, lookup, monkeypatch):
     assert search.read("https://careers.acme.example/guide.pdf").why == "not_html"
 
 
-def test_a_refused_page_is_read_in_the_browser_and_a_check_page_there_is_blocked(app_env, lookup, monkeypatch, fake_browser):
+def test_an_empty_shell_can_use_the_browser_but_a_refusal_or_challenge_is_not_retried(app_env, lookup, monkeypatch, fake_browser):
     from autoapply.prep import search
 
-    _client(monkeypatch, lambda req: httpx.Response(403, html="<html>Forbidden</html>"))
+    _client(monkeypatch, lambda req: httpx.Response(200, html="<html>Enable JavaScript</html>"))
     fake_browser.sites = {"forum.example/t/ok": ARTICLE, "forum.example/t/checked": CHECK}
     p = search.read("https://forum.example/t/ok")
-    assert p.read == "ok" and p.extra["by"] == "browser" and p.extra["http"] == "http_403" and "70 minutes" in p.text
+    assert p.read == "ok" and p.extra["by"] == "browser" and p.extra["http"] == "empty" and "70 minutes" in p.text
     p = search.read("https://forum.example/t/checked")
     assert p.read == "blocked" and p.why == "check_page" and p.text == ""
-    # a check page over plain HTTP goes to the browser as well
+    # A known refusal or challenge is returned without trying the browser.
     _client(monkeypatch, lambda req: httpx.Response(200, html=CHECK))
-    assert search.read("https://forum.example/t/ok").extra["by"] == "browser"
+    assert search.read("https://forum.example/t/ok").extra["by"] == "http"
+    _client(monkeypatch, lambda req: httpx.Response(403, headers={"cf-mitigated": "challenge"}))
+    assert search.read("https://forum.example/t/ok").why == "check_page"
+    _client(monkeypatch, lambda req: httpx.Response(403, html="Forbidden"))
+    assert search.read("https://forum.example/t/ok").why == "http_403"
     # without any browser, what HTTP said stands
     monkeypatch.setattr(search, "browser_backend", lambda: None)
     _client(monkeypatch, lambda req: httpx.Response(429, html="slow down"))
@@ -245,7 +249,7 @@ def test_a_refused_page_is_read_in_the_browser_and_a_check_page_there_is_blocked
 def test_a_check_known_by_its_title_or_address_and_a_login_wall_are_blocked(app_env, lookup, monkeypatch):
     from autoapply.prep import search
 
-    _client(monkeypatch, lambda req: httpx.Response(403, html="no"))
+    _client(monkeypatch, lambda req: httpx.Response(200, html="Enable JavaScript"))
     long_text = "<html><head><title>Just a moment...</title></head><body>" + "<p>Humans only. We use advanced security systems.</p>" * 3 + "x " * 400 + "</body></html>"
 
     class Went(FakePage):
@@ -270,7 +274,7 @@ def test_a_check_known_by_its_title_or_address_and_a_login_wall_are_blocked(app_
 def test_the_browser_does_not_keep_a_page_that_led_to_a_private_address(app_env, lookup, monkeypatch, fake_browser):
     from autoapply.prep import search
 
-    _client(monkeypatch, lambda req: httpx.Response(403, html="no"))
+    _client(monkeypatch, lambda req: httpx.Response(200, html="Enable JavaScript"))
 
     class Moved(FakePage):
         @property

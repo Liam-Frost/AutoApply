@@ -7,6 +7,8 @@ import { api } from '../api'
 import InfoTip from './InfoTip.vue'
 import SectionHead from './SectionHead.vue'
 import Status from './Status.vue'
+import TechDetails from './TechDetails.vue'
+import Trunc from './Trunc.vue'
 import { fmtTime, run } from '../ui'
 
 const props = defineProps({
@@ -53,9 +55,12 @@ const stop = () => run(() => api.post(`/tasks/${props.runningTask}/stop`), T('jo
         <span v-else-if="e.kind === 'waits'" class="j-strong">{{ $t('journal.waits', { text: e.text }) }}</span>
         <span v-else-if="e.kind === 'sending'" class="j-strong">{{ $t('journal.sending', { text: e.text }) }}</span>
         <span v-else-if="e.kind === 'report'">{{ $t('journal.ended', { n: e.calls, text: e.text }, e.calls) }}</span>
-        <span v-else-if="e.kind === 'ended'" class="j-strong">{{ $t('journal.broke', { n: e.calls, text: e.text }, e.calls) }}</span>
+        <div v-else-if="e.kind === 'ended'">
+          <span class="j-strong">{{ $t('journal.runSummary', { n: e.calls }, e.calls) }}</span>
+          <TechDetails :text="e.text" />
+        </div>
         <span v-else-if="e.kind === 'note'" class="muted">{{ $t('journal.learned', { text: e.text }) }}</span>
-        <span v-else>{{ e.text }}</span>
+        <Trunc v-else :text="e.text" :lines="2" />
       </li>
     </ul>
     <template v-if="runningTask">

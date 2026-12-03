@@ -33,8 +33,9 @@ const said = computed(() => {
 })
 const left = computed(() => (x.value.kind === 'deadline' && st.value === 'open' ? deadlineLabel(x.value.start.replace('T', ' '), props.now) : null))
 const isCard = computed(() => !!x.value.about.todo_id && x.value.kind !== 'snoozed')
-const eventTone = computed(() => ({ cancelled: '', missed: 'bad', completed: 'ok' })[x.value.event_status] ?? statusTone(st.value))
+const eventTone = computed(() => ({ cancelled: '', expired: 'warn', deadline_conflict: 'warn', deadline_candidate: 'warn', missed: 'bad', completed: 'ok' })[x.value.event_status] ?? statusTone(st.value))
 const calendarStatus = computed(() => x.value.event_status ? t('recruitment.state.' + x.value.event_status) : statusName(x.value, props.now))
+const deadlinePending = computed(() => x.value.deadline && x.value.deadline.status !== 'confirmed')
 const applicationLink = computed(() => '/applications/' + x.value.about.application_id + (x.value.round_id ? '#pipeline' : ''))
 const mailLinks = computed(() => (x.value.links || []).filter((l) => l.url !== x.value.link))
 
@@ -117,8 +118,12 @@ const removeAlarm = (a) => run(async () => { await api.del(`/calendar/alarms/${a
         <template v-if="scoreOf(x)"><dt>{{ $t('calendar.field.score') }}</dt><dd>{{ scoreOf(x) }}</dd></template>
       </template>
       <template v-else>
-        <dt>{{ $t('calendar.field.when') }}</dt><dd>{{ when }}</dd>
-        <template v-if="x.due_text"><dt>{{ $t('calendar.field.mail') }}</dt><dd>{{ x.due_text }}</dd></template>
+        <dt>{{ deadlinePending ? $t('recruitment.deadline.planning') : $t('calendar.field.when') }}</dt><dd>{{ when }}</dd>
+        <template v-if="deadlinePending">
+          <dt>{{ $t('calendar.field.mail') }}</dt>
+          <dd><ul><li v-for="candidate in x.deadline.candidates.slice(x.deadline.current_from)" :key="candidate.message_id || candidate.at">{{ candidate.original || candidate.at }}</li></ul></dd>
+        </template>
+        <template v-else-if="x.due_text"><dt>{{ $t('calendar.field.mail') }}</dt><dd>{{ x.due_text }}</dd></template>
         <template v-if="x.due_zone && said"><dt>{{ $t('calendar.field.zone') }}</dt><dd>{{ $t('calendar.zoneFrom', { time: said, zone: x.due_zone }) }}</dd></template>
         <template v-if="!x.all_day && zone"><dt>{{ $t('calendar.field.timezone') }}</dt><dd>{{ zone.name }}</dd></template>
         <template v-if="x.subject"><dt>{{ $t('calendar.field.posting') }}</dt><dd>{{ x.subject }}</dd></template>
@@ -139,10 +144,10 @@ const removeAlarm = (a) => run(async () => { await api.del(`/calendar/alarms/${a
       </template>
       <template v-else>
         <a v-if="x.link" :href="x.link" target="_blank" rel="noopener" class="btn primary"><Icon name="external" />{{ $t('calendar.openLink') }}</a>
-        <button v-if="prepFor && prep !== undefined && (prep || x.reminders_active !== false)" type="button" @click="prepare"><Icon name="book" />{{ prep ? $t('prep.cal.continue') : $t('prep.cal.start') }}</button>
+        <button v-if="prepFor && prep !== undefined && (prep || x.reminders_active !== false)" type="button" @click="prepare"><Icon name="book" />{{ x.event_status === 'expired' ? $t('recruitment.viewPreparationHistory') : prep ? $t('prep.cal.continue') : $t('prep.cal.start') }}</button>
         <template v-if="isCard">
           <button v-if="!x.done && !x.round_id" type="button" @click="done"><Icon name="check" />{{ $t('calendar.done') }}</button>
-          <button v-if="x.reminders_active !== false && !x.done" type="button" @click="dueEdit = x.start.slice(0, 16)"><Icon name="clock" />{{ $t('calendar.move') }}</button>
+          <button v-if="x.reminders_active !== false && !x.done" type="button" @click="dueEdit = x.start.slice(0, x.all_day ? 10 : 16)"><Icon name="clock" />{{ $t('calendar.move') }}</button>
           <button type="button" @click="linkEdit = x.link || ''"><Icon name="link" />{{ x.link ? $t('calendar.linkChange') : $t('calendar.linkAdd') }}</button>
           <button v-if="!x.round_id && (x.kind === 'own' || x.kind === 'interview')" type="button" class="ghost danger" @click="remove"><Icon name="trash" />{{ $t('calendar.remove') }}</button>
         </template>
@@ -151,7 +156,7 @@ const removeAlarm = (a) => run(async () => { await api.del(`/calendar/alarms/${a
       <router-link v-if="x.about.contact_id" to="/contacts" class="btn">{{ $t('calendar.openContacts') }}</router-link>
     </div>
     <div v-if="dueEdit !== null" class="cal-edit">
-      <input v-model="dueEdit" type="datetime-local" :aria-label="$t('calendar.move')" />
+      <input v-model="dueEdit" :type="x.all_day ? 'date' : 'datetime-local'" :aria-label="$t('calendar.move')" />
       <button type="button" class="primary sm" @click="saveDue">{{ $t('calendar.save') }}</button><button type="button" class="ghost sm" @click="dueEdit = null">{{ $t('calendar.cancel') }}</button>
     </div>
     <div v-if="linkEdit !== null" class="cal-edit">

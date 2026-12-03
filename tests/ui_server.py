@@ -43,8 +43,12 @@ demo.seed('en')
 import ui_data
 ui_data.build()
 import uvicorn
-from autoapply import access
+from autoapply import access, llm_codex, llm_sdk, quota
 access.enforced = lambda: False
+# Layout fixtures do not depend on subscription tools installed on the test computer.
+llm_codex.installed = lambda: False
+llm_sdk.cli_path = lambda: None
+quota._chatgpt = lambda: dict(kind='windows', windows=[], blocked=False)
 from autoapply import db, net
 db.init_db(); net.apply()
 uvicorn.run('autoapply.api.main:app', host='127.0.0.1', port={port}, log_level='warning', lifespan='off')

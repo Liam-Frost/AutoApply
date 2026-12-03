@@ -57,8 +57,10 @@ import time
 from typing import Any
 from urllib.parse import urlparse
 
-from .. import db
-from ..models import MailEvent, PrepClaim, PrepSession, PrepSource, Task, Todo, now
+from sqlalchemy import text
+
+from .. import db, employers
+from ..models import Application, MailEvent, PrepClaim, PrepSession, PrepSource, Task, Todo, now
 from . import CLAIM_STATUSES, RESEARCH_MODES, SOURCE_KINDS, ref_research, search, sessions
 
 log = logging.getLogger("autoapply.prep")
@@ -325,13 +327,19 @@ def fingerprint(text: str) -> str:
 
 
 def _key(url: str) -> str:
-    u = urlparse((url or "").strip())
+    try:
+        u = urlparse((url or "").strip())
+    except ValueError:
+        return ""
     host = (u.hostname or "").lower().removeprefix("www.")
     return f"{host}{u.path.rstrip('/')}" + (f"?{u.query}" if u.query else "") if host else (url or "").strip()
 
 
 def _site(url: str) -> str:
-    return (urlparse(url or "").hostname or "").lower().removeprefix("www.")
+    try:
+        return (urlparse(url or "").hostname or "").lower().removeprefix("www.")
+    except ValueError:
+        return ""
 
 
 def _company_words(company: str) -> list[str]:
@@ -343,16 +351,24 @@ def _company_words(company: str) -> list[str]:
     return [w for w in dict.fromkeys(out) if len(w) >= 3]
 
 
-def kind_of(url: str, company: str, title: str = "") -> str:
+def _domain(url: str) -> str:
+    labels = _site(url).split(".")
+    suffix = 2 if len(labels) > 2 and len(labels[-1]) == 2 and labels[-2] in ("com", "co", "org", "net") else 1
+    return ".".join(labels[-suffix - 1:]) if len(labels) > suffix else ""
+
+
+def kind_of(url: str, company: str, title: str = "", *, application_url: str = "") -> str:
     """What kind of source an address is: the employer's own site, an assessment platform's, candidates' reports, a
     guide, or other."""
     host = _site(url)
-    if any(w in host.replace("-", "") for w in _company_words(company)):
-        return "employer"
     if any(host == h or host.endswith("." + h) for h in _PLATFORM_HOSTS):
         return "platform"
-    if any(h in host for h in _CANDIDATE_HOSTS):
+    if any(host == h or host.endswith("." + h) for h in _CANDIDATE_HOSTS) or "glassdoor" in host.split("."):
         return "candidate"
+    company_words = _company_words(company)
+    domain = _domain(url)
+    if domain and (domain == _domain(application_url) or (company_words and domain.split(".")[0].replace("-", "") == company_words[0])):
+        return "employer"
     if re.search(r"\b(guide|how to|prep|practice|questions|tips)\b", title or "", re.I) or re.search(r"prep|guide|practice|career", host):
         return "guide"
     return "other"
@@ -392,6 +408,7 @@ class _Run:
         self.focus = ""
         self.was: dict[str, list[str]] = {"queries": [], "unknown": []}
         self.new_ids: set[int] = set()
+        self.confirmable: set[int] = set()
         self._asked = 0.0
         self._was = False
 
@@ -417,9 +434,14 @@ class _Run:
         return max(0.0, self.deadline - time.monotonic())
 
     def read(self, url: str) -> search.Page:
+        from . import source_browser
+
         k = _key(url)
         if k not in self.pages:
-            self.pages[k] = search.read(url)
+            with search.source_reader(source_browser.read):
+                self.pages[k] = search.read(url)
+            if self.pages[k].handoff is not None:
+                _park_source(self, url, self.pages[k])
             if self.pages[k].read == "ok":
                 self.pages[_key(self.pages[k].final_url)] = self.pages[k]
         return self.pages[k]
@@ -461,8 +483,7 @@ def run(session_id: int, mode: str = "quick", focus: dict[str, Any] | None = Non
     with ``focus`` ({component?, claim_id?, text?}), only that part of it.
 
     Writes the session's research record as it goes (state "running" -> "done" | "failed" | "cancelled", provider,
-    started_at, finished_at, steps, queries, unknown, error) and the PrepSource / PrepClaim rows (a second run replaces
-    what an earlier run found, keeping the claims the applicant corrected; a run of one part adds to them). A run that
+    started_at, finished_at, steps, queries, unknown, error) and adds to the PrepSource / PrepClaim rows. A run that
     finished ends with the summary of the claims (``synthesize``).
 
     Returns (the task's result) {"session_id": int, "state": "done" | "failed" | "cancelled", "provider": str,
@@ -513,12 +534,12 @@ def run(session_id: int, mode: str = "quick", focus: dict[str, Any] | None = Non
         r.unknown.append(f"Web search was not available for this research ({st.get('why') or 'no way of searching is set up'}); "
                          "what is known comes from the invitation only.")
     if error:
-        _store(sid, inv_source, inv_claims, [], r, replace_web=False)
+        _store(sid, inv_source, inv_claims, [], r, store_web=False)
         return _finish(r, "failed", provider, error=error)
     if r.cancelled():
-        _store(sid, inv_source, inv_claims, [], r, replace_web=False)
+        _store(sid, inv_source, inv_claims, [], r, store_web=False)
         return _finish(r, "cancelled", provider)
-    _store(sid, inv_source, inv_claims, found, r, replace_web=not r.focus)
+    _store(sid, inv_source, inv_claims, found, r)
     _check(r, provider)
     if r.cancelled():
         return _finish(r, "cancelled", provider)
@@ -597,6 +618,7 @@ def _from_pages(r: _Run, facts: dict[str, Any], known: str, urls: list[str]) -> 
     this time only to take the claims out of them."""
     material: list[str] = []
     prints: set[str] = set()
+    allowed: set[str] = set()
     for i, url in enumerate(urls):
         if r.cancelled() or r.late():
             break
@@ -606,10 +628,11 @@ def _from_pages(r: _Run, facts: dict[str, Any], known: str, urls: list[str]) -> 
         fp = fingerprint(page.text)
         if page.read == "ok" and fp not in prints:
             prints.add(fp)
+            allowed.update((url, page.final_url or url))
             material.append(f"=== PAGE (read by the program) {page.final_url or url}\nTitle: {page.title}\n{page.text[:8000]}")
     if not material or r.cancelled():
         return []
-    return _extract(r, facts, known, material)
+    return _extract(r, facts, known, material, allowed_urls=allowed)
 
 
 # --- the program researches ---------------------------------------------------------------------------------------------
@@ -650,8 +673,7 @@ def _queries(r: _Run, facts: dict[str, Any], known: str) -> list[str]:
 
 def _by_program(r: _Run, facts: dict[str, Any], known: str) -> list[dict[str, Any]]:
     """The program searches and reads; the configured model takes the claims out of what was read."""
-    from .. import llm
-
+    allowed: set[str] = set()
     with search.browsing():
         r.queries = _queries(r, facts, known)
         r.step("queries", len(r.queries))
@@ -678,25 +700,27 @@ def _by_program(r: _Run, facts: dict[str, Any], known: str) -> list[dict[str, An
             r.step("reading", f"{i + 1}/{len(chosen)} {_site(res.url)}")
             page = r.read(res.url)
             page.extra = {**page.extra, "kind": kind, "title": res.title, "url": res.url}
-            r.snippets.pop(_key(res.url), None)
             fp = fingerprint(page.text)
             if page.read == "ok" and fp not in prints:
                 prints.add(fp)
+                allowed.update((res.url, page.final_url or res.url))
                 material.append(f"=== PAGE (read by the program) {page.final_url or res.url}\nTitle: {page.title or res.title}\n{page.text[:8000]}")
             elif page.read != "ok":
+                allowed.add(res.url)
                 material.append(f"=== SEARCH RESULT (the page could not be read: {page.why}) {res.url}\nTitle: {res.title}\nSnippet: {res.snippet}")
     if r.late():
         r.step("time_limit")
-    for res in list(r.snippets.values())[:12]:
+    for res in [result for key, result in r.snippets.items() if key not in r.pages][:12]:
+        allowed.add(res.url)
         material.append(f"=== SEARCH RESULT (not opened) {res.url}\nTitle: {res.title}\nSnippet: {res.snippet}")
     if not material or r.cancelled():
         if not results:
             r.unknown.append("The searches found nothing about this round.")
         return []
-    return _extract(r, facts, known, material)
+    return _extract(r, facts, known, material, allowed_urls=allowed)
 
 
-def _extract(r: _Run, facts: dict[str, Any], known: str, material: list[str]) -> list[dict[str, Any]]:
+def _extract(r: _Run, facts: dict[str, Any], known: str, material: list[str], *, strict: bool = False, allowed_urls: set[str] | None = None) -> list[dict[str, Any]]:
     """The claims in what the program read, taken out by the configured model (any service)."""
     from .. import llm
 
@@ -711,12 +735,14 @@ def _extract(r: _Run, facts: dict[str, Any], known: str, material: list[str]) ->
         data = llm.json(EXTRACT_PROMPT.format(round=facts["round"], known=known, shape=SHAPE, rules=rules(), material="\n\n".join(material)[:60000]), schema,
                         max_tokens=8000)
     except llm.LLMError as e:
+        if strict:
+            raise
         r.step("model_failed", str(e)[:200])
         r.unknown.append("Pages were found, but the AI service could not be reached to read them; the pages are listed as sources.")
         return []
     data = data if isinstance(data, dict) else {}
     r.unknown += _strings(data.get("unknown"), 60, 500)
-    return _claims_of(data)
+    return [claim for claim in _claims_of(data) if allowed_urls is None or claim["url"] in allowed_urls]
 
 
 # --- storing and checking -----------------------------------------------------------------------------------------------
@@ -738,74 +764,53 @@ def _excerpt(page: search.Page | None, quotes: list[str]) -> str:
     return text[:EXCERPT]
 
 
-def _store(sid: int, inv_source: dict[str, Any] | None, inv_claims: list[dict[str, Any]], found: list[dict[str, Any]], r: _Run, *, replace_web: bool) -> None:
-    """Write the invitation's claims (always anew) and - with ``replace_web`` - the web's, replacing the earlier
-    research's; a research of one part (``r.focus``) adds the web's to those there are instead (a source already there
-    is used again, a claim already there is not added twice; ``r.new_ids`` are the ones added). A claim the applicant
-    corrected is kept, with its source."""
-    company = ""
+def _store(sid: int, inv_source: dict[str, Any] | None, inv_claims: list[dict[str, Any]], found: list[dict[str, Any]], r: _Run, *, store_web: bool = True) -> None:
+    """Reuse sources and claims so previous research, citations and user corrections keep their identifiers."""
     with db.session() as s:
         row = s.get(PrepSession, sid)
-        company = row.company if row is not None else ""
-        before = {(_n(c.topic), _n(c.statement)) for c in s.query(PrepClaim).filter_by(session_id=sid)}
-        kept = s.query(PrepClaim).filter(PrepClaim.session_id == sid, PrepClaim.correction.isnot(None)).all()
-        kept_sources = {c.source_id for c in kept if c.source_id}
-        kept_texts = {(c.topic, c.statement) for c in kept}
+        if row is None:
+            return
+        application = s.get(Application, row.application_id) if row.application_id else None
+        application_url = application.job.apply_url if application is not None and application.job is not None else ""
+        if application_url and employers.detect(application_url)["kind"] not in ("page", "builtin"):
+            application_url = ""
+        before = s.query(PrepClaim).filter_by(session_id=sid).all()
+        by_claim = {(c.source_id, _n(c.topic), _n(c.statement), c.evidence_kind or ""): c for c in before}
+        with_verified_source = {(_n(c.topic), _n(c.statement)) for c in before if c.verified}
         sources = s.query(PrepSource).filter_by(session_id=sid).all()
-        mail = {x.id for x in sources if not x.url}         # the invitation's source: the only one without an address
-        # the claims not corrected: the invitation's always (they are made again now), the web's when this run replaces them
-        for c in s.query(PrepClaim).filter(PrepClaim.session_id == sid, PrepClaim.correction.is_(None)):
-            if replace_web or c.source_id in mail:
-                s.delete(c)
-        s.flush()
-        reuse = None
-        for x in sources:
-            if x.id in kept_sources:
-                if not x.url and reuse is None:
-                    reuse = x       # (a corrected claim of the invitation keeps its source; the new ones join it)
-                continue
-            if not x.url or replace_web:
-                s.delete(x)
-        s.flush()
         if inv_source is not None:
+            reuse = next((x for x in sources if not x.url), None)
             src = reuse or PrepSource(session_id=sid, url="", final_url="", kind="employer", read="ok")
             src.title, src.excerpt, src.published, src.fetched_at = inv_source["title"], inv_source["excerpt"], inv_source["published"], inv_source["fetched_at"]
             src.fingerprint = fingerprint(inv_source["excerpt"])
             s.add(src)
             s.flush()
             for c in inv_claims:
-                if (c["topic"], c["statement"]) in kept_texts:
+                if (src.id, _n(c["topic"]), _n(c["statement"]), "") in by_claim:
                     continue
                 # (the program read the invitation itself: a quote taken from it is verified)
                 s.add(PrepClaim(session_id=sid, topic=c["topic"], statement=c["statement"], status="confirmed", source_id=src.id, quote=c["quote"],
                                 verified=bool(c["quote"]), scope="", said_on=c.get("said_on") or ""))
-        if not replace_web and not r.focus:
+        if not store_web:
             return
-        by_key: dict[str, PrepSource] = {}
+        by_key = {_key(url): x for x in sources if x.url for url in (x.url, x.final_url) if url}
         by_page: dict[int, PrepSource] = {}
-        if not replace_web:
-            for x in sources:       # (the web's sources stay: a page read again is the same source)
-                if x.url:
-                    by_key.setdefault(_key(x.url), x)
 
         def source_for(url: str, kind: str) -> PrepSource:
             k = _key(url)
             page = r.pages.get(k)
             x = by_key.get(k) or (by_page.get(id(page)) if page is not None else None)
+            res = r.snippets.get(k)
             if x is not None:
                 by_key[k] = x
+                if res is not None and res.snippet:
+                    x.access = {**(x.access or {}), "snippet": res.snippet[:EXCERPT]}
                 return x
-            res = r.snippets.get(k)
             title = (page.title or page.extra.get("title") or "") if page is not None else (res.title if res is not None else "")
-            if page is not None:
-                read, excerpt, fetched, final = page.read, "", now(), page.final_url
-            else:       # (not read by the program - yet: the check may read it)
-                read, excerpt, fetched, final = "search_only", (res.snippet if res is not None else ""), None, ""
-            if kind not in SOURCE_KINDS:
-                kind = str(page.extra.get("kind") or "") if page is not None else ""
-                kind = kind if kind in SOURCE_KINDS else kind_of(url, company, title)
-            x = PrepSource(session_id=sid, url=url[:2000], final_url=(final or "")[:2000], title=str(title or "")[:300], kind=kind, read=read, fetched_at=fetched,
-                           published="", excerpt=excerpt, fingerprint=fingerprint(page.text) if page is not None else "")
+            detected = kind_of(page.final_url if page and page.read == "ok" else url, row.company, title, application_url=application_url)
+            kind = kind if detected == "other" and kind in ("candidate", "guide") else detected
+            snippet = res.snippet[:EXCERPT] if res is not None else ""
+            x = PrepSource(session_id=sid, url=url[:2000], title=title[:300], kind=kind, read="search_only", excerpt=snippet, access={"snippet": snippet})
             s.add(x)
             s.flush()
             by_key[k] = x
@@ -817,18 +822,33 @@ def _store(sid: int, inv_source: dict[str, Any] | None, inv_claims: list[dict[st
         for page in {id(p): p for p in r.pages.values()}.values():
             if page.extra.get("url"):
                 source_for(page.extra["url"], str(page.extra.get("kind") or ""))
-        added = []
+        added, confirmable = [], []
         for c in found:
-            if not replace_web and (_n(c["topic"]), _n(c["statement"])) in before:
-                continue        # (a research of one part found what is known already)
-            src = source_for(c["url"], c["source_kind"]) if c["url"].startswith(("http://", "https://")) else None
-            row_c = PrepClaim(session_id=sid, topic=c["topic"], statement=c["statement"], status=c["status"], source_id=src.id if src is not None else None,
-                              quote=c["quote"], verified=False, scope=c["scope"], said_on=c["said_on"])
-            s.add(row_c)
-            added.append(row_c)
+            if not c["quote"] and (_n(c["topic"]), _n(c["statement"])) in with_verified_source:
+                continue
+            src = source_for(c["url"], c["source_kind"]) if c["url"].startswith(("http://", "https://")) and _key(c["url"]) else None
+            page = r.pages.get(_key(c["url"]))
+            snippet = (c["source_kind"] == "search_snippet" or
+                       (_key(c["url"]) in r.snippets and (page is None or page.read != "ok")))
+            evidence_kind = "search_snippet" if snippet else ""
+            key = (src.id if src is not None else None, _n(c["topic"]), _n(c["statement"]), evidence_kind)
+            if key not in by_claim:
+                row_c = _claim(sid, src, c, evidence_kind)
+                s.add(row_c)
+                added.append(row_c)
+                if c["status"] == "confirmed" and c["source_kind"] != "candidate" and not evidence_kind and src is not None and src.kind in ("employer", "platform"):
+                    confirmable.append(row_c)
+                by_claim[key] = row_c
         s.flush()
         r.new_ids = {c.id for c in added}
+        r.confirmable = {c.id for c in confirmable}
     r.step("stored", f"{len(added)} claims")
+
+
+def _claim(sid: int, src: PrepSource | None, c: dict[str, Any], evidence_kind: str) -> PrepClaim:
+    status = "reported" if c["status"] == "confirmed" else c["status"]
+    return PrepClaim(session_id=sid, source_id=src.id if src is not None else None, topic=c["topic"], statement=c["statement"],
+                     status=status, evidence_kind=evidence_kind, quote=c["quote"], scope=c["scope"], said_on=c["said_on"])
 
 
 def _check(r: _Run, provider: str) -> None:
@@ -841,7 +861,7 @@ def _check(r: _Run, provider: str) -> None:
         todo = []
         for c in claims:
             x = sources.get(c.source_id)
-            if x is not None and c.correction is None and (not r.focus or c.id in r.new_ids):     # (a research of one part checks what it added)
+            if x is not None and c.correction is None and c.id in r.new_ids and not c.evidence_kind:
                 todo.append((c.id, x.id, x.url, c.quote or ""))
     # (the pages of quotes first: those are what the check is for; the others are read to say what they are, when time is left)
     wanted = list(dict.fromkeys([url for _, _, url, q in todo if q and _key(url) not in r.pages] + [url for _, _, url, q in todo if _key(url) not in r.pages]))
@@ -851,6 +871,7 @@ def _check(r: _Run, provider: str) -> None:
         if r.cancelled() or r.late():
             break
         r.read(url)
+    attention: list[tuple[int, str, search.Page]] = []
     with db.session() as s:
         quotes: dict[int, list[str]] = {}
         for cid, xid, url, q in todo:
@@ -861,17 +882,214 @@ def _check(r: _Run, provider: str) -> None:
             c.verified = bool(q) and page is not None and page.read == "ok" and quote_in(q, page.text)
             if c.verified:
                 quotes.setdefault(xid, []).append(q)
+                if cid in r.confirmable and page is not None and _domain(url) == _domain(page.final_url):
+                    c.status = "confirmed"
         for xid, x in ((x.id, x) for x in s.query(PrepSource).filter(PrepSource.session_id == r.sid, PrepSource.url != "")):
             page = r.pages.get(_key(x.url))
-            if page is None or (page.read == "error" and x.read == "search_only"):
-                continue        # (seen in the search results and not readable since: what is known of it is still the snippet)
-            x.read, x.final_url, x.fetched_at = page.read, (page.final_url or x.final_url or "")[:2000], x.fetched_at or now()
+            if page is None:
+                continue
+            if page.handoff and page.handoff.todo_id is not None:
+                continue
+            access = dict(x.access or {})
+            if access.get("state") == "skipped":
+                continue
+            needs_user = page.read == "blocked" and page.why in ("check_page", "login_wall", "http_401", "http_403")
+            state = ("retrieved" if page.read == "ok" else "awaiting_human" if needs_user else "restricted" if page.read == "blocked"
+                     else "timed_out" if page.why == "timeout" else "failed")
+            x.access = {**access, "state": state, "reason": page.why, "attempted_at": _iso()}
+            if page.read == "ok" or (x.read not in ("ok", "user_provided") and (page.read != "error" or not access.get("snippet"))):
+                x.read = page.read
+                x.final_url = (page.final_url if page.read == "ok" else "")[:2000]
+                x.fetched_at = now() if page.read == "ok" else x.fetched_at
             x.title = x.title or page.title[:300]
             if page.read == "ok":
                 x.excerpt = _excerpt(page, quotes.get(xid, []))
                 x.fingerprint = fingerprint(page.text)
+                for card in s.query(Todo).filter_by(kind="research_access", ref=_source_ref(r.sid, xid), status="open"):
+                    card.status, card.done_at = "done", now()
+            if needs_user and x.read not in ("ok", "user_provided"):
+                attention.append((xid, x.url, page))
         verified = sum(1 for cid, *_ in todo if (c := s.get(PrepClaim, cid)) is not None and c.verified)
     r.step("checked", f"{verified} verified")
+    if not r.cancelled():
+        for source_id, url, page in attention:
+            todo_id = _ask_about_source(r.sid, source_id, url, page.why)
+            if todo_id and page.handoff:
+                page.handoff.bind(todo_id)
+
+
+def _source_ref(session_id: int, source_id: int) -> str:
+    return f"prep:{session_id}:source:{source_id}"
+
+
+def _park_source(r: _Run, url: str, page: search.Page) -> None:
+    """Publish the intervention before proceeding to the next source."""
+    visit = page.handoff
+    with db.session() as s:
+        s.execute(text("BEGIN IMMEDIATE"))
+        row = s.get(PrepSession, r.sid)
+        if row is None or sessions.research_of(row)["state"] == "cancelled":
+            visit.stop.set()
+            return
+        existing = s.query(PrepSource).filter_by(session_id=r.sid).all()
+        source = next((x for x in existing if any(_key(value) == _key(url) for value in (x.url, x.final_url) if value)), None)
+        if source is not None and (source.read in ("ok", "user_provided") or (source.access or {}).get("state") == "skipped"):
+            visit.stop.set()
+            return
+        if source is None:
+            result = r.snippets.get(_key(url))
+            title = (result.title if result and result.title else page.title)[:300]
+            application = s.get(Application, row.application_id) if row.application_id else None
+            application_url = application.job.apply_url if application and application.job else ""
+            if application_url and employers.detect(application_url)["kind"] not in ("page", "builtin"):
+                application_url = ""
+            source = PrepSource(session_id=r.sid, url=url[:2000], title=title,
+                                kind=kind_of(url, row.company, title, application_url=application_url), read="blocked")
+            s.add(source)
+        snippet = r.snippets.get(_key(url))
+        access = dict(source.access or {})
+        if snippet and snippet.snippet:
+            source.excerpt = snippet.snippet[:EXCERPT]
+            access["snippet"] = source.excerpt
+        source.read = "blocked"
+        source.access = {**access, "state": "awaiting_human", "reason": page.why, "attempted_at": _iso()}
+        s.flush()
+        source_id = source.id
+    todo_id = _ask_about_source(r.sid, source_id, url, page.why)
+    if todo_id:
+        visit.bind(todo_id)
+    else:
+        visit.stop.set()
+
+
+def _ask_about_source(session_id: int, source_id: int, url: str, reason: str) -> int | None:
+    from .. import notify
+    from ..say import say as T
+
+    with db.session() as s:
+        row = s.get(PrepSession, session_id)
+        if row is None or sessions.research_of(row)["state"] == "cancelled":
+            return None
+        company, role = row.company, row.role
+    return notify.add_todo("research_access", T("server.research.accessTitle", site=_site(url)),
+                    body=T("server.research.accessBody", company=company, role=role), ref=_source_ref(session_id, source_id),
+                    payload={"session_id": session_id, "source_id": source_id, "url": url, "reason": reason})
+
+
+def intervene(todo_id: int, action: str, excerpt: str = "") -> dict[str, Any]:
+    """Skip a blocked source or queue analysis of public text the applicant chooses to share."""
+    from .. import tasks
+    from ..say import say as T
+    from . import source_browser
+
+    excerpt = (excerpt or "").strip()
+    if action not in ("skip", "provide", "open", "resume") or (action == "provide" and not 0 < len(excerpt) <= EXCERPT):
+        raise ValueError(T("server.research.invalidExcerpt", limit=EXCERPT))
+    with db.session() as s:
+        s.execute(text("BEGIN IMMEDIATE"))
+        card = s.get(Todo, todo_id)
+        if card is None or card.kind != "research_access":
+            raise KeyError(todo_id)
+        if card.status != "open":
+            return {"state": card.status}
+        sid, xid = card.payload["session_id"], card.payload["source_id"]
+        source = s.get(PrepSource, xid)
+        if source is None or source.session_id != sid:
+            raise KeyError(xid)
+        if action == "resume":
+            return {"state": "checking" if source_browser.resume(todo_id) else "unavailable"}
+        if action == "open":
+            if card.payload.get("reason") != "check_page":
+                return {"state": "unavailable"}
+            if not source_browser.open_for(todo_id, source.url):
+                return {"state": "unavailable"}
+            source.access = {**(source.access or {}), "state": "awaiting_human", "reason": "check_page"}
+            return {"state": "opening"}
+        if action == "skip":
+            source.access = {**(source.access or {}), "state": "skipped", "reason": "user_skipped"}
+            card.status, card.done_at = "dismissed", now()
+            source_browser.close(todo_id)
+            return {"state": "skipped"}
+        ref = card.ref
+    source_browser.close(todo_id)
+    task_id = tasks.enqueue("prep_research", ref=ref, payload={"session_id": sid, "source_id": xid, "todo_id": todo_id, "excerpt": excerpt}, priority=80)
+    return {"state": "queued", "task_id": task_id}
+
+
+def browser_source_ended(todo_id: int, reason: str) -> None:
+    with db.session() as s:
+        s.execute(text("BEGIN IMMEDIATE"))
+        card = s.get(Todo, todo_id)
+        if card is not None and card.status == "open":
+            source = s.get(PrepSource, card.payload["source_id"])
+            if source is not None and (source.access or {}).get("state") == "awaiting_human":
+                source.access = {**source.access, "state": "timed_out" if reason == "timeout" else "restricted", "reason": reason}
+
+
+def queue_browser_source(todo_id: int, page: search.Page) -> None:
+    from .. import tasks
+
+    with db.session() as s:
+        card = s.get(Todo, todo_id)
+        if card is None or card.status != "open":
+            return
+        ref, sid, xid = card.ref, card.payload["session_id"], card.payload["source_id"]
+    tasks.enqueue("prep_research", ref=ref, payload={"session_id": sid, "source_id": xid, "todo_id": todo_id,
+                  "excerpt": page.text[:8000], "browser_source": {"url": page.final_url, "title": page.title[:300]}}, priority=80)
+
+
+def analyze_excerpt(todo_id: int, excerpt: str, browser_source: dict[str, str] | None = None) -> dict[str, Any]:
+    """Analyze only the submitted evidence for this source."""
+    with db.session() as s:
+        card = s.get(Todo, todo_id)
+        if card is None or card.kind != "research_access" or card.status != "open":
+            return {"state": "cancelled"}
+        sid, xid = card.payload["session_id"], card.payload["source_id"]
+        source, row = s.get(PrepSource, xid), s.get(PrepSession, sid)
+        if row is None or source is None or source.session_id != sid:
+            return {"state": "cancelled"}
+        url, title = source.url, source.title
+        facts = {"round": _round_text(row)}
+        _, invitation, summary = _invitation(s, row)
+    r = _Run(sid, "quick")
+    provenance = "PAGE (read in the resumed browser)" if browser_source else "USER-PROVIDED EXCERPT (page not independently read)"
+    material = [f"=== {provenance} {url}\nTitle: {title}\n{excerpt}"]
+    found = _extract(r, facts, _known_text(invitation, summary), material, strict=True, allowed_urls={url})
+    with db.session() as s:
+        s.execute(text("BEGIN IMMEDIATE"))
+        card, source = s.get(Todo, todo_id), s.get(PrepSource, xid)
+        if card is None or card.status != "open" or source is None:
+            return {"state": "cancelled"}
+        if browser_source:
+            source.access = {**(source.access or {}), "state": "retrieved", "reason": ""}
+            source.read, source.final_url, source.fetched_at = "ok", browser_source["url"][:2000], now()
+            source.excerpt, source.fingerprint = excerpt[:EXCERPT], fingerprint(excerpt)
+            source.title = source.title or browser_source["title"]
+        else:
+            source.access = {**(source.access or {}), "state": "provided", "reason": "", "provided_excerpt": excerpt, "provided_at": _iso()}
+        if not browser_source and source.read != "ok":
+            source.read, source.excerpt, source.fingerprint = "user_provided", excerpt, fingerprint(excerpt)
+        evidence_kind = "" if browser_source else "user_provided"
+        prior = {(_n(c.topic), _n(c.statement)): c for c in s.query(PrepClaim).filter_by(session_id=sid, source_id=xid, evidence_kind=evidence_kind)}
+        for c in found:
+            key = (_n(c["topic"]), _n(c["statement"]))
+            if c["quote"] and not quote_in(c["quote"], excerpt):
+                c["quote"] = ""
+            old = prior.get(key)
+            claim = old or _claim(sid, source, c, evidence_kind)
+            if browser_source and c["quote"] and not claim.correction and not claim.verified:
+                claim.quote, claim.verified = c["quote"], True
+                if c["status"] == "confirmed" and c["source_kind"] not in ("candidate", "search_snippet") and source.kind in ("employer", "platform"):
+                    claim.status = "confirmed"
+            if old is None:
+                s.add(claim)
+                prior[key] = claim
+        card.status, card.done_at = "done", now()
+    try:
+        synthesize(sid)
+    except Exception:  # noqa: BLE001 - stored evidence stays visible if summary generation fails
+        log.exception("could not sum up the supplemented research of session %s", sid)
+    return {"state": "done", "session_id": sid, "source_id": xid}
 
 
 # --- cancelling -------------------------------------------------------------------------------------------------------------
@@ -882,19 +1100,27 @@ def cancel(session_id: int) -> dict[str, Any]:
     ("cancelled", or what it was when nothing was queued or running), "task_cancelled": bool}. KeyError: no such
     session."""
     from .. import tasks
+    from . import source_browser
 
     sid = int(session_id)
     state = sessions.research_state(sid)
-    if state not in ("queued", "running"):
-        return {"state": state, "task_cancelled": False}
     with db.session() as s:
         row = s.get(PrepSession, sid)
         tid = sessions.research_of(row).get("task_id") if row is not None else None
-        ids = [tid] if tid else []
-        ids += [t.id for t in s.query(Task).filter(Task.kind == "prep_research", Task.ref == ref_research(sid), Task.status.in_(("queued", "held", "waiting_human")))
+        ids = [tid] if tid and state in ("queued", "running") else []
+        prefix = f"prep:{sid}:source:"
+        ids += [t.id for t in s.query(Task).filter(Task.kind == "prep_research", (Task.ref == ref_research(sid)) | Task.ref.startswith(prefix), Task.status.in_(("queued", "held", "waiting_human")))
                 if t.id not in ids]
+        for card in s.query(Todo).filter(Todo.kind == "research_access", Todo.ref.startswith(prefix), Todo.status == "open"):
+            source_browser.close(card.id)
+            card.status, card.done_at = "dismissed", now()
+            source = s.get(PrepSource, (card.payload or {}).get("source_id"))
+            if source is not None:
+                source.access = {**(source.access or {}), "state": "cancelled", "reason": "cancelled"}
     # (a running research sees this at its next step, ends there and writes when it ended)
-    sessions.note_research(sid, state="cancelled", finished_at=_iso() if state == "queued" else None, step="cancel_asked")
+    if state in ("queued", "running"):
+        sessions.note_research(sid, state="cancelled", finished_at=_iso() if state == "queued" else None, step="cancel_asked")
+        state = "cancelled"
     done = False
     for t in ids:
         try:
@@ -902,7 +1128,7 @@ def cancel(session_id: int) -> dict[str, Any]:
             done = True
         except (KeyError, ValueError):      # (tasks.NotNow is a ValueError: it is running already, or it has ended)
             pass
-    return {"state": "cancelled", "task_cancelled": done}
+    return {"state": state, "task_cancelled": done}
 
 
 # --- what the claims add up to -----------------------------------------------------------------------------------------------
@@ -999,7 +1225,8 @@ def synthesize(session_id: int) -> dict[str, Any]:
             claims.append((c.id, f"- [{c.id}] {corr.get('status') or c.status}{' (corrected by the applicant)' if corr else ''} - {c.topic}: "
                                  f"{' '.join(str(corr.get('statement') or c.statement or '').split())[:400]}"
                                  + (f" (applies to: {c.scope})" if c.scope else "") + (f" (said on: {c.said_on})" if c.said_on else "")
-                                 + (f" (source: {src.kind})" if src is not None else "")))
+                                 + (f" (source: {src.kind})" if src is not None else "")
+                                 + (f" (evidence: {c.evidence_kind})" if c.evidence_kind else "")))
     ids = {i for i, _ in claims}
     if not claims:
         got = {"overview": [], "components": [], "unknown": unknown[:20]}

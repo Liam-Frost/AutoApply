@@ -45,7 +45,8 @@ from .. import clock, db, knowledge, llm
 from ..models import SENT, Application, Document, Draft, PrepArtifact, PrepAttempt, PrepClaim, PrepSession, PrepSource, now
 from . import ACTIVITY_TYPES, ARTIFACT_KINDS, prompts
 from . import content as C
-from .sessions import artifact_json, language_of, progress_of, root_of, session_json, typed_fields
+from .sessions import (ACTIVITY_CONTENT, TIMED_ACTIVITIES, activity_of, artifact_json, compatible, language_of, progress_of, root_of, session_json,
+                       typed_fields)
 
 log = logging.getLogger("autoapply.prep")
 
@@ -66,6 +67,7 @@ CTYPE_KIND = {"company_brief": "brief", "knowledge_module": "review", "question_
 MATERIALS = ("stories", "resume", "posting", "invitation")
 ALLOWED = {"knowledge_module": (), "question_set": ("stories", "resume", "posting"), "interview_guide": ("stories", "resume", "posting", "invitation"),
            "checklist": ("invitation",), "company_brief": ("posting",)}
+REQUESTED = (*WRITTEN, "simulation")
 # claims about when the round is: the page says the date live; a piece never gets them
 DATE_TOPICS = ("deadline", "date")
 # claims about how the round runs: a checklist gets these whatever its spec names
@@ -177,10 +179,14 @@ def context(session_id: int) -> dict[str, Any]:
             resume = {**resume, "note": lost.rstrip("; ")}
     profile = knowledge.read("profile")
     profile = "" if knowledge.blank(profile) else profile
-    from . import experience
+    from . import experience, stories
+
+    confirmed = stories.all_stories(reusable=True)
+    saved = "\n\n".join("\n".join(f"{field}: {story[field]}" for field in stories.FIELDS) for story in confirmed)
+    source_stories = "\n\n".join(part for part in (saved, knowledge.stories()) if part)
 
     return {"session": session, "claims": claims, "unknown": list((session.get("research") or {}).get("unknown") or []), "posting": posting,
-            "profile": profile, "stories": knowledge.stories(), "resume": {**resume, "text": resume_text}, "notes": session.get("notes") or "",
+            "profile": profile, "stories": source_stories, "resume": {**resume, "text": resume_text}, "notes": session.get("notes") or "",
             "experiences": experience.relevant(session), "languages": langs}
 
 
@@ -325,22 +331,19 @@ def _spec(v: Any, claims: set[int], minutes: int) -> dict[str, Any] | None:
     objectives = list(dict.fromkeys(x for x in (_line(o, 200) for o in (v.get("objectives") if isinstance(v.get("objectives"), list) else [])) if x))[:4]
     reuse = _int(v.get("reuse"), 0) or None
     return {"ctype": ctype, "title": _line(v.get("title"), 80), "summary": _line(v.get("summary"), 300), "objectives": objectives, "component": C._slug(v.get("component")),
-            "minutes": max(1, _int(v.get("minutes"), minutes) or minutes or MINUTES[ctype]), "shared": bool(v.get("shared")), "reuse": reuse,
+            "minutes": max(1, min(600, _int(v.get("minutes"), minutes) or minutes or MINUTES[ctype])), "shared": bool(v.get("shared")), "reuse": reuse,
             "claim_ids": [c for c in dict.fromkeys(_int(x) for x in (v.get("claim_ids") or [])) if c in claims],
             "material": [m for m in MATERIALS if m in (v.get("material") or []) and m in ALLOWED[ctype]], "request": ""}
 
 
 def _activity(t: dict[str, Any], spec: dict[str, Any] | None) -> str:
-    """The task's activity, as its piece makes it: a set is practised (or run as a mock), a checklist ticked, the rest
-    studied; a task without a piece is one the applicant ticks."""
-    a = t.get("activity") if t.get("activity") in ACTIVITY_TYPES else "custom"
-    if spec is not None:
-        if spec["ctype"] == "question_set":
-            return a if a in ("practice", "mock") else "practice"
-        return "checklist" if spec["ctype"] == "checklist" else "study"
-    if a in ("study", "practice", "mock", "checklist") or (a == "external" and not str(t.get("url") or "").lower().startswith(("http://", "https://"))):
+    """Keep the planned action. Infer it from a piece only if the planner omitted a valid activity."""
+    a = t.get("activity")
+    if a == "external" and not str(t.get("url") or "").lower().startswith(("http://", "https://")):
         return "custom"
-    return a
+    if a in ACTIVITY_TYPES:
+        return a
+    return {"question_set": "practice", "checklist": "checklist"}.get(spec["ctype"], "study") if spec else "custom"
 
 
 def _pieces(session_id: int) -> list[dict[str, Any]]:
@@ -360,7 +363,7 @@ def _pieces(session_id: int) -> list[dict[str, Any]]:
             ctype = a.ctype or "legacy_document"
             done = bool((prog["study"].get(str(root)) or {}).get("done") or (prog["checklists"].get(str(root)) or {}).get("done"))
             out.append({"root": root, "id": a.id, "ctype": ctype, "legacy": not a.ctype, "title": a.title or "", "objectives": list(a.objectives or []) or ([a.objective] if a.objective else []),
-                        "minutes": a.minutes, "component": a.component or "", "done": done})
+                        "minutes": a.minutes, "component": a.component or "", "done": done, "schema_version": a.schema_version, "content": a.content})
         return out
 
 
@@ -384,7 +387,8 @@ def shared_modules(session_id: int, words: set[str], n: int = 12) -> list[dict[s
             hit = len(_words(a.title, *(a.objectives or [])) & words)
             if hit:
                 scored.append((-hit, a.id, {"root": root_of(a), "id": a.id, "ctype": a.ctype, "title": a.title or "", "objectives": list(a.objectives or []),
-                                            "minutes": a.minutes, "language": a.language or "", "session_id": a.session_id}))
+                                            "minutes": a.minutes, "language": a.language or "", "session_id": a.session_id,
+                                            "component": a.component or "", "schema_version": a.schema_version, "content": a.content}))
         return [x for _, _, x in sorted(scored, key=lambda x: (x[0], x[1]))[:n]]
 
 
@@ -410,7 +414,8 @@ def plan_facts(ctx: dict[str, Any], *, budget: int, kept: list[dict[str, Any]], 
                                                 f"Advice for next time: {e['advice']}" if e["advice"] else "", f"Topics: {', '.join(e['topics'])}" if e["topics"] else "") if x),
                          CAP["experience"])]
     out += ["", "# Content there is (this preparation; reuse one by its id)"]
-    out += [f"- id {p['root']}: {'document (to study)' if p['ctype'] == 'legacy_document' else p['ctype'] or 'document'} \"{p['title']}\" - objectives: {'; '.join(p['objectives']) or '-'}" + (f"; part {p['component']}" if p["component"] else "")
+    out += [f"- id {p['root']}: {'legacy document (convert separately; not a typed piece)' if p['ctype'] == 'legacy_document' else p['ctype']} \"{p['title']}\" - objectives: {'; '.join(p['objectives']) or '-'}" + (f"; part {p['component']}" if p["component"] else "")
+            + ("; timed" if compatible("mock", p) else "")
             + ("; done" if p["done"] else "") for p in pieces] or ["(none)"]
     out += ["", "# General modules that may be reused (from other preparations; reuse one by its id)"]
     out += [f"- id {p['root']}: {p['ctype']} \"{p['title']}\" - objectives: {'; '.join(p['objectives']) or '-'}" + (f"; language {p['language']}" if p["language"] else "")
@@ -450,43 +455,67 @@ def plan(session_id: int) -> dict[str, Any]:
     prompt = plan_facts(ctx, budget=budget, kept=kept, pieces=pieces, shared=shared)
     got = ask(prompt, PLAN_SCHEMA, system=prompts.PLAN_SYSTEM + "\n\n" + prompts.SHARED_RULES, max_tokens=8000)
     raw = got.get("tasks") if isinstance(got, dict) else None
+    if not isinstance(raw, list):
+        raise ValueError("the model did not return a preparation plan")
     tasks = []
-    for t in raw if isinstance(raw, list) else []:
+    for t in raw:
         if not isinstance(t, dict) or not _line(t.get("title")):
             continue
         minutes = max(0, _int(t.get("minutes")))
         spec = _spec(t.get("content"), claims, minutes)
+        activity = _activity(t, spec)
+        required = ACTIVITY_CONTENT.get(activity)
+        if not required:
+            spec = None
+        elif spec is None or spec["ctype"] not in required:
+            spec = {**_request_spec(required[0], _line(t.get("summary"), 500) or _line(t["title"], 120)),
+                    "title": _line(t["title"], 120), "minutes": minutes or MINUTES[required[0]]}
         tasks.append({"title": _line(t.get("title"), 120), "summary": _line(t.get("summary"), 500), "why": _line(t.get("why"), 1000), "minutes": minutes,
-                      "done_when": _line(t.get("done_when"), 500), "basis": str(t.get("basis") or ""), "activity": _activity(t, spec),
+                      "done_when": _line(t.get("done_when"), 500), "basis": str(t.get("basis") or ""), "activity": activity,
                       "component": C._slug(t.get("component") or (spec or {}).get("component")), "url": _line(t.get("url"), 2000), "spec": spec})
+    if not tasks and old and len(kept) != len(old):
+        raise ValueError("the model returned no usable preparation tasks")
     left = max(0, budget - sum(_int(p.get("minutes")) for p in kept)) if budget > 0 else 0
     tasks = [] if budget > 0 and left <= 0 else _fit(tasks, left)
 
     # each spec: reused (the planner's choice of a piece offered, or a piece of the same type that covers every objective
     # of it), shared with an earlier task of this plan, or written - without the objectives a piece of its type has already
     offered_roots = {p["root"]: p for p in pieces} | {p["root"]: p for p in shared}
-    covered: dict[tuple[str, str], Any] = {}
-    for p in [*pieces, *shared]:
-        for o in p["objectives"]:
-            covered.setdefault((p["ctype"], _norm(o)), ("root", p["root"]))
+    planned = {}
+    coverage: dict[tuple[str, str, bool], set[str]] = {}
+    timed_objectives = {}
+    for t in tasks:
+        if t["activity"] in TIMED_ACTIVITIES and t["spec"] and t["spec"]["objectives"]:
+            spec = t["spec"]
+            key = (spec["ctype"], t["component"], frozenset(_norm(o) for o in spec["objectives"]))
+            timed_objectives.setdefault(key, spec["minutes"])
     for n, t in enumerate(tasks):
         spec = t["spec"]
         if spec is None:
             continue
-        if spec["reuse"] in offered_roots:
-            t["link"] = ("root", spec["reuse"])
-            # (the activity follows the piece linked, not the spec: only a typed set is practised, a document is studied)
-            t["activity"] = _activity({"activity": t["activity"]}, {**spec, "ctype": offered_roots[spec["reuse"]]["ctype"]})
+        key = (spec["ctype"], t["component"], frozenset(_norm(o) for o in spec["objectives"]))
+        timing = timed_objectives.get(key) if spec["ctype"] == "question_set" else None
+        eligible = [p for p in offered_roots.values() if p["ctype"] == spec["ctype"] and compatible("mock" if timing else t["activity"], p)
+                    and (not t["component"] or not p["component"] or p["component"] == t["component"])]
+        objectives = {_norm(o) for o in spec["objectives"]}
+        reuse = next((p for p in eligible if p["root"] == spec["reuse"]), None)
+        if reuse is None and objectives:
+            reuse = next((p for p in eligible if objectives <= {_norm(o) for o in p["objectives"]}), None)
+        if reuse is not None:
+            t["link"] = ("root", reuse["root"])
             continue
-        keys = [(spec["ctype"], _norm(o)) for o in spec["objectives"]]
-        targets = {covered[k] for k in keys if k in covered}
-        if keys and len(targets) == 1 and all(k in covered for k in keys):
-            t["link"] = next(iter(targets))
-            continue
-        spec["objectives"] = [o for o, k in zip(spec["objectives"], keys) if k not in covered]
-        for k in keys:
-            covered.setdefault(k, ("task", n))
-        t["link"] = None
+        if timing:
+            t["timed"] = True
+            spec["mock_minutes"] = timing
+        if objectives:
+            t["link"] = ("task", planned[key]) if key in planned else None
+            planned.setdefault(key, n)
+        if t.get("link") is None:
+            covered = coverage.setdefault((spec["ctype"], t["component"], bool(t.get("timed"))),
+                                          {_norm(o) for p in eligible for o in p["objectives"]})
+            missing = [o for o in spec["objectives"] if _norm(o) not in covered]
+            spec["objectives"] = missing or spec["objectives"]
+            covered.update(objectives)
 
     ids = {str(p.get("id")) for p in kept}
     items = []
@@ -504,7 +533,10 @@ def plan(session_id: int) -> dict[str, Any]:
             act["url"] = t["url"]
         items.append({"id": tid, "title": t["title"], "summary": t["summary"], "why": t["why"], "minutes": t["minutes"], "artifact_id": None, "done": False,
                       "done_when": t["done_when"], "basis": t["basis"] if t["basis"] in BASES else "", "locked": False, "activity": act})
-    _save_plan(session_id, [*kept, *items], pending={})
+    initial = [*kept, *items]
+    _save_plan(session_id, initial, pending={}, expected=old)
+    # Keep an independent snapshot: task bindings are filled in below.
+    writing = [{**p, "activity": dict(p["activity"]) if isinstance(p.get("activity"), dict) else p.get("activity")} for p in initial]
 
     # the pieces: linked, or written now (one call each; one that fails leaves its task without a piece)
     roots: dict[int, int | None] = {}
@@ -524,7 +556,7 @@ def plan(session_id: int) -> dict[str, Any]:
         else:
             spec = {**t["spec"], "title": t["spec"]["title"] or t["title"], "component": t["spec"]["component"] or t["component"]}
             try:
-                roots[n] = write_piece(session_id, spec, ctx=ctx, mock=t["activity"] == "mock")["root"]
+                roots[n] = write_piece(session_id, spec, ctx=ctx, mock=bool(t.get("timed")) or t["activity"] in TIMED_ACTIVITIES)["root"]
             except Exception as e:  # noqa: BLE001 - one piece that could not be written does not lose the plan or the others
                 log.exception("could not write the %s piece of session %s", spec["ctype"], session_id)
                 roots[n] = None
@@ -534,17 +566,14 @@ def plan(session_id: int) -> dict[str, Any]:
         if roots.get(n):
             it["activity"]["artifact_id"] = roots[n]
             it["artifact_id"] = _current_id(roots[n])
-    with db.session() as s:        # (writing the pieces takes minutes: what the applicant ticked meanwhile is theirs)
-        row = s.get(PrepSession, int(session_id))
-        now_done = {str(p.get("id")): (bool(p.get("done")), bool(p.get("locked"))) for p in ((row.plan if row is not None else None) or []) if isinstance(p, dict)}
-    for it in items:
-        if it["id"] in now_done:
-            it["done"], it["locked"] = now_done[it["id"]]
-    kept = [{**p, "done": now_done.get(str(p.get("id")), (p.get("done"), p.get("locked")))[0]} for p in kept]
-    _save_plan(session_id, [*kept, *items], pending=pending)
+    _save_plan(session_id, [*kept, *items], pending=pending, expected=writing, merge_progress=True)
     from .sessions import sync_plan
 
-    plan_now = sync_plan(session_id)        # (a reused piece that was studied already ticks its task)
+    sync_plan(session_id)        # (a reused piece that was studied already ticks its task)
+    from .sessions import resolved_plan
+
+    with db.session() as s:
+        plan_now = resolved_plan(s, s.get(PrepSession, int(session_id)))
     linked = sorted({r for r in roots.values() if r})
     return {"session_id": int(session_id), "plan": plan_now, "artifact_ids": linked, "failed": failed}
 
@@ -558,14 +587,32 @@ def _current_id(root: int) -> int:
         return _current_of(s, a).id if a is not None else int(root)
 
 
-def _save_plan(session_id: int, items: list[dict[str, Any]], *, pending: dict[str, Any] | None = None) -> None:
+def _save_plan(session_id: int, items: list[dict[str, Any]], *, pending: dict[str, Any], expected: list[dict[str, Any]], merge_progress: bool = False) -> None:
+    from sqlalchemy import text
+
+    from .sessions import resolved_plan
+
     with db.session() as s:
+        s.execute(text("BEGIN IMMEDIATE"))
         row = s.get(PrepSession, int(session_id))
         if row is None:
             raise KeyError(session_id)
+        actual = resolved_plan(s, row)
+        if merge_progress:
+            state = {p.get("id"): {k: p.get(k) for k in ("done", "locked")} for p in actual}
+
+            def structure(p: dict[str, Any]) -> dict[str, Any]:
+                act = activity_of(p)
+                return {**{k: v for k, v in p.items() if k not in ("done", "locked", "activity")},
+                        "activity": {k: act.get(k) for k in ("type", "artifact_id", "component", "url")}}
+
+            if list(map(structure, actual)) != list(map(structure, expected)):
+                raise ValueError("the preparation plan changed while its content was being written")
+            items = [{**p, **state.get(p.get("id"), {})} for p in items]
+        elif actual != expected:
+            raise ValueError("the preparation plan changed while the new plan was being prepared")
         row.plan = [{k: v for k, v in it.items() if not k.startswith("_")} for it in items]
-        if pending is not None:
-            row.progress = {**(row.progress or {}), "pending": pending}
+        row.progress = {**(row.progress or {}), "pending": pending}
         row.updated_at = now()
 
 
@@ -715,62 +762,42 @@ def check_piece(ctype: str, got: Any, claims: set[int], *, strict: bool = False)
     return (None if fatal else ready), fatal, minor
 
 
-def _store_set(session_id: int, *, title: str, summary: str, objectives: list[str], intro: str, questions: list[dict[str, Any]], minutes: int | None, component: str,
-               language: str, shared: bool, basis: dict[str, Any], mock_minutes: int | None = None, replaces: int | None = None, by: str = "model") -> dict[str, Any]:
-    """Store a question set and its questions: a new set (questions.add_set), or a new version of a piece (``replaces``:
-    a set written again, a Markdown piece converted) with new questions filed under its root."""
-    from . import questions as Q
-
-    config = {"minutes": mock_minutes, "allow_back": True}
-    if replaces is None:
-        return Q.add_set(session_id, title=title, summary=summary, objectives=objectives, intro=intro, questions=questions, config=config, component=component,
-                         minutes=minutes, language=language, shared=shared, basis=basis)
-    from .sessions import _store, _typed, scope
-
-    with db.session() as s:
-        old = s.get(PrepArtifact, int(replaces))
-        if old is None:
-            raise KeyError(replaces)
-        if old.session_id != int(session_id):
-            raise ValueError("that piece is of another preparation")
-        clean, problems = Q._check(questions, scope(s, old.session_id)[0])
-        if not clean:
-            raise ValueError("no usable question: " + "; ".join(problems)[:500])
-        keys = Q._add_rows(s, old.session_id, root_of(old), clean, language)
-        fields, more = _typed("question_set", {"intro": intro, "question_keys": keys, "config": config, "module_ids": []}, s, old.session_id, title=title, summary=summary,
-                              objectives=objectives, minutes=minutes, component=component, language=language, shared=shared, basis=basis)
-        a = _store(s, old.session_id, fields, old.id, by)
-        return {**artifact_json(a, content=True), "problems": problems + more}
-
-
 def store_piece(session_id: int, spec: dict[str, Any], ready: dict[str, Any], *, langs: dict[str, str], basis: dict[str, Any], replaces: int | None = None,
                 mock: bool = False, by: str = "model") -> dict[str, Any]:
-    """Store a checked piece: a set (its questions in the practice language), or a piece in the study language whose
-    exercises are stored first as a set of their own and linked from it (set_ids, question_ref keys). Returns
-    artifact_json of the piece with content and problems."""
-    from .sessions import add_content
+    """Store a checked piece and its exercises in one transaction."""
+    from .questions import _add_set
+    from .sessions import _store, _typed
 
     ctype = spec["ctype"]
     title = spec.get("title") if spec.get("keep_title") and spec.get("title") else (ready["title"] or spec.get("title") or ctype)
     summary = ready["summary"] or spec.get("summary") or ""
     objectives = ready["objectives"] or spec.get("objectives") or []
     minutes = spec.get("minutes") or ready["minutes"]
-    common = {"summary": summary, "objectives": objectives, "component": spec.get("component") or "", "shared": bool(spec.get("shared")), "basis": basis}
-    if ctype == "question_set":
-        return _store_set(session_id, title=title, intro=ready["intro"], questions=ready["questions"], minutes=minutes, language=langs["practice"],
-                          mock_minutes=minutes if mock else None, replaces=replaces, by=by, **common)
-    content = dict(ready["content"])
-    keys: dict[str, str | None] = {}
-    if ready["questions"]:
-        exercises = _store_set(session_id, title=title, intro="", questions=ready["questions"], minutes=sum(q.get("minutes") or 0 for q in ready["questions"]) or None,
-                               language=langs["practice"], by=by, **common)
-        order = exercises["content"]["question_keys"]
-        keys = {ref: (order[i] if i < len(order) else None) for ref, i in ready["refs"].items()}
-        content["set_ids"] = [exercises["root"]]
-    problems: list[str] = []
-    content = _refs(content, keys, problems)
-    out = add_content(session_id, ctype, title=title, content=content, minutes=minutes, language=langs["study"], replaces=replaces, by=by, **common)
-    return {**out, "problems": problems + list(out.get("problems") or [])}
+    common = {"title": title, "summary": summary, "objectives": objectives, "component": spec.get("component") or "",
+              "shared": bool(spec.get("shared")), "basis": basis}
+    with db.session() as s:
+        if s.get(PrepSession, session_id) is None:
+            raise KeyError(session_id)
+        if ctype == "question_set":
+            limit = max(1, min(600, _int(spec.get("mock_minutes") or minutes, MINUTES["question_set"]))) if mock else None
+            config = {"minutes": limit, "allow_back": spec.get("allow_back", True)}
+            return _add_set(s, session_id, intro=ready["intro"], questions=ready["questions"], minutes=minutes, language=langs["practice"],
+                            config=config, replaces=replaces, by=by, **common)
+        content = dict(ready["content"])
+        keys: dict[str, str | None] = {}
+        problems: list[str] = []
+        if ready["questions"]:
+            exercise_minutes = sum(q.get("minutes") or 0 for q in ready["questions"]) or None
+            exercises = _add_set(s, session_id, intro="", questions=ready["questions"], minutes=exercise_minutes, language=langs["practice"],
+                                 by=by, **common)
+            order = exercises["content"]["question_keys"]
+            keys = {ref: (order[i] if i < len(order) else None) for ref, i in ready["refs"].items()}
+            content["set_ids"] = [exercises["root"]]
+            problems.extend(exercises["problems"])
+        content = _refs(content, keys, problems)
+        fields, more = _typed(ctype, content, s, session_id, minutes=minutes, language=langs["study"], **common)
+        artifact = _store(s, session_id, fields, replaces, by)
+        return {**artifact_json(artifact, content=True), "problems": problems + more}
 
 
 def write_piece(session_id: int, spec: dict[str, Any], *, ctx: dict[str, Any] | None = None, previous: str = "", replaces: int | None = None,
@@ -805,21 +832,37 @@ def _request_spec(ctype: str, objective: str) -> dict[str, Any]:
             "claim_ids": None, "material": list(ALLOWED[ctype]), "request": objective}
 
 
-def generate(session_id: int, kind: str, objective: str = "") -> dict[str, Any]:
+def generate(session_id: int, kind: str, objective: str = "", *, plan_item_id: str = "") -> dict[str, Any]:
     """Write one piece (a task body) of ``kind`` - an old kind (prep.ARTIFACT_KINDS, written as the type that fits it:
     KIND_CTYPE) or a type of WRITTEN - for what the applicant wants it for (``objective``). When it is a piece a plan
     could not write ("try again": the same type and its title), that piece is written from its spec and its task is
     linked to it. Returns artifact_json of the new piece (with content). KeyError: no such session; ValueError: an
     unknown kind, a piece the model could not write."""
-    ctype = KIND_CTYPE.get(kind, kind)
+    ctype = "question_set" if kind == "simulation" else KIND_CTYPE.get(kind, kind)
     if ctype not in WRITTEN:
         raise ValueError(f"kind is one of {', '.join([*ARTIFACT_KINDS, *WRITTEN])}")
     objective = " ".join(str(objective or "").split())[:2000]
     ctx = context(session_id)
     pending = dict(((ctx["session"].get("progress") or {}).get("pending") or {}))
-    item = next((k for k, sp in pending.items() if isinstance(sp, dict) and sp.get("ctype") == ctype and objective and _norm(sp.get("title")) == _norm(objective)), None)
-    spec = {**pending[item], "keep_title": True} if item else _request_spec(ctype, objective)
-    out = write_piece(session_id, spec, ctx=ctx, mock=bool(item) and pending[item].get("activity") == "mock")
+    pending_id = next((k for k, sp in pending.items() if isinstance(sp, dict) and sp.get("ctype") == ctype and objective and _norm(sp.get("title")) == _norm(objective)), None)
+    item = plan_item_id or pending_id
+    saved = pending.get(item) or {}
+    spec = {**saved, "keep_title": True} if saved.get("ctype") == ctype else _request_spec(ctype, objective)
+    timed = kind == "simulation"
+    if item:
+        task = next((p for p in ctx["session"]["plan"] if p.get("id") == item), None)
+        act = (task or {}).get("activity") or {}
+        if ctype not in ACTIVITY_CONTENT.get(act.get("type"), ()):
+            raise ValueError("that content type does not fit the preparation task")
+        if act.get("artifact_id"):
+            from .sessions import artifact_detail
+
+            return artifact_detail(act["artifact_id"], session_id)["artifact"]
+        timed = timed or act["type"] in TIMED_ACTIVITIES or bool(spec.get("mock_minutes"))
+        if saved.get("ctype") != ctype:
+            spec = {**spec, "title": task["title"], "summary": task.get("summary") or "", "request": objective or task["title"],
+                    "minutes": task.get("minutes") or MINUTES[ctype], "component": act.get("component") or ""}
+    out = write_piece(session_id, spec, ctx=ctx, mock=timed)
     if item:
         _link(session_id, item, out["root"], out["id"])
     return out
@@ -828,6 +871,8 @@ def generate(session_id: int, kind: str, objective: str = "") -> dict[str, Any]:
 def _link(session_id: int, item_id: str, root: int, current: int) -> None:
     """A plan task gets the piece written for it after all (and its spec is no longer pending) - with the tasks of the
     plan that share it (the spec's ``also``)."""
+    from .sessions import resolve_activity
+
     with db.session() as s:
         row = s.get(PrepSession, int(session_id))
         if row is None:
@@ -837,7 +882,8 @@ def _link(session_id: int, item_id: str, root: int, current: int) -> None:
         plan = []
         for p in row.plan or []:
             if isinstance(p, dict) and str(p.get("id")) in ids:
-                act = dict(p.get("activity") or {}) or {"type": "study"}
+                act = resolve_activity(s, row, p)
+                act = {k: v for k, v in act.items() if k not in ("legacy_artifact_id", "content_type")}
                 p = {**p, "artifact_id": current, "activity": {**act, "artifact_id": root}}
             plan.append(p)
         row.plan = plan
@@ -916,6 +962,9 @@ def regenerate(artifact_id: int) -> dict[str, Any]:
         row = s.get(PrepArtifact, int(artifact_id))
         if row is None:
             raise KeyError(artifact_id)
+        from .sessions import _current_of
+
+        row = _current_of(s, row)
         ctype = row.ctype or KIND_CTYPE.get(row.kind, "")
         if ctype not in WRITTEN:
             raise ValueError("this piece cannot be written again")
@@ -926,8 +975,11 @@ def regenerate(artifact_id: int) -> dict[str, Any]:
                 "claim_ids": [int(x) for x in basis.get("claims") or [] if str(x).isdigit()] or None,
                 "material": [m for m in MATERIALS if m in ALLOWED[ctype] and (not row.ctype or any(n == m or n.startswith(m + " ") for n in names))],
                 "request": "" if row.ctype else (row.objective or ""), "keep_title": bool(row.ctype)}
-        session_id, previous = row.session_id, _previous_text(s, row)
-    return write_piece(session_id, spec, previous=previous, replaces=int(artifact_id))
+        config = (row.content or {}).get("config") or {}
+        spec["mock_minutes"] = config.get("minutes")
+        spec["allow_back"] = config.get("allow_back", True)
+        session_id, previous, current_id = row.session_id, _previous_text(s, row), row.id
+    return write_piece(session_id, spec, previous=previous, replaces=current_id, mock=bool(spec["mock_minutes"]))
 
 
 def edit(artifact_id: int, **fields: Any) -> dict[str, Any]:

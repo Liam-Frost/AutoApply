@@ -20,6 +20,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import object_session
 
@@ -82,6 +83,9 @@ def _when(s: Any, row: PrepSession) -> tuple[datetime | None, bool, Todo | None]
     session's own."""
     t = _round_calendar(s, row.round_id) if row.round_id else s.get(Todo, row.todo_id) if row.todo_id else None
     if t is not None:
+        p = t.payload or {}
+        if p.get("assessment_expired") or p.get("deadline", {}).get("status", "confirmed") != "confirmed":
+            return None, False, t
         return t.due_at, bool((t.payload or {}).get("date_only") or (t.payload or {}).get("all_day")), t
     return (None, False, None) if row.round_id else (row.due_at, bool(row.date_only), None)
 
@@ -141,7 +145,8 @@ def prep_status(row: PrepSession, *, has_work: bool, due: datetime | None = None
         if next_kind == "review":
             return "to_review"
         if next_kind == "done" and (inactive_application or hiring_round.outcome in ("passed", "failed")
-                                    or hiring_round.execution_status in (recruitment.INACTIVE | {"completed"})):
+                                    or hiring_round.execution_status in (recruitment.INACTIVE | {"completed"})
+                                    or hiring_round.assessment_availability == "expired"):
             return "done"
     elif over(due, date_only, at):
         return "to_review"
@@ -176,8 +181,10 @@ def session_json(s: Any, row: PrepSession, *, has_work: bool | None = None, at: 
             "todo_id": todo.id if todo is not None else row.todo_id, "message_id": row.message_id,
             "job_id": app.job_id if app is not None else None, "company": row.company, "role": row.role, "stage": row.stage,
             "components": list(row.components or []), "role_family": row.role_family, "level": row.level,
-            "due_at": _iso(due), "date_only": date_only, "category": str(p.get("category") or ""), "link": str(p.get("link") or ""),
-            "status": row.status, "budget_minutes": row.budget_minutes, "notes": row.notes or "", "plan": list(row.plan or []),
+            "due_at": _iso(due), "date_only": date_only, "category": str(p.get("category") or ""),
+            "link": "" if p.get("assessment_expired") else str(p.get("link") or ""), "deadline": p.get("deadline"),
+            "round_availability": hiring_round.assessment_availability if hiring_round else None,
+            "status": row.status, "budget_minutes": row.budget_minutes, "notes": row.notes or "", "plan": resolved_plan(s, row),
             "research": research_of(row), "prep_status": prep_status(row, has_work=has_work, due=due, date_only=date_only, at=at, hiring_round=hiring_round, next_kind=action["kind"], inactive_application=inactive_application), "assessment": dict(row.assessment or {}),
             "progress": progress_of(row), "plan_progress": plan_progress(row), "languages": {"study": "", "practice": "", **(row.languages or {})},
             "next_action": action,
@@ -189,7 +196,8 @@ def session_json(s: Any, row: PrepSession, *, has_work: bool | None = None, at: 
 def source_json(row: PrepSource) -> dict[str, Any]:
     """{id, session_id, url, final_url, title, kind, read, fetched_at, published, excerpt, fingerprint}"""
     return {"id": row.id, "session_id": row.session_id, "url": row.url, "final_url": row.final_url, "title": row.title, "kind": row.kind, "read": row.read,
-            "fetched_at": _iso(row.fetched_at, "seconds"), "published": row.published or "", "excerpt": row.excerpt or "", "fingerprint": row.fingerprint or ""}
+            "fetched_at": _iso(row.fetched_at, "seconds"), "published": row.published or "", "excerpt": row.excerpt or "", "fingerprint": row.fingerprint or "",
+            "access": dict(row.access or {})}
 
 
 def claim_json(row: PrepClaim, source: PrepSource | None = None) -> dict[str, Any]:
@@ -197,7 +205,7 @@ def claim_json(row: PrepClaim, source: PrepSource | None = None) -> dict[str, An
     status, reason, at} | null, created_at, source: {id, url, final_url, title, kind, read} | null}. ``statement`` and
     ``status`` are the original; the page shows the correction over them when there is one."""
     return {"id": row.id, "session_id": row.session_id, "topic": row.topic, "statement": row.statement, "status": row.status, "source_id": row.source_id,
-            "quote": row.quote or "", "verified": bool(row.verified), "scope": row.scope or "", "said_on": row.said_on or "", "correction": row.correction,
+            "quote": row.quote or "", "verified": bool(row.verified), "evidence_kind": row.evidence_kind or "", "scope": row.scope or "", "said_on": row.said_on or "", "correction": row.correction,
             "created_at": _iso(row.created_at, "seconds"),
             "source": ({"id": source.id, "url": source.url, "final_url": source.final_url, "title": source.title, "kind": source.kind, "read": source.read}
                        if source is not None else None)}
@@ -231,6 +239,17 @@ def artifact_json(row: PrepArtifact, *, answers: bool = False, content: bool = F
            "replaces_id": row.replaces_id, "current": bool(row.current), "by": row.by, "basis": row.basis or {}, "created_at": _iso(row.created_at, "seconds")}
     if answers:
         out["answers"] = row.answers or ""
+    if row.ctype == "question_set" and isinstance(row.content, dict):
+        config = row.content.get("config")
+        out["timed_minutes"] = config.get("minutes") if isinstance(config, dict) else None
+        out["question_count"] = len(row.content.get("question_keys") or [])
+    if isinstance(row.content, dict) and row.ctype in ("knowledge_module", "interview_guide", "company_brief", "checklist"):
+        key = "items" if row.ctype == "checklist" else "sections"
+        ids = [entry["id"] for entry in (row.content.get(key) or []) if isinstance(entry, dict) and entry.get("id")]
+        if row.ctype == "checklist":
+            out.update(checklist_item_keys=ids, checklist_count=len(ids))
+        else:
+            out.update(section_keys=ids, section_count=len(ids))
     if content:
         out["content"] = row.content if row.ctype else None
     return out
@@ -416,7 +435,7 @@ def hub() -> dict[str, Any]:
             data = session_json(s, r, has_work=r.id in worked, at=at)
             rows.append({"session_id": r.id, **{k: data[k] for k in ("key", "company", "role", "stage", "due_at", "date_only", "application_id",
                                                                    "round_id", "round_name", "round_number", "todo_id", "category", "status",
-                                                                   "prep_status", "next_action")},
+                                                                   "prep_status", "next_action", "round_availability", "deadline")},
                          "progress": progress(r), "plan": data["plan_progress"]})
         made_rounds = {r.round_id for r in sessions if r.round_id}
         for hiring_round in s.query(RecruitmentRound).order_by(RecruitmentRound.id):
@@ -432,9 +451,12 @@ def hub() -> dict[str, Any]:
                 continue
             _, job = _job_of(s, hiring_round.application_id)
             company, role = _names(job, todo)
+            deadline = p.get("deadline")
+            due = todo.due_at if todo is not None and (not deadline or deadline["status"] == "confirmed") else None
             rows.append({"session_id": None, "key": f"round:{hiring_round.id}", "company": company, "role": role,
                          "round_id": hiring_round.id, "round_name": hiring_round.name, "round_number": hiring_round.round_number,
-                         "stage": ROUND_STAGES[hiring_round.type], "due_at": _iso(todo.due_at) if todo is not None else None,
+                         "stage": ROUND_STAGES[hiring_round.type], "due_at": _iso(due), "deadline": deadline,
+                         "round_availability": hiring_round.assessment_availability,
                          "date_only": bool(p.get("date_only") or p.get("all_day")), "application_id": hiring_round.application_id,
                          "todo_id": todo.id if todo is not None else None, "category": str(p.get("category") or ""),
                          "status": "", "prep_status": "to_research", "progress": {"done": 0, "total": 0},
@@ -588,8 +610,7 @@ def on_new_round(todo_id: int) -> int | None:
 def _round_active(s: Any, hiring_round: RecruitmentRound) -> bool:
     a = s.get(Application, hiring_round.application_id)
     return (a is not None and recruitment.lifecycle_of(a, has_rounds=True) not in recruitment.TERMINAL
-            and hiring_round.execution_status not in ("completed", "cancelled", "missed")
-            and hiring_round.outcome not in ("passed", "failed"))
+            and not recruitment.round_stopped(hiring_round))
 
 
 def _from_round(s: Any, round_id: int, *, stage: str | None = None, todo: Todo | None = None,
@@ -817,6 +838,8 @@ def _failures(s: Any, sid: int, artifacts: list[dict[str, Any]]) -> list[dict[st
             item: dict[str, Any] = {"task_id": t.id, "what": what, "error": (t.error or "")[:500], "at": at}
             if what == "artifact":
                 item.update(kind=str(p.get("kind") or ""), objective=str(p.get("objective") or ""))
+                if p.get("plan_item_id"):
+                    item["plan_item_id"] = str(p["plan_item_id"])
             elif what in ("regenerate", "convert"):
                 item["artifact_id"] = p.get("artifact_id")
             elif what == "evaluate":
@@ -826,7 +849,7 @@ def _failures(s: Any, sid: int, artifacts: list[dict[str, Any]]) -> list[dict[st
             for f in (t.result or {}).get("failed") or []:
                 if isinstance(f, dict) and (f.get("kind"), " ".join(str(f.get("objective") or "").split()).casefold()) not in have:
                     out.append({"task_id": t.id, "what": "piece", "error": str(f.get("error") or "")[:500], "at": at, "kind": str(f.get("kind") or ""),
-                                "objective": str(f.get("objective") or "")})
+                                "objective": str(f.get("objective") or ""), "plan_item_id": f.get("plan_item_id")})
     out.sort(key=lambda x: x["task_id"], reverse=True)
     return out
 
@@ -967,6 +990,26 @@ def update(session_id: int, **fields: Any) -> dict[str, Any]:
         return session_json(s, row)
 
 
+def set_manual_task(session_id: int, item_id: str, done: bool) -> dict[str, Any]:
+    """Update one manual activity in the latest plan without replacing other tasks."""
+    if type(done) is not bool:
+        raise ValueError("done must be a boolean")
+    with db.session() as s:
+        s.execute(text("BEGIN IMMEDIATE"))
+        row = s.get(PrepSession, session_id)
+        if row is None:
+            raise KeyError(session_id)
+        items = list(row.plan or [])
+        index = next((i for i, item in enumerate(items) if isinstance(item, dict) and str(item.get("id")) == item_id), None)
+        if index is None:
+            raise KeyError(item_id)
+        if resolve_activity(s, row, items[index])["type"] not in ("intel", "experience", "external", "custom"):
+            raise ValueError("this task is marked complete by its activity")
+        items[index] = {**items[index], "done": done}
+        row.plan, row.updated_at = items, now()
+        return {"done": done}
+
+
 def research_state(session_id: int) -> str:
     """The state of the session's research (prep.RESEARCH_STATES) - what a running research looks at between its
     steps to see whether it was cancelled. KeyError: no such session."""
@@ -1020,6 +1063,8 @@ def delete(session_id: int) -> dict[str, Any]:
     """Delete a session and its sources, claims, material and practice answers; the work queued for it is cancelled. A
     confirmed experience written in it stays (the applicant's debrief, for later rounds) without the session; a draft
     that was never confirmed goes. Returns {deleted: true}. KeyError: no such session."""
+    from . import source_browser
+
     with db.session() as s:
         row = s.get(PrepSession, int(session_id))
         if row is None:
@@ -1032,6 +1077,9 @@ def delete(session_id: int) -> dict[str, Any]:
         for t in s.query(Task).filter(Task.kind.like("prep_%"), Task.status.in_(("queued", "held", "waiting_human"))):
             if t.ref in refs or t.ref.removesuffix(":convert") in refs or t.ref == f"prep:{sid}" or t.ref.startswith(f"prep:{sid}:"):
                 t.status, t.error, t.finished_at = "cancelled", "the preparation was deleted", now()
+        for card in s.query(Todo).filter(Todo.kind == "research_access", Todo.ref.startswith(f"prep:{sid}:source:"), Todo.status == "open"):
+            source_browser.close(card.id)
+            card.status, card.done_at = "dismissed", now()
         s.query(PrepExperience).filter(PrepExperience.id.in_(drafts)).delete(synchronize_session=False)
         s.query(PrepExperience).filter(PrepExperience.session_id == sid).update({"session_id": None}, synchronize_session=False)
         s.query(PrepAttempt).filter_by(session_id=sid).delete(synchronize_session=False)
@@ -1062,7 +1110,17 @@ def for_application(application_id: int) -> list[dict[str, Any]]:
 
 
 # --- what to do next, and the plan ticked by the work itself ----------------------------------------------------------
-AUTO_DONE = ("study", "practice", "mock", "checklist")       # activities the program ticks when their work is done
+AUTO_DONE = ("study", "motivation", "practice", "timed", "mock", "checklist")
+ACTIVITY_CONTENT = {"study": ("knowledge_module", "interview_guide", "company_brief"), "motivation": ("company_brief",),
+                    "practice": ("question_set",), "timed": ("question_set",), "mock": ("question_set",), "checklist": ("checklist",)}
+TIMED_ACTIVITIES = ("timed", "mock")
+LEGACY_ACTIVITIES = (
+    ("story", r"\bstar (?:story|stories|cards?)\b|故事卡|r[ée]cits? star"),
+    ("mock", r"\b(mock|timed|simulation)\b|计时|限时|模拟|chronom[ée]tr"),
+    ("checklist", r"\bcheck[ -]?list\b|检查清单|liste de v[ée]rification"),
+    ("motivation", r"\bwhy (?:join|work|this|our)|motivation|申请动机|为什么选择"),
+    ("intel", r"评估规则|测评规则|面试流程|assessment (?:rules|format)|r[èe]gles de l.[ée]valuation"),
+)
 SOON = timedelta(hours=24)                                   # a round this close: what is to be checked comes first
 
 
@@ -1072,7 +1130,68 @@ def activity_of(item: dict[str, Any]) -> dict[str, Any]:
     a = item.get("activity") if isinstance(item.get("activity"), dict) else None
     if a and a.get("type") in ACTIVITY_TYPES:
         return a
-    return {"type": "study", "artifact_id": item.get("artifact_id")} if item.get("artifact_id") else {"type": "custom", "artifact_id": None}
+    inferred = _title_activity(item)
+    return {"type": inferred or ("study" if item.get("artifact_id") else "custom"), "artifact_id": item.get("artifact_id")}
+
+
+def _title_activity(item: dict[str, Any]) -> str | None:
+    title = str(item.get("title") or "").casefold()
+    return next((kind for kind, pattern in LEGACY_ACTIVITIES if re.search(pattern, title)), None)
+
+
+def compatible(kind: str, piece: dict[str, Any]) -> bool:
+    if piece.get("ctype") not in ACTIVITY_CONTENT.get(kind, ()) or piece.get("schema_version") != 1:
+        return False
+    content = piece.get("content") or {}
+    if piece["ctype"] == "question_set":
+        return bool(content.get("question_keys")) and (kind not in TIMED_ACTIVITIES or bool((content.get("config") or {}).get("minutes")))
+    if piece["ctype"] == "checklist":
+        return bool(content.get("items"))
+    return bool(content.get("sections") or (piece["ctype"] == "interview_guide" and content.get("format")))
+
+
+def resolve_activity(s: Any, row: PrepSession, item: dict[str, Any]) -> dict[str, Any]:
+    """Resolve older plan links to the current piece and verify the activity can be performed with it."""
+    act = activity_of(item)
+    kind = act["type"]
+    ref = act.get("artifact_id") or item.get("artifact_id")
+    a = s.get(PrepArtifact, int(ref)) if str(ref or "").isdigit() else None
+    if a and not a.ctype and kind == "study" and (inferred := _title_activity(item)):
+        kind, act = inferred, {**act, "type": inferred}
+    required = ACTIVITY_CONTENT.get(kind)
+    out = {k: v for k, v in act.items() if k not in ("legacy_artifact_id", "content_type")}
+    out["artifact_id"] = None
+    if not required:
+        return out
+    out["content_type"] = required[0]
+    if a is None:
+        return out
+    cur = _current_of(s, a)
+    root = root_of(cur)
+    if cur.session_id != row.id and not cur.shared:
+        return out
+    if compatible(kind, {"ctype": cur.ctype, "schema_version": cur.schema_version, "content": cur.content}):
+        return {**act, "artifact_id": root}
+    if not cur.ctype and cur.session_id == row.id:
+        from .materials import KIND_CTYPE
+
+        if KIND_CTYPE.get(cur.kind) in required:
+            out["legacy_artifact_id"] = cur.id
+        if kind == "study" and KIND_CTYPE.get(cur.kind) in required:
+            return {**act, "artifact_id": root}
+    return out
+
+
+def resolved_plan(s: Any, row: PrepSession) -> list[dict[str, Any]]:
+    plan = []
+    for p in row.plan or []:
+        if not isinstance(p, dict):
+            continue
+        act = resolve_activity(s, row, p)
+        if act["type"] != "custom" or p.get("activity"):
+            p = {**p, "activity": act}
+        plan.append(p)
+    return plan
 
 
 def next_action(s: Any, row: PrepSession, *, due: datetime | None = None, date_only: bool = False, at: datetime | None = None) -> dict[str, Any]:
@@ -1108,9 +1227,9 @@ def next_action(s: Any, row: PrepSession, *, due: datetime | None = None, date_o
     if due is not None and due - at <= SOON:
         todo = [p for p in todo if activity_of(p)["type"] == "checklist"] + [p for p in todo if activity_of(p)["type"] != "checklist"]
     item = todo[0]
-    act = activity_of(item)
-    kind = act["type"] if act["type"] in AUTO_DONE else "plan"
-    out: dict[str, Any] = {"kind": kind, "plan_item_id": item.get("id"), "artifact_id": act.get("artifact_id") or item.get("artifact_id"),
+    act = resolve_activity(s, row, item)
+    kind = ("mock" if act["type"] in TIMED_ACTIVITIES else "study" if act["type"] == "motivation" else act["type"]) if act["type"] in AUTO_DONE else "plan"
+    out: dict[str, Any] = {"kind": kind, "plan_item_id": item.get("id"), "artifact_id": act.get("artifact_id"),
                            "minutes": int(item.get("minutes") or 0)}
     if kind in ("practice", "mock") and out["artifact_id"]:
         going = s.query(PrepPractice.id).filter_by(session_id=row.id, set_id=int(out["artifact_id"]), state="active",
@@ -1122,16 +1241,20 @@ def next_action(s: Any, row: PrepSession, *, due: datetime | None = None, date_o
 
 def _met(s: Any, row: PrepSession, prog: dict[str, Any], act: dict[str, Any]) -> bool:
     root = act.get("artifact_id")
-    if act["type"] == "study":
-        return bool(root) and bool((prog["study"].get(str(root)) or {}).get("done"))
+    if not root:
+        return False
+    if act["type"] in ("study", "motivation"):
+        return bool((prog["study"].get(str(root)) or {}).get("done"))
     if act["type"] == "checklist":
         return bool(root) and bool((prog["checklists"].get(str(root)) or {}).get("done"))
-    q = s.query(PrepPractice).filter_by(session_id=row.id, state="finished")
-    if root:
-        q = q.filter_by(set_id=int(root))
-    if act["type"] == "mock":
-        return q.filter_by(mode="mock").first() is not None
-    return any((p.result or {}).get("total") and (p.result or {}).get("answered") == (p.result or {}).get("total") for p in q)
+    q = s.query(PrepPractice).filter_by(session_id=row.id, state="finished", set_id=int(root))
+    from .questions import set_rows
+
+    ids = {p.id for p in set_rows(s, _current_of(s, s.get(PrepArtifact, root)))}
+    if act["type"] in TIMED_ACTIVITIES:
+        return any(p.seconds_allowed and ids and ids <= set(p.question_ids or []) for p in q.filter_by(mode="mock"))
+    return any(ids and ids <= set(p.question_ids or []) and (p.result or {}).get("answered") == (p.result or {}).get("total")
+               for p in q.filter_by(mode="learning"))
 
 
 def _sync(s: Any, row: PrepSession, root: int | None) -> bool:
@@ -1140,7 +1263,7 @@ def _sync(s: Any, row: PrepSession, root: int | None) -> bool:
     prog, plan, changed = progress_of(row), [], False
     for p in row.plan or []:
         if isinstance(p, dict) and not p.get("done"):
-            act = activity_of(p)
+            act = resolve_activity(s, row, p)
             if act["type"] in AUTO_DONE and (root is None or act.get("artifact_id") == root) and _met(s, row, prog, act):
                 p, changed = {**p, "done": True}, True
         plan.append(p)
@@ -1236,6 +1359,20 @@ def _store(s: Any, session_id: int, fields: dict[str, Any], replaces: Any, by: s
         raise KeyError(replaces)
     if old.session_id != session_id:
         raise ValueError("that piece is of another preparation")
+    if not old.current:
+        raise ValueError("this piece was updated while the new version was being prepared")
+    if not old.ctype:
+        sess = s.get(PrepSession, session_id)
+        plan = []
+        for p in sess.plan or []:
+            if isinstance(p, dict):
+                act = resolve_activity(s, sess, p)
+                if act.get("legacy_artifact_id") == old.id and fields["ctype"] in ACTIVITY_CONTENT.get(act["type"], ()):
+                    p = {**p, "activity": {k: v for k, v in act.items() if k not in ("legacy_artifact_id", "content_type")}}
+                    p["activity"]["artifact_id"] = root_of(old)
+            plan.append(p)
+        if plan != sess.plan:
+            sess.plan = plan
     # (the family keeps its kind: a Markdown piece turned typed stays one family, with the same root)
     return _new_version(s, old, by=by, revealed_at=None, **fields)
 
