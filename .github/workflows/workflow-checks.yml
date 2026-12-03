@@ -1,0 +1,40 @@
+# Two checks on a pull request that belong to how the project is worked on, not to the program:
+# the workflow's documents are consistent, and the title follows the commit convention.
+name: Workflow checks
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]      # "edited": a changed title is checked again
+
+permissions:
+  contents: read
+
+concurrency:
+  group: workflow-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The decision logs, the index made from them, the iterations' state and the links between documents
+  # (docs/workflow/WORKFLOW.md). The agents' own hooks run the same check; this covers edits made by hand.
+  lint-docs:
+    name: Workflow documents
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - run: node scripts/workflow/lint-docs.mjs
+
+  # Changes are merged by squash, so the title of the pull request becomes the commit on master, and no hook on
+  # anyone's computer ever sees it. The convention is `commit` in docs/governance/workflow.config.json.
+  pr-title:
+    name: Title of the pull request
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      # (through the environment, so that nothing written in a title is run as a command)
+      - run: node scripts/workflow/lint-commit.mjs --title "$PR_TITLE"
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}

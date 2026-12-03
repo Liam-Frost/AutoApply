@@ -1,0 +1,64 @@
+{
+  "language": "zh",
+  "adapters": [
+    "claude",
+    "codex",
+    "opencode",
+    "antigravity"
+  ],
+  "tiers": {
+    "C": [
+      ".github/workflows/**",
+      "changes/schema/**",
+      "changes/releases/**",
+      "scripts/release.py",
+      "backend/autoapply/release/**",
+      "LICENSE",
+      "backend/autoapply/agent/apply.md"
+    ]
+  },
+  "strictness": {
+    "check_stop": "remind"
+  },
+  "commit": {
+    "convention": "custom",
+    "pattern": "^(?:(feat|fix|docs|refactor|perf|test|build|ci|chore|revert)(\\([^()\\s][^()]*\\))?!?: \\S.*|Release (?:0|[1-9]\\d*)(?:\\.(?:0|[1-9]\\d*)){2}(?:(?:-rc\\.|[ab])(?:0|[1-9]\\d*))?)$",
+    "max_subject": 160
+  },
+  "delivery": {
+    "merge": "manual"
+  },
+  "review": {
+    "model": {}
+  },
+  "release": {
+    "mode": "ask",
+    "versioning": "project",
+    "commands": [
+      "uv run python scripts/release.py prepare --dry-run",
+      "uv run python scripts/release.py prepare --title-en \"...\" --title-zh \"...\" --title-fr \"...\" (titles and intro from the owner)",
+      "Open a pull request titled Release {version} with the files prepare wrote; the owner merges it once CI passes",
+      "uv run python scripts/release.py publish {version} (a dry run: it checks everything and prints the two git commands)",
+      "The owner runs: uv run python scripts/release.py publish {version} --yes"
+    ],
+    "verify": [
+      "uv run python scripts/release.py status",
+      "gh release view --repo Liam-Frost/AutoApply"
+    ]
+  },
+  "wip": {
+    "max_unreviewed_decisions": 10
+  },
+  "consolidate": {
+    "every_sessions": 5
+  },
+  "budgets": {
+    "agents_md_lines": 150,
+    "session_context_lines": 60
+  },
+  "smoke": [
+    "uv run --no-project --python 3.12 --with pyyaml==6.0.3 python scripts/release.py validate",
+    "uv run --no-project --python 3.12 --with pyyaml==6.0.3 python scripts/release.py generate --check",
+    "uv run pytest -q"
+  ]
+}

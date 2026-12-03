@@ -1,0 +1,30 @@
+# GitHub Actions 示例。需要的话复制到 .github/workflows/ 下。
+#
+# lint-docs 是兜底检查，覆盖 hook 看不到的修改：手动改动，以及没有 hook 的工具。
+#
+# pr-title 在仓库使用压缩合并时才重要：进入主干的那条提交用的是 PR 的标题，
+# 本地的提交 hook 永远看不到它，只有这里能检查。用合并提交或变基合并的仓库可以删掉这个任务。
+name: workflow-checks
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+jobs:
+  lint-docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node scripts/workflow/lint-docs.mjs
+  pr-title:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      # 标题通过环境变量传入，这样标题里的文字不会被当成命令执行。
+      - run: node scripts/workflow/lint-commit.mjs --title "$PR_TITLE"
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
