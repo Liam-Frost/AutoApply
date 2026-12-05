@@ -22,6 +22,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Request, Response,
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func
+from sqlalchemy.orm import joinedload
 
 # Windows takes file types from the registry, which does not know .mjs (the PDF viewer's worker) and on some
 # machines maps .js to text/plain; browsers refuse to run module scripts served that way.
@@ -1441,18 +1442,25 @@ def list_todos(status: str = "open") -> list[dict[str, Any]]:
                     r["mail_when"] = {k: when[k] for k in ("start", "all_day", "end", "said")}
                     own = _own_from_mail(s) if own is None else own
                     r["on_calendar"] = own.get(me.message_id)
-                near_ids = mail.candidates(me.company_guess) if me is not None else []
+                near_ids = mail.candidates(me.company_guess, include_related=True) if me is not None else []
                 near = bool(near_ids)
-                # the likeliest first - the posting's number in the mail, the employer, the title -, then the latest; of
-                # the employer's applications when it is known, else of every application that was sent
+                # Keep every submitted application available. Related employers and a known thread only change ordering.
                 text = f"{me.subject or ''}\n{me.summary or ''}" if me is not None else ""
-                order = mail.ranked(me.company_guess or "", me.subject or "", text, ids=near_ids or None) if me is not None else []
+                mail_title = ((me.recruitment_signal or {}).get("job_title") or me.subject or "") if me is not None else ""
+                thread_app = mail.of_thread(me.thread_id or "") if me is not None else None
+                order = mail.ranked(me.company_guess or "", mail_title, text, thread_application=thread_app) if me is not None else []
+                ids = [app_id for app_id, _ in order]
+                suggested = mail.match_stored(me, thread_application=thread_app) if me is not None and order else None
+                model_hint = (me.asks or {}).get("match_hint") if me is not None and me.linked_by != "user" else None
+                if suggested is None and model_hint in ids:
+                    ids.remove(model_hint)
+                    ids.insert(0, model_hint)
+                jobs_by_app = {a.id: a for a in s.query(Application).options(joinedload(Application.job)).filter(Application.id.in_(ids))} if ids else {}
                 r["candidates"] = [{"id": a.id, "label": f"{a.job.company} · {a.job.title}", "status": a.status,
                                     "site_status": ((a.evidence or {}).get("site_status") or {}).get("text", "")}
-                                   for a in (s.get(Application, i) for i, _ in order[:60]) if a is not None]
+                                   for a in (jobs_by_app[i] for i in ids if i in jobs_by_app)]
                 r["candidates_near"] = near
-                # (the first is offered as chosen when the mail says something about it: its number, its title)
-                r["suggested"] = order[0][0] if order and order[0][1] >= 0.5 else None
+                r["suggested"] = suggested if suggested in jobs_by_app else None
             # cards made before "blocked" existed: a sign-in card whose reason is not about signing in
             m = re.match(r"^\w+: (\w+) required", r["body"] or "")
             if r["kind"] in ("takeover", "login") and m and m.group(1) not in ("login", "captcha", "mfa", "account", "verification", "register") and j is not None:

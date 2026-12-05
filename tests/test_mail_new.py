@@ -256,17 +256,17 @@ def test_a_mail_is_not_about_an_application_that_did_not_exist_when_it_was_writt
         s.flush()
         old, new, by_hand, other = old.id, new.id, by_hand.id, other.id
     forty_days_ago = t - timedelta(days=40)
-    assert mail.match_application("Acme", "Engineer", forty_days_ago) == by_hand            # the last one sent before the mail - not the one made yesterday
+    assert mail.match_application("Acme", "Engineer", forty_days_ago) is None                # two identical titles already existed
     assert mail.match_application("Acme", "Engineer", t - timedelta(days=47)) == old         # only one of that name existed then
-    assert mail.match_application("Acme", "Engineer", t + timedelta(minutes=5)) == new       # a mail of now: the newest, as before
+    assert mail.match_application("Acme", "Engineer", t + timedelta(minutes=5)) is None      # recency cannot identify the posting
     assert mail.match_application("Acme", "Engineer", t - timedelta(days=70)) is None        # none existed: the applicant is asked
-    assert mail.match_application("Acme", "Engineer", None) == new                           # a mail that carries no date is not held to one
+    assert mail.match_application("Acme", "Engineer", None) is None
     # the posting's own number in the mail settles it, whatever the titles and dates say
     assert mail.match_application("Acme", "Engineer", t, "Regarding your application for requisition R03394 (Engineer)") == old
     assert mail.match_application("Acme", "", t, "Your application R05555-2 was received") == by_hand      # with a suffix after it
     assert mail.match_application("Acme", "", t, "Your application XR055551 was received") is None       # inside another number: not this one
     assert mail.match_application("Acme", "Engineer", t, "ref r04410.") == new
-    assert mail.match_application("Acme", "Engineer", t, "posting 7 of 12") == new           # a short number is in every mail: it names nothing
+    assert mail.match_application("Acme", "Engineer", t, "posting 7 of 12") is None          # a short number is in every mail: it names nothing
 
 
 def test_what_the_applicant_said_a_mail_is_about_is_not_changed_by_what_the_program_finds_later(app_env, monkeypatch):
