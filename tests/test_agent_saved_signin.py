@@ -1,0 +1,83 @@
+"""Local browser regressions for a saved password at an application login handoff."""
+from __future__ import annotations
+
+import pytest
+
+from autoapply import auth, browser, sites
+from autoapply.agent.hands import Hands
+from autoapply.agent.run import Desk
+from autoapply.agent.signin import account_for_page
+
+SOURCE = "eightfold:example"
+POSTING_HOST = "example.eightfold.ai"
+LOGIN_HOST = "example.wd5.myworkdayjobs.com"
+URL = f"https://{LOGIN_HOST}/en-US/External/login"
+EMAIL = "candidate@example.test"
+PASSWORD = "mock-password-for-tests"
+
+FORM = """<form method="post" onsubmit="window.attempts.push([email.value, pw.value]); return false">
+    <label for="email">Email</label><input id="email" type="email" value="{email}">
+    <label for="pw">Password</label><input id="pw" name="password" type="password" autocomplete="{autocomplete}">
+    <button type="submit" {action}>Sign In</button>
+    </form><script>window.attempts = [];</script>"""
+
+DIALOG = """<header><button onclick="window.outerClicks++">Sign In</button></header>
+    <div role="dialog"><input id="email" aria-label="Email Address" value="{email}">
+    <input id="pw" type="password" autocomplete="{autocomplete}">
+    <button {action} onclick="window.attempts.push([email.value, pw.value])">Sign In</button></div>
+    <script>window.attempts = []; window.outerClicks = 0;</script>"""
+
+
+@pytest.mark.parametrize("tool", ["handoff", "report"])
+def test_cross_host_handoff_tries_the_legacy_stored_password_once(app_env, tmp_path, tool):
+    auth.upsert_account(SOURCE, host=LOGIN_HOST, email=EMAIL, password=PASSWORD, status="ok")
+    with browser.open_page(None, backend="playwright") as page:
+        html = DIALOG if tool == "handoff" else FORM
+        page.route(URL, lambda route: route.fulfill(
+            content_type="text/html", body=html.format(email="", autocomplete="current-password", action="")))
+        page.goto(URL)
+        desk = Desk(tmp_path / "attempt", Hands(page), site=SOURCE, mode="prepare", home=POSTING_HOST, login="other@example.test")
+        assert LOGIN_HOST in desk.account()
+        if tool == "handoff":
+            answer = desk.sign_in_by_hand("The posting site password will not work here.")
+        else:
+            answer = desk.report("needs_you", "The applicant must sign in.")
+        assert "tried the saved" in answer and PASSWORD not in answer
+        assert page.evaluate("window.attempts") == [[EMAIL, PASSWORD]]
+        assert page.evaluate("window.outerClicks || 0") == 0
+        assert not desk.waiting and not desk.reported
+        assert page.locator("#pw").input_value() == ""
+        desk.sign_in_by_hand("The posting site password will not work here.")
+        assert desk.waiting and "posting site" not in desk.waiting
+        assert page.evaluate("window.attempts.length") == 1
+        assert PASSWORD not in (desk.folder / "journal.jsonl").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(("email", "autocomplete", "action"), [
+    ("different@example.test", "current-password", ""),
+    ("", "new-password", ""),
+    ("", "current-password", 'formaction="https://other.example.test/login"'),
+])
+def test_ambiguous_or_untrusted_form_stays_with_applicant(app_env, tmp_path, email, autocomplete, action):
+    auth.upsert_account(SOURCE, host=LOGIN_HOST, email=EMAIL, password=PASSWORD, status="ok")
+    with browser.open_page(None, backend="playwright") as page:
+        page.route(URL, lambda route: route.fulfill(
+            content_type="text/html", body=FORM.format(email=email, autocomplete=autocomplete, action=action)))
+        page.goto(URL)
+        desk = Desk(tmp_path / "attempt", Hands(page), site=SOURCE, mode="send", home=POSTING_HOST)
+        desk.sign_in_by_hand("Please sign in.")
+        assert desk.waiting
+        assert page.evaluate("window.attempts.length") == 0
+        assert page.locator("#pw").input_value() == ""
+
+
+def test_credential_routing_requires_the_employers_exact_recorded_login_host(app_env):
+    destination = sites.key_of(URL)
+    auth.upsert_account(destination, host=LOGIN_HOST, email=EMAIL, password=PASSWORD, status="ok")
+    assert account_for_page(SOURCE, POSTING_HOST, URL) is None
+    sites.set_fact(SOURCE, "sign_in_hosts", [LOGIN_HOST])
+    assert account_for_page(SOURCE, POSTING_HOST, URL) == (destination, EMAIL, f"https://{LOGIN_HOST}")
+    assert account_for_page(SOURCE, POSTING_HOST, URL.replace("example.wd5", "sibling.wd5")) is None
+    assert account_for_page(SOURCE, POSTING_HOST, URL.replace("https://", "http://")) is None
+    auth.upsert_account(SOURCE, host=LOGIN_HOST, status="register")
+    assert account_for_page(SOURCE, POSTING_HOST, URL) is None

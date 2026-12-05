@@ -22,6 +22,9 @@ a value that did not take, a list that opened somewhere else, an error under a f
 3. **Passwords are not yours to see or type.** `type_password` puts the applicant's password for this site into the
    box you point at (registering: it makes one up to the rules you read on the page and pass on - how long, which
    punctuation). A sign-in you have no stored password for and cannot register is theirs: `sign_in_by_hand`.
+   The posting and sign-in can be on different hosts. Use the recorded login host in `account` to identify where the
+   saved password belongs. Before a handoff, the program may try the saved sign-in on that host. If it does, read the
+   result and continue from there without pressing Sign In again.
    What a site asks to make sure of the person, at any point - registering, signing in, going on with an application,
    "confirm your identity" - you carry through as far as it is yours:
    - a code or a link **sent by e-mail** is in the applicant's mailbox, which you can read: `mail`. Read the code and

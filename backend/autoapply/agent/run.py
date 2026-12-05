@@ -145,6 +145,8 @@ class Desk:
         self.human_seconds = 0.0
         self.upgrade_checkpoint = False
         self.sending_started = False
+        self.password_attempted = False
+        self.automatic_sign_in = False
         self.on_checkpoint = None
         self.email_delivery = False
         self.mail_out: Any = None        # (to, cc, subject, body, files) -> {"id", "sent", "why"}: the program's outbox, for this application (work.py)
@@ -419,8 +421,9 @@ class Desk:
             return (f"The applicant asked for a NEW account on this site, made with {acct['login_email']}: the account made here before could not be "
                     "signed into, and they gave it up. Register (type_password with new=true) with that address; do not sign in with another. "
                     "If the site says this address is already registered, that is theirs to deal with: sign_in_by_hand.")
+        host = str(acct.get("host") or "")
         return (f"Account on record: login name {acct['login_email'] or self.login or '(not recorded)'}; password {'stored' if acct['has_password'] else 'NOT stored'}; "
-                f"status {acct['status']}.") + via
+                f"status {acct['status']}." + (f" Recorded login host: {host}." if host else "")) + via
 
     def type_password(self, ref: str, then_click: str = "", new: bool = False, length: int = 20, symbols: str = "!@#$%^&*") -> str:
         """The applicant's password for this site, typed by the program into the box ``ref``; then ``then_click`` is
@@ -435,6 +438,8 @@ class Desk:
         if at["type"] != "password" and not at.get("secret"):
             raise PermissionError(f"[{ref}] is not a password box")
         here = self._host()
+        if self.automatic_sign_in:
+            return "The program already tried the saved sign-in in this run. Read the result or hand the login over."
         if new:
             pw = secrets.generate_password(max(8, min(int(length or 20), 64)), symbols="".join(c for c in str(symbols) if not c.isalnum() and not c.isspace())[:16])
             self._belongs_here(here)      # an account is being made on this address: its password belongs here from now on
@@ -463,6 +468,7 @@ class Desk:
         # count, at the site, as a wrong one. (An ordinary browser that knows a password for the page opens its own
         # list over the form when the box is clicked; the first click after that closes the list and presses nothing.)
         before = self._face(page)
+        self.password_attempted = True
         said = self.hands.click(ref=then_click)
         went = self._moved(page, before)
         how = ""
@@ -915,16 +921,33 @@ class Desk:
         sites.set_fact(sites.account(self.site), "sso_offered", offered)
 
     def sign_in_by_hand(self, why: str) -> str:
+        if self._try_saved_sign_in():
+            return "The program tried the saved password on the recorded login host. The window is still yours: read the result and continue if signed in. If it still needs the applicant, hand it over again without another password attempt."
         self._offered_here()
-        self.waiting = str(why)[:600]
+        from ..say import say as T
+
+        self.waiting = (T("server.humanize.couldntSignInAutomatically") if self.automatic_sign_in else str(why))[:600]
         self.write("needs_applicant", why=self.waiting, url=self.hands.page.url)
         return "The window is the applicant's from here. This run is over: call report with outcome needs_you, saying what you had done up to here."
+
+    def _try_saved_sign_in(self) -> bool:
+        if (self.mode not in ("auto", "send", "prepare", "hand_over") or self.sending_started
+                or self.waiting or self.need or self.password_attempted):
+            return False
+        from . import signin
+
+        self.automatic_sign_in = signin.try_saved(self)
+        return self.automatic_sign_in
 
     # --- the end ---------------------------------------------------------------------------------------------------
     def report(self, outcome: str, summary: str, answers: list[dict[str, Any]] | None = None, files: list[dict[str, Any]] | None = None,
                open: list[str] | None = None, confirmation: dict[str, Any] | None = None, sent: bool = False, not_sent: str = "") -> str:  # noqa: A002
         if outcome not in OUTCOMES:
             raise ValueError(f"outcome is one of {OUTCOMES}")
+        if outcome == "needs_you" and self._try_saved_sign_in():
+            return "The program tried the saved sign-in. Read the page again before reporting or handing it over."
+        if outcome == "needs_you" and self.automatic_sign_in and self.waiting:
+            summary = self.waiting
         if outcome == "submitted" and not (confirmation and str(confirmation.get('words') or '').strip() and str(confirmation.get('ties_to_posting') or '').strip()):
             raise ValueError("an application that went out is reported with its confirmation: the page's own words, its address, and what ties it to this posting")
         try:
@@ -1029,8 +1052,8 @@ class Desk:
                                        "that refuses or breaks in this one: a page that says access is forbidden or restricted, an endless check, a form that will not "
                                        "load - while nothing says the posting itself is gone. Ends this run; the next begins at once.", spec(["why"], why=s), self.change_browser),
             llm.Tool("sign_in_by_hand", "Hand the sign-in to the applicant: a site whose password is not stored and that you cannot register on, a sign-in that is another "
-                                        "service's own. They sign in once in a window of their own and the session is kept. Ends this run; the next one goes on from "
-                                        "here. (A code, a CAPTCHA, a confirmation on their phone are not this: ask_code, wait_for_applicant.)", spec(["why"], why=s), self.sign_in_by_hand),
+                                        "service's own. If the program tries a saved sign-in first, read the result and continue. Otherwise the applicant signs in once and "
+                                        "the next run uses that session. (A code, a CAPTCHA, or phone approval: ask_code, wait_for_applicant.)", spec(["why"], why=s), self.sign_in_by_hand),
             llm.Tool("report", "End the run. outcome: ready (everything is in, one press from sending, not sent) | submitted (it went out: give the confirmation) | "
                                "needs_you (only the applicant can go on) | cannot (say why, and what the page shows) | gone (the posting itself is no longer there: the "
                                "employer has taken it down or closed it - say what the page says and where else on their site you looked; the program takes it "
