@@ -7,12 +7,13 @@ from __future__ import annotations
 from datetime import datetime
 
 
-def _sent(company: str, title: str, sid: str, when: datetime) -> int:
+def _sent(company: str, title: str, sid: str, when: datetime, *, term: str = "") -> int:
     from autoapply import db
     from autoapply.models import Application, Job
 
     with db.session() as s:
-        j = Job(source="pdportal", source_id=sid, company=company, title=title, apply_url=f"https://jobs.example/{sid}", jd_text="x" * 300)
+        j = Job(source="pdportal", source_id=sid, company=company, title=title, term=term,
+                apply_url=f"https://jobs.example/{sid}", jd_text="x" * 300)
         s.add(j)
         s.flush()
         a = Application(job_id=j.id, status="submitted", submitted_at=when)
@@ -77,3 +78,145 @@ def test_a_cancellation_placed_again_at_start_does_not_call_off_a_newer_invitati
     with db.session() as s:
         assert s.get(Application, app_id).status == "interview"                                # the newer invitation stands
         assert s.query(MailEvent).filter_by(message_id="m-old").one().application_id == app_id  # (kept on it, as read)
+
+
+def test_employer_expansion_and_exact_short_title_match_the_right_employer(app_env):
+    from autoapply import mail
+
+    when = datetime(2027, 1, 8)
+    sent = datetime(2026, 12, 4)
+    title = "Programmer Analyst Co-op"
+    target = _sent("UCP Information Technology", title, "700001", sent, term="Winter 2027")
+    other = _sent("Fictional Institute", title, "700002", sent, term="Winter 2027")
+    subject = f"{title} (Winter 2027) - Interview Invite"
+    for company in ("The University of Central Prairie", "U.C.P.", "University of Central Prairie IT", "UCP IT"):
+        assert mail.match_recruitment_application(company, subject, when, subject) == target
+        assert mail.candidates(company) == [target]
+    assert mail.match_application("Fictional Institute", title, when) == other
+    assert mail.match_recruitment_application("", title, when, subject) is None
+    assert mail.match_recruitment_application("Fictional Institute", title, when, "Requisition 700001") is None
+
+
+def test_an_acronym_plus_a_brand_is_not_another_employer_with_those_initials(app_env):
+    from autoapply import mail
+
+    title = "Full-Stack Developer"
+    target = _sent("NAC Yukon", title, "700007", datetime(2026, 11, 4))
+    when = datetime(2027, 1, 8)
+    assert mail.candidates("NY Power") == []
+    assert mail.match_recruitment_application("NY Power", title, when, "Interview", thread_application=target) is None
+
+
+def test_exact_short_title_has_its_own_evidence_and_ties_need_disambiguation(app_env):
+    from fastapi.testclient import TestClient
+
+    from autoapply import db, mail
+    from autoapply.api.main import app
+    from autoapply.models import MailEvent
+
+    when = datetime(2027, 1, 8)
+    title = "Programmer Analyst Co-op"
+    company = "Fictional Employer"
+    winter = _sent(company, title, "700003", datetime(2026, 11, 4), term="Winter 2027")
+    assert mail.match_recruitment_application("", title, when, "Interview") == winter
+    assert mail.match_recruitment_application("Unrelated Company", title, when, "Interview") is None
+    summer = _sent(company, title, "700004", datetime(2026, 12, 4), term="Summer 2027")
+    assert mail.match_recruitment_application(company, title, when, "Interview") is None
+    assert mail.match_application(company, title, when) is None
+    assert mail.match_recruitment_application(company, title, when, "Interview", thread_application=winter) == winter
+    assert mail.match_recruitment_application(company, title, when, "Interview for Summer 2027", thread_application=winter) is None
+    assert mail.match_recruitment_application(company, title, when, "Interview for Summer 2027") == summer
+    assert mail.match_recruitment_application(company, title, when, "Interview for requisition 700003") == winter
+    assert mail.match_recruitment_application(company, title, when, "700003 and 700004") is None
+    assert mail.match_recruitment_application(company, "Financial Analyst Co-op", when, "Interview") is None
+
+    with db.session() as s:
+        s.add(MailEvent(message_id="ambiguous-title", subject=title, category="interview", company_guess=company, received_at=when))
+    mail.ask_which("ambiguous-title", title, "interview", "new", "Interview", push=False)
+    card = next(t for t in TestClient(app).get("/api/todos").json() if t["kind"] == "mail_unmatched")
+    assert card["suggested"] is None
+    assert {c["id"] for c in card["candidates"]} == {winter, summer}
+
+
+def test_old_messages_do_not_follow_a_thread_across_requisitions(app_env):
+    from autoapply import db, mail
+    from autoapply.models import MailEvent
+
+    company = "Fictional Employer"
+    title = "Programmer Analyst Co-op"
+    sent, received = datetime(2026, 12, 4), datetime(2027, 1, 8)
+    first = _sent(company, title, "700005", sent)
+    _sent(company, title, "700006", sent)
+    with db.session() as s:
+        s.add_all([MailEvent(message_id=mid, subject=subject, company_guess=company, category="interview", received_at=received,
+                             thread_id="thread") for mid, subject in (("current", "Interview invitation"), ("other", "Interview for requisition 700006"))])
+    mail.link("current", [first])
+    with db.session() as s:
+        assert s.query(MailEvent).filter_by(message_id="other").one().application_id is None
+
+
+def test_parent_and_provider_mail_lists_subsidiary_beyond_sixty_choices(app_env):
+    from fastapi.testclient import TestClient
+
+    from autoapply import db, mail
+    from autoapply.api.main import app
+    from autoapply.models import Application, Job, MailEvent
+
+    target = _sent("Powertech Labs Inc.", "Systems Developer Co-op", "701001", datetime(2026, 10, 1))
+    parent = _sent("BC Hydro", "Grid Designer", "701002", datetime(2026, 11, 1))
+    with db.session() as s:
+        for i in range(65):
+            posting = Job(source="manual", source_id=f"unrelated-{i}", company="Other Employer", title="Other Role")
+            s.add(posting)
+            s.flush()
+            s.add(Application(job_id=posting.id, status="submitted", submitted_at=datetime(2026, 11, 1)))
+        for mid, sender in (("parent", "recruiting@parent.example"), ("provider", "screening@provider.example")):
+            s.add(MailEvent(message_id=mid, company_guess="BC Hydro", sender=sender, subject="Pre-employment testing",
+                            received_at=datetime(2026, 11, 28), category="info_request"))
+    for mid in ("parent", "provider"):
+        mail.ask_which(mid, "Pre-employment testing", "info_request", "new", "Screening", push=False)
+    cards = [t for t in TestClient(app).get("/api/todos").json() if t["kind"] == "mail_unmatched"]
+    assert len(cards) == 2
+    for card in cards:
+        assert len(card["candidates"]) == 67
+        assert [c["id"] for c in card["candidates"][:2]] == [parent, target]
+        assert card["suggested"] is None
+    when = datetime(2026, 11, 28)
+    assert mail.match_recruitment_application("BC Hydro", "", when, "Pre-employment testing", thread_application=target) == target
+    assert mail.match_recruitment_application("BC Hydro", "Systems Developer Co-op", when, "Interview") == target
+    assert mail.match_recruitment_application("BC Hydro", "", when, "Requisition 701001") == target
+
+
+def test_small_model_can_suggest_an_unresolved_mail_without_applying_it(app_env, monkeypatch):
+    from datetime import timezone
+
+    from fastapi.testclient import TestClient
+
+    from autoapply import db, mail, mailbox
+    from autoapply.api.main import app
+    from autoapply.models import Application, MailEvent
+
+    target = _sent("Fictional Labs", "Systems Developer Co-op", "710001", datetime(2026, 10, 1))
+    _sent("Unrelated Employer", "Engineer Co-op", "710002", datetime(2026, 11, 1))
+    quote = "The lab's software team asked us to book your screening"
+    msg = mailbox.Message("match-hint", "screening@provider.example", "Arrange a screening", quote,
+                          datetime(2026, 11, 28, tzinfo=timezone.utc), "")
+    monkeypatch.setattr(mailbox, "fetch", lambda *a, **kw: [msg])
+    monkeypatch.setattr(mail, "triage", lambda *a: {
+        "category": "info_request", "company": "Fictional Screening Provider", "job_title": "", "summary": "Screening",
+    })
+
+    def infer(prompt, schema, **options):
+        assert options["small"] and quote in prompt and "Fictional Labs" in prompt
+        return {"application_id": target, "evidence": f'"{quote}"'}
+
+    monkeypatch.setattr(mail.llm, "json", infer)
+    assert mail.track()["unmatched"] == 1
+    with db.session() as s:
+        entry = s.query(MailEvent).filter_by(message_id="match-hint").one()
+        assert entry.application_id is None and entry.asks["match_hint"] == target
+        assert s.get(Application, target).status == "submitted"
+    card = next(t for t in TestClient(app).get("/api/todos").json() if t["kind"] == "mail_unmatched")
+    assert card["candidates"][0]["id"] == target and card["suggested"] is None
+    monkeypatch.setattr(mail.llm, "json", lambda *a, **kw: {"application_id": target, "evidence": "The model invented this quote"})
+    assert mail.model_match_hint("", "", msg.subject, quote, msg.date) is None
