@@ -306,6 +306,23 @@ def test_rejected_refresh_grant_requires_new_consent(app_env, monkeypatch):
     with pytest.raises(mail.GmailReconnect):
         mail._service()
     assert mail.status()["reconnect"] and not mail.status()["authorized"]
+    # The applicant is told, once - whoever found it. (The background reading of the mailbox only noted "skipped": no
+    # confirmation and no invitation was read any more, and nothing said so until an application needed the mailbox.)
+    from autoapply import notify
+    from autoapply.models import Todo
+
+    def cards():
+        with db.session() as s:
+            return [(c.kind, c.ref, c.status) for c in s.query(Todo).filter_by(ref="config:gmail")]
+
+    assert cards() == [("config", "config:gmail", "open")]
+    with pytest.raises(mail.GmailReconnect):          # the next look, two minutes later: the same card, not another
+        mail._service()
+    assert len(cards()) == 1
+    notify.close_todos("config", "config:gmail")      # put away by them: it is not put back by every look after that
+    with pytest.raises(mail.GmailReconnect):
+        mail._service()
+    assert [c[2] for c in cards()] != ["open"] and len(cards()) == 1
 
 
 def test_gmail_is_read_through_the_proxy_the_setting_says_and_no_answer_says_so(app_env, monkeypatch):

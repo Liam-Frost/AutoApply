@@ -155,7 +155,19 @@ def _service():
         except RefreshError as exc:
             if not any(isinstance(arg, dict) and arg.get("error") == "invalid_grant" for arg in exc.args):
                 raise
+            first = not db.get_setting("mail.gmail_reconnect")
             db.set_setting("mail.gmail_reconnect", True)
+            if first:
+                # Said once, when it is found - whoever finds it. The mailbox is read in the background every couple of
+                # minutes, and that pass only noted "skipped": nothing told the applicant that confirmations and
+                # invitations were no longer being read, until an application happened to need the mailbox.
+                # (Once: a card they put away is not put back every two minutes; the settings page keeps saying it.)
+                try:
+                    from . import notify
+
+                    notify.add_todo("config", T("server.mail.authorizeGmailAgain"), body=T("server.mail.googleHasRejectedThe"), ref="config:gmail")
+                except Exception:  # noqa: BLE001 - telling them must not be what stops the caller from learning why
+                    log.exception("could not tell the applicant that Gmail has to be authorized again")
             raise GmailReconnect(T("server.mail.theGmailAuthorizationHas")) from exc
         secrets.put(secrets.GMAIL_TOKEN, creds.to_json())
     # (the proxy as the setting says, for every connection: httplib2 alone would only look at HTTPS_PROXY - net.httplib2_proxy)
