@@ -635,6 +635,7 @@ def settle(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
             was_auto = mode == "auto"
             app.auto_approved = int(was_auto)
         _sent(app_id, title, conf, was_auto)
+        _sign_in_not_needed(site)
         return {"status": "submitted", "steps": result.steps, "seconds": result.seconds}
     if _was_sending(folder, began):
         # the run said it was about to send, and did not say what came of it: the application may be out
@@ -784,44 +785,71 @@ def _sent(app_id: int, title: str, conf: dict[str, Any], was_auto: bool) -> None
     notify.send("task_result", messages.submitted(title, evidence=str(conf.get("words") or ""), auto=was_auto, note=""), ref=f"application:{app_id}")
 
 
-def _same_form(app_id: int) -> bool:
+def _sign_in_not_needed(site: str) -> None:
+    """The application went out. A card that asks the applicant to sign in on this site, put up by a run that could
+    not, is closed when no task waits for that sign-in any more: it went on asking after both applications it was
+    for had been sent."""
+    from .. import sites
+    from ..models import Task
+
+    ref = f"account:{sites.account(site)}"
+    with db.session() as s:
+        if any(str((t.payload or {}).get("waits_for") or "") == ref for t in s.query(Task).filter(Task.status.in_(("queued", "running", "waiting_human", "held")))):
+            return
+    for kind in ("takeover", "login"):
+        notify.close_todos(kind, ref)
+
+
+def _forms(a: Application) -> set[str]:
+    """The addresses this application's form has been found at, over all its records (not a site's front page). A run
+    that never opened the form reports the posting's own page: that is one of them too, and does no harm - two
+    applications are taken for one only where they name the same address, and a posting's page is another posting's
+    form only when it really is its form (a board whose posting address is the application form itself)."""
+    from .. import discover
+
+    found = {discover.norm_url(str((d.schema or {}).get("url") or "")) for d in a.drafts}
+    return {u for u in found if u and "/" in u}
+
+
+def same_forms(only: int | None = None) -> list[int]:
     """Two postings of one employer under one title whose applications are made on the very same form are one
     opening (an employer's site that lists it under two numbers, a parent company that lists its subsidiary's): one
     application is kept - the one that is out, else the approved one, else the earlier - and the other is set aside as
-    another listing of it. True when the one set aside is this one."""
+    another listing of it. Looked at over every open application (``only``: the pairs this one is in), so that two
+    that are already there are found without either of them being run again. Returns the applications set aside."""
     from .. import discover
     from ..models import RANK
 
-    def form(a: Application) -> str:
-        url = discover.norm_url(str((a.drafts[-1].schema or {}).get("url") or "")) if a.drafts else ""
-        return url if "/" in url else ""      # (a site's front page is not a form)
-
-    def same_opening(a: Application, b: Application) -> bool:
-        return (a.job is not None and b.job is not None and discover.norm_company(a.job.company) == discover.norm_company(b.job.company)
-                and discover.norm_title(a.job.title) == discover.norm_title(b.job.title))
-
-    aside = None
+    aside: list[int] = []
     with db.session() as s:
-        app = s.get(Application, app_id)
-        if app is None or app.status == "withdrawn" or not form(app):
-            return False
-        for other in s.query(Application).filter(Application.id != app_id, Application.status != "withdrawn").order_by(Application.id):
-            if form(other) != form(app) or not same_opening(app, other):
-                continue
-            rank = lambda a: (a.status in SENT or a.status == UNKNOWN, any(d.review_status == "approved" for d in a.drafts), RANK.get(a.status, 0) > 0, -a.id)  # noqa: E731
-            keep, drop = (app, other) if rank(app) > rank(other) else (other, app)
-            if drop.status in SENT or drop.status == UNKNOWN:
-                continue                                   # both are out: nothing to set aside
-            lifecycle.move(drop, "withdrawn", source="run")
-            drop.last_event = T("server.agent.work.sameFormAs", p0=f"{keep.job.company} · {keep.job.title}", p1=str(keep.job.source_id or keep.job.id))[:500]
-            if drop.job is not None:
+        apps = [a for a in s.query(Application).filter(Application.status != "withdrawn").order_by(Application.id) if a.job is not None and a.drafts]
+        forms = {a.id: _forms(a) for a in apps}
+        rank = lambda a: (a.status in SENT or a.status == UNKNOWN, any(d.review_status == "approved" for d in a.drafts), RANK.get(a.status, 0) > 0, -a.id)  # noqa: E731
+        gone: set[int] = set()
+        for i, one in enumerate(apps):
+            for two in apps[i + 1:]:
+                if one.id in gone or two.id in gone or (only is not None and only not in (one.id, two.id)):
+                    continue
+                if not (forms[one.id] & forms[two.id]):
+                    continue
+                if (discover.norm_company(one.job.company), discover.norm_title(one.job.title)) != (discover.norm_company(two.job.company), discover.norm_title(two.job.title)):
+                    continue      # (one form for every opening of an employer: other titles are other applications)
+                keep, drop = (one, two) if rank(one) > rank(two) else (two, one)
+                if drop.status in SENT or drop.status == UNKNOWN:
+                    continue                                   # both are out: nothing to set aside
+                lifecycle.move(drop, "withdrawn", source="run")
+                drop.last_event = T("server.agent.work.sameFormAs", p0=f"{keep.job.company} · {keep.job.title}", p1=str(keep.job.source_id or keep.job.id))[:500]
                 drop.job.duplicate_of = keep.job_id
-            aside = drop.id
-            break
-    if aside is None:
-        return False
-    lifecycle.withdraw(aside)      # (what waited for it - cards, queued work, a record to approve - is closed)
-    return aside == app_id
+                gone.add(drop.id)
+                aside.append(drop.id)
+    for app_id in aside:
+        lifecycle.withdraw(app_id)      # (what waited for it - cards, queued work, a record to approve - is closed)
+    return aside
+
+
+def _same_form(app_id: int) -> bool:
+    """Is this application another listing of one that is kept (same_forms)? It is set aside if so."""
+    return app_id in same_forms(only=app_id)
 
 
 PRESSES = 3      # presses that got no answer, one run after another, before the applicant is asked to look

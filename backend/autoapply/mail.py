@@ -24,7 +24,7 @@ from sqlalchemy import text
 
 from . import db, lifecycle, llm, mail_recruitment, messages, notify, secrets
 from . import prompts
-from .mail_identity import hiring_terms, recruiting_parent, role_title, same_employer as _same_company
+from .mail_identity import hiring_terms, names_in_address, recruiting_parent, role_title, same_employer as _same_company
 from .models import RANK, SENT, UNKNOWN, Application, Job, MailEvent, RecruitmentRound  # noqa: F401  (RANK: how far along; a mail never moves an application backwards by itself)
 
 log = logging.getLogger("autoapply.mail")
@@ -1044,13 +1044,26 @@ class _MailMatch:
     term_conflict: bool
 
 
+def made_to(application: Application) -> set[str]:
+    """The names this application was really made to, read from where its form was (mail_identity.names_in_address):
+    the confirmation's address and the addresses its records name. A posting filed under a parent company's name and
+    applied for on the subsidiary's form is the subsidiary's to its mail."""
+    urls = [str((application.evidence or {}).get("url") or "")] + [str((d.schema or {}).get("url") or "") for d in application.drafts]
+    own = names_in_address(application.job.apply_url or "") if application.job is not None else set()
+    return {n for u in urls for n in names_in_address(u)} - own
+
+
+def _employer_of(application: Application, company: str) -> bool:
+    return _same_company(company, application.job.company) or any(_same_company(company, name) for name in made_to(application))
+
+
 def _fit(application: Application, company: str, title: tuple[str, ...], text: str, terms: set[tuple[str, str]]) -> _MailMatch:
     job = application.job
     job_title = role_title(job.title)
     words = set(job_title) - GENERIC
     job_terms = hiring_terms(job.title) | hiring_terms(job.term)
     number = any(re.search(r"(?<![a-z0-9])" + re.escape(n.lower()) + r"(?![a-z0-9])", text) for n in _numbers(job))
-    return _MailMatch(application, number, _same_company(company, job.company), recruiting_parent(company, job.company), bool(title and title == job_title),
+    return _MailMatch(application, number, _employer_of(application, company), recruiting_parent(company, job.company), bool(title and title == job_title),
                       len(words.intersection(title)) / len(words) if words else 0.0, len(words),
                       bool(terms and job_terms and not terms.intersection(job_terms)))
 
@@ -1082,6 +1095,8 @@ def _match_mail(company: str, title: str, received: datetime | None, text: str, 
         matches = []
         known = False
         for application in s.query(Application).join(Job):
+            if application.status == "withdrawn" and application.job.duplicate_of is not None:
+                continue      # (another listing of an opening that is applied for under its other posting: its mail is that one's)
             sent = _was_sent(application)
             fit = _fit(application, company, role, lower, terms)
             known |= fit.employer
@@ -1178,6 +1193,8 @@ def model_match_hint(company: str, title: str, subject: str, latest: str, receiv
                 continue
             options[app_id] = {"id": app_id, "employer": job.company, "title": job.title, "term": job.term,
                                "location": job.location, "references": _numbers(job)}
+            if made_to(a):      # (where the form really was: a subsidiary's own board under a parent's posting)
+                options[app_id]["applied_on_the_form_of"] = sorted(made_to(a))
             if len(options) == 160:
                 break
         history: dict[int, set[str]] = {}

@@ -140,7 +140,12 @@ class Desk:
         self.on_hand = on_hand           # called when the window is given to the applicant: the program tells them
         self.home = home.lower()         # the host of the posting: where this site is
         self.answers = dict(answers or {})
-        self.asked: list[dict[str, Any]] = []
+        # The questions to the applicant that are still open belong to the application, not to the run that asked
+        # them. They were kept only in the run's own memory: a later run knew from the journal that they had been
+        # asked, did not ask again, and reported a record with no question in it - the applicant was told "three
+        # questions wait for your answer" on a page that had nothing to answer. What an earlier run asked and nobody
+        # has answered since is this run's too: it is in the record it reports, and it stands in the way of sending.
+        self.asked: list[dict[str, Any]] = self._still_open()
         self.reported: dict[str, Any] | None = None
         self.human_seconds = 0.0
         self.upgrade_checkpoint = False
@@ -361,11 +366,24 @@ class Desk:
         return brief.about(about) or f"nothing is written down about {about!r}."
 
     # --- the applicant ---------------------------------------------------------------------------------------------
+    def _still_open(self) -> list[dict[str, Any]]:
+        """What earlier runs of this application asked (questions.json) and the applicant has not answered since."""
+        try:
+            kept = json.loads((self.folder / "questions.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        answered = {" ".join(str(k).split()).lower() for k in self.answers}
+        return [q for q in kept if isinstance(q, dict) and str(q.get("question") or "").strip()
+                and " ".join(str(q["question"]).split()).lower() not in answered]
+
     def ask(self, question: str, about: str = "applicant", options: list[str] | None = None, why: str = "", suggest: str = "") -> str:
         q = " ".join(str(question).split())
         for known, answer in self.answers.items():
             if " ".join(known.split()).lower() == q.lower():
                 return f"The applicant answered this before: {answer}"
+        if any(x["question"].lower() == q.lower() for x in self.asked):      # asked before (by this run or an earlier one): once on the record
+            return ("This question is already on the record for the applicant, and not answered yet. Leave what it is for as it is, go on with everything else, "
+                    "and list it as open in your report. Do not send the application while it is open.")
         self.asked.append({"question": q, "about": "job" if str(about).lower().startswith("job") else "applicant", "options": [str(o) for o in (options or [])], "why": str(why)[:400],
                            "suggest": " ".join(str(suggest).split())[:400]})
         (self.folder / "questions.json").write_text(json.dumps(self.asked, ensure_ascii=False, indent=1), encoding="utf-8")

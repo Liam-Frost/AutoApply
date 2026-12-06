@@ -114,6 +114,13 @@ def mend(settled: int | None = None) -> list[dict[str, Any]]:
     from . import humanize, tasks
 
     done: list[dict[str, Any]] = []
+    try:      # two applications that turn out to be made on one form are one (agent/work.same_forms): looked at here,
+        # with everything else that is checked as a whole - neither of them has to be run again for it to be seen
+        from .agent import work as _work
+
+        done += [{"what": "another_listing", "application_id": a} for a in _work.same_forms()]
+    except Exception:  # noqa: BLE001 - one check failing does not stop the others
+        log.exception("could not look for applications made on the same form")
     for f in look(settled):
         what = f["what"]
         try:

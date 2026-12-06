@@ -177,7 +177,8 @@ def test_a_question_to_the_applicant_stays_with_this_application(desk):
     # an answer on record is given back for the same question, whatever the spacing
     d2 = desk.make()
     d2.answers = {"When can  you start?": "2027-01-04"}
-    assert "2027-01-04" in d2.ask("When can you start?") and d2.asked == []
+    # (asking it again does not put it on the record a second time; the other question of the run before is still open)
+    assert "2027-01-04" in d2.ask("When can you start?") and [q["question"] for q in d2.asked] == ["When can you start?", "What is your legal first name?"]
 
 
 def test_a_stored_password_is_typed_where_the_sites_sign_in_lives_and_nowhere_else(desk):
@@ -641,3 +642,25 @@ def test_a_site_signed_in_to_with_google_is_offered_on_its_card_follows_googles_
     _show(desk.page, tmp_path, "<form><input type='password' aria-label='Password'><button>Log in</button></form>")
     d.sign_in_by_hand("Sign in to Acme")
     assert sites.fact(key, "sso_offered") == [] and sites.found_out(key, "sso_offered") and auth.sign_in_options(key) == []
+
+
+def test_a_question_asked_by_an_earlier_run_is_still_open_for_the_next_one(app_env, tmp_path):
+    """On a real application a run asked the applicant three questions and was cut off; the next run knew they had been
+    asked, did not ask again, and reported a record with no question in it. The applicant read "three questions wait
+    for your answer" on a page that had nothing to answer - twice. A question is the application's until it is answered."""
+    from autoapply.agent.run import Desk
+
+    folder = tmp_path / "app"
+    folder.mkdir()
+    first = Desk(folder, None, site="generic:careers.acme.example", mode="auto")
+    first.ask("How long have you used the product?", options=["Less than a year", "1-2 years", "Not applicable"], why="A required field of the form.")
+    first.ask("Which other platforms do you know?", options=["A", "B", "None"])
+    # the next run: both are open for it - they go into the record it reports - without its asking again
+    again = Desk(folder, None, site="generic:careers.acme.example", mode="auto")
+    assert [q["question"] for q in again.asked] == ["How long have you used the product?", "Which other platforms do you know?"]
+    assert again.asked[0]["options"] == ["Less than a year", "1-2 years", "Not applicable"]
+    assert "already on the record" in again.ask("how long have you used the product?") and len(again.asked) == 2      # (asked again: still once)
+    # ... and the one the applicant has answered since is not open any more
+    later = Desk(folder, None, site="generic:careers.acme.example", mode="auto", answers={"How long have you used the product?": "1-2 years"})
+    assert [q["question"] for q in later.asked] == ["Which other platforms do you know?"]
+    assert "answered this before: 1-2 years" in later.ask("How long have you used the product?")
