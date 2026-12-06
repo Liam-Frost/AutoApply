@@ -334,7 +334,11 @@ class Hands:
         before = self._pages()
         if self.snapshot_upload:
             path = self.snapshot_upload(path)
-        if at["tag"] == "input" and at["type"] == "file":
+        if at["tag"] == "input" and at["type"] == "file" and hasattr(self.page, "set_files_of"):
+            # the ordinary browser: the field is the one _at just found (window.__aaAt) - through frames and shadow
+            # roots, as every other action reaches it. Its locators see the page itself only.
+            self.page.set_files_of("window.__aaAt", path)
+        elif at["tag"] == "input" and at["type"] == "file":
             field = self.page.locator(f'[data-aa="{at["ref"]}"]')
             for frame in getattr(self.page, "frames", None) or []:      # the controls are numbered through frames of the same site: the field is looked for where it is
                 try:

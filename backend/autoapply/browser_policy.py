@@ -8,10 +8,14 @@ in all happen in the same browser for one site.
 
 In order:
   1. what the task was told to use (the applicant's choice for one run);
-  2. where the site's saved sign-in was made (recorded when it is saved: sites.fact(key, "session_browser"));
-  3. a rule for the site (settings: browser.rules, "tenant") - the browser its sign-in is to be made in.
+  2. a rule for the site (settings: browser.rules, "tenant") - the browser its sign-in is to be made in: the
+     applicant's own, or one the program wrote when the site refused the other browser (remember()).
      A rule's "operations" no longer narrow this: a rule that said "login only" sent the rest of the work to the other
      browser, which is exactly what must not happen;
+  3. where the site's saved sign-in was made (recorded when it is saved: sites.fact(key, "session_browser")).
+     This comes after the rule: every run saves the site's cookies, so the first run in the automated browser marks the
+     site as "signed in there" whether or not anyone signed in - and that mark once outranked the rule written when the
+     site refused that very browser, so each new run began in the refused browser again;
   4. a site that signs in through a provider (or whose sign-in is a provider's own) follows the provider's browser;
   5. a rule for an address ("domain"), where "operations" still mean something - a page visited on the way;
   6. the automated browser.
@@ -122,13 +126,13 @@ def of_session(tenant: str, rules: list | None = None, _seen: tuple = ()) -> Sel
     from . import sites
 
     key = canonical(tenant)
-    made = sites.fact(key, "session_browser")
-    if made in BACKENDS:
-        return Selection(made, f"where the sign-in for {key} was made")
     rules = rules if rules is not None else (db.get_setting("browser.rules") or [])
     for rule in rules:
         if rule.get("tenant") and rule["tenant"] in (tenant, key):
             return Selection(rule["backend"], f"tenant: {rule['tenant']}")
+    made = sites.fact(key, "session_browser")
+    if made in BACKENDS:
+        return Selection(made, f"where the sign-in for {key} was made")
     # 4. a site the applicant signs in to with a provider: in the browser that provider's sign-in lives in - in the
     # other, "Sign in with Google" finds no Google sign-in (and one carried over would get the real one signed out)
     via = sites.fact(key, "sign_in_via")
@@ -150,14 +154,22 @@ def session_browser(tenant: str) -> str:
 
 
 def remember(tenant: str, backend: str) -> bool:
-    """A site that an application got further on in ``backend``: the next task there starts in it. Only where the
-    applicant has no rule of their own for the site. Returns whether a rule was written."""
-    from . import db
+    """A site that an application got further on in ``backend`` after the other browser was refused: the site's work
+    moves there - the next task starts in it, and its sign-in is kept from it. A rule the program wrote itself
+    ("learned") follows the latest such finding; a rule of the applicant's own is left as it is. Returns whether the
+    site's browser is now ``backend``."""
+    from . import db, sites
 
     if backend not in BACKENDS or not tenant:
         return False
     rules = list(db.get_setting("browser.rules") or [])
-    if any(r.get("tenant") == tenant for r in rules):
-        return False
-    db.set_setting("browser.rules", [*rules, {"tenant": tenant, "backend": backend, "operations": []}])
+    mine = [r for r in rules if r.get("tenant") in (tenant, canonical(tenant))]
+    if any(not r.get("learned") and r.get("backend") != backend for r in mine):
+        return False                                      # the applicant's own rule says otherwise
+    if not mine:
+        rules.append({"tenant": tenant, "backend": backend, "operations": [], "learned": True})
+    else:
+        rules = [{**r, "backend": backend} if r in mine else r for r in rules]
+    db.set_setting("browser.rules", rules)
+    sites.set_fact(canonical(tenant), "session_browser", backend)      # (its sign-in is made and kept there from now on)
     return True

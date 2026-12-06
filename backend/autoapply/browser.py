@@ -63,8 +63,9 @@ def write_state(tenant_key: str, state: dict, *, made_in: str | None = None) -> 
 
         key = sites.account(tenant_key)
         was = sites.fact(key, "session_browser")
-        if made_in is None and was in browser_policy.BACKENDS and was != made:
-            # a run in the other browser (the applicant's choice for one task) does not replace the site's sign-in
+        if made_in is None and was in browser_policy.BACKENDS and was != made and browser_policy.session_browser(key) != made:
+            # a run in the other browser (the applicant's choice for one task) does not replace the site's sign-in.
+            # (Where the site's work has moved to this browser - a rule says so - this is its sign-in now.)
             return
         sites.set_fact(key, "session_browser", made if made in browser_policy.BACKENDS else "")
 

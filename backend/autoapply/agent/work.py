@@ -324,6 +324,12 @@ def work(job_id: int, *, task_id: int | None = None, instructions: str = "", pag
         used = browser.in_use()[0]
         result = run.apply(page, posting, applicant, folder, mode=mode, answers=answers or None, job_id=job_id, record=record, budget=left, on_hand=handed, heard=heard, on_checkpoint=checkpoint, email_delivery=email_delivery,
                            card=card, changed_browser=changed, mail_out=mail_out)
+        if changed and result.outcome in ("ready", "submitted", "needs_you"):
+            # it got further here than where it was refused: the site's work moves to this browser - before its
+            # sign-in is saved, so that what was signed in to here is kept (and not held back as "the other browser's")
+            from .. import browser_policy
+
+            browser_policy.remember(site, used)
         try:      # what the agent signed in to, or registered, is there for the next run on this site
             browser.save_state(site, page.context)
         except Exception as e:  # noqa: BLE001 - the window is gone (the applicant closed it): the run's outcome stands
@@ -350,11 +356,6 @@ def _after(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
         to = str(result.record.get("browser") or "")
         tasks.enqueue("apply", ref=f"job:{job_id}", payload={"job_id": job_id, "browser_backend": to, "_changed_browser": True}, priority=20, dedupe=False)
         return {"status": "other_browser", "browser": to}
-    if changed and result.outcome in ("ready", "submitted", "needs_you"):
-        # it got further here than where it was refused: the next application on this site begins in this browser
-        from .. import browser_policy
-
-        browser_policy.remember(site, used)
     if result.unheard and result.outcome != "submitted" and result.stopped != "stopped":
         # the applicant said something after the run's last action: it is in the brief of the next run, which is this one
         tasks.enqueue("apply", ref=f"job:{job_id}", payload={"job_id": job_id, "said": now().isoformat()}, priority=20)

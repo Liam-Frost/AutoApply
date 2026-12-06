@@ -461,3 +461,59 @@ def test_a_window_on_this_screen_is_as_large_as_the_screen_and_the_page_follows_
     window, hidden = seen
     assert window["headless"] is False and "--start-maximized" in window["args"] and window["context"].get("no_viewport") is True and "viewport" not in window["context"]
     assert hidden["headless"] is True and "--start-maximized" not in hidden["args"] and hidden["context"]["viewport"] == {"width": 1366, "height": 900}
+
+
+def test_the_ordinary_browser_gives_a_file_to_a_field_inside_a_frame(native_page, tmp_path):
+    """An application form embedded in a frame of the same site (as one applicant-tracking system does): its file field
+    was numbered and listed, and the upload then waited for an element "to be attached" until it timed out - the
+    ordinary browser's locators see the page itself only. The field is reached as every other action reaches it."""
+    import re
+
+    from autoapply.agent.hands import Hands
+
+    page = native_page
+    inner = "<label>Resume <input type=file id=cv style='opacity:0;position:absolute'></label>"
+    page.goto("data:text/html," + quote(f"<title>Framed</title><h1>Apply</h1><iframe id=f srcdoc=\"{inner}\" width=400 height=120></iframe>"))
+    page.wait_for_function("() => { const d = document.querySelector('#f').contentDocument; return !!(d && d.querySelector('#cv')); }")
+    file = tmp_path / "Resume.pdf"
+    file.write_bytes(b"%PDF-1.4 fixture")
+    hands = Hands(page, files={"Resume.pdf": str(file)})
+    listed = hands.controls(all=True)
+    ref = re.search(r"\[(\d+)\] file[^\n]*\(in frame\)", listed)
+    assert ref, listed
+    assert "gave 'Resume.pdf'" in hands.upload("Resume.pdf", ref=ref.group(1))
+    assert page.evaluate("() => document.querySelector('#f').contentDocument.querySelector('#cv').files[0].name") == "Resume.pdf"
+
+
+def test_a_site_that_refused_the_automated_browser_is_worked_in_the_other_one_from_then_on(app_env):
+    """What happened on real applications: the hidden browser's first run saved the site's cookies, which marked the site
+    as "signed in there"; the site then refused that browser, the application got further in the ordinary one and a rule
+    was written - and the mark outranked the rule: every later run began in the refused browser again, a send was
+    never tried in the one that worked, and what was signed in to there was not kept."""
+    from autoapply import browser, browser_policy as bp, db, sites
+
+    key = "generic:careers.acme.example"
+    db.set_setting("browser.nodriver_enabled", True)
+    db.set_setting("browser.rules", [])
+    browser._now.backend = "playwright"                       # the first run, in the automated browser
+    try:
+        browser.write_state(key, {"cookies": [], "origins": []})
+    finally:
+        browser._now.backend = None
+    assert bp.select(key).backend == "playwright"
+    assert bp.remember(key, "nodriver")                       # it got further in the ordinary browser
+    assert bp.select(key).backend == "nodriver" and sites.fact(key, "session_browser") == "nodriver"
+    signed_in = {"cookies": [{"name": "sid", "value": "1", "domain": "careers.acme.example", "path": "/"}], "origins": []}
+    browser._now.backend = "nodriver"
+    try:
+        browser.write_state(key, signed_in)                   # ... and what it signed in to there is kept
+    finally:
+        browser._now.backend = None
+    assert browser.load_state(key) == signed_in
+    # as it was stored before this: a rule for the ordinary browser under a mark from the automated one
+    sites.set_fact(key, "session_browser", "playwright")
+    assert bp.select(key).backend == "nodriver"
+    # the latest finding stands for a rule the program wrote; a rule of the applicant's own is not rewritten
+    assert bp.remember(key, "playwright") and bp.select(key).backend == "playwright"
+    db.set_setting("browser.rules", [{"tenant": key, "backend": "nodriver", "operations": []}])
+    assert not bp.remember(key, "playwright") and bp.select(key).backend == "nodriver"

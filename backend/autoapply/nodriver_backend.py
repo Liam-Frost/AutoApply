@@ -179,6 +179,21 @@ class Page:
     def send(self, command):
         return self.context.worker.call(self.tab.send(command))
 
+    def set_files_of(self, expression, files):
+        """Give files to the file field a script names (``expression``: JavaScript that evaluates to the element) -
+        wherever it is: in the page, in a shadow root, in a frame of the same site. A locator only looks in the page
+        itself, so a file field inside a frame (an embedded application form) was "never attached"."""
+        from nodriver import cdp
+
+        result, error = self.send(cdp.runtime.evaluate(f"({expression})"))
+        if error or not result.object_id or result.subtype != "node":
+            raise RuntimeError("File input could not be resolved")
+        paths = files if isinstance(files, list) else [files]
+        try:
+            self.send(cdp.dom.set_file_input_files([str(Path(p).resolve()) for p in paths], object_id=result.object_id))
+        finally:
+            self.send(cdp.runtime.release_object(result.object_id))
+
     def evaluate(self, expression, arg=None):
         from nodriver import cdp
 
