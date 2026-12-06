@@ -35,6 +35,12 @@ _loop: asyncio.AbstractEventLoop | None = None
 _lock = threading.Lock()
 
 
+# One message between the command line and the program, at most. Its own limit is 1 MiB, and one tool answer with a
+# picture in it came to more: the run ended there. (Pictures are made small before they are sent - llm.fit_picture -
+# so this is room to spare, not what is relied on.)
+MESSAGE_BYTES = 8 * 1024 * 1024
+
+
 class SDKError(RuntimeError):
     def __init__(self, message: str, *, status: int | None = None, unavailable: bool = False, refused: bool = False) -> None:
         super().__init__(message)
@@ -219,6 +225,7 @@ async def _run(content: Any, *, system: str | None, model: str, effort: str | No
         max_turns=max_turns,
         cwd=tempfile.gettempdir(),
         env=_env(token),
+        max_buffer_size=MESSAGE_BYTES,
         output_format={"type": "json_schema", "schema": schema} if schema else None,
         mcp_servers={SERVER: create_sdk_mcp_server(SERVER, tools=sdk_tools)} if sdk_tools else {},
         allowed_tools=[f"mcp__{SERVER}__{t.name}" for t in tools],

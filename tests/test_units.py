@@ -397,3 +397,73 @@ def test_the_backup_page_is_told_when_the_data_was_last_exported(app_env):
     assert names[0] == "autoapply-backup-20980101-000000.zip" and "autoapply-backup-20990101-000000.zip" not in names and first["name"] in names
     assert backup.last()["sessions"] is True and backup.last()["version"] == "9.9"
 
+
+
+def test_a_picture_too_large_for_one_message_is_made_small_before_it_is_sent():
+    """A window as large as the screen on a page with a photograph in it gave a PNG of more than a megabyte: one message
+    to the model exceeded what the command line passes on, and the run ended ("JSON message exceeded maximum buffer
+    size") - twice on one application, each time after its form had been filled in."""
+    import base64
+    import io
+    import random
+
+    from PIL import Image
+
+    from autoapply import llm, llm_sdk
+
+    rnd = random.Random(7)
+    noisy = Image.frombytes("RGB", (2560, 1400), bytes(rnd.getrandbits(8) for _ in range(2560 * 1400 * 3)))      # (noise: what a photograph is to PNG)
+    raw = io.BytesIO()
+    noisy.save(raw, format="PNG")
+    assert raw.tell() > 1024 * 1024
+    block = llm.image_block(raw.getvalue())
+    data = base64.standard_b64decode(block["source"]["data"])
+    assert len(data) <= llm.PICTURE_BYTES and len(block["source"]["data"]) < 1024 * 1024
+    with Image.open(io.BytesIO(data)) as im:
+        assert max(im.size) <= llm.PICTURE_SIDE and block["source"]["media_type"] == {"PNG": "image/png", "JPEG": "image/jpeg"}[im.format]
+    # an ordinary picture of a page goes as it is
+    small = io.BytesIO()
+    Image.new("RGB", (1366, 900), "white").save(small, format="PNG")
+    assert llm.fit_picture(small.getvalue()) == (small.getvalue(), "image/png")
+    assert llm_sdk.MESSAGE_BYTES > 2 * 1024 * 1024
+
+
+def test_a_point_of_the_picture_is_clicked_where_it_is_on_the_page():
+    """The picture the agent looks at has the screen's pixels, and is made smaller when it is too large to send: a
+    point taken from it is not that point of the page. A click by the picture's coordinates is taken back to the page."""
+    import io
+
+    from PIL import Image
+
+    from autoapply.agent.hands import Hands
+
+    raw = io.BytesIO()
+    Image.new("RGB", (2560, 1400), "white").save(raw, format="PNG")      # a page 1280 wide on a screen scaled 200%
+
+    class Mouse:
+        def __init__(self):
+            self.at = []
+
+        def click(self, x, y):
+            self.at.append((round(x), round(y)))
+
+    class Page:
+        url, mouse = "https://careers.acme.example/apply", Mouse()
+
+        def title(self):
+            return "Apply"
+
+        def screenshot(self, **kw):
+            return raw.getvalue()
+
+        def evaluate(self, script, *args):
+            return 1280 if "innerWidth" in script else None
+
+        context = type("C", (), {"pages": []})()
+
+    hands = Hands(Page())
+    hands._pages = lambda: []
+    hands._settle = lambda *a, **k: ""
+    hands.look()                                   # sent 1568 wide: one pixel of it is 1280 / 1568 of the page's
+    hands.click(x=784, y=429)                      # the middle of the picture ...
+    assert Page.mouse.at == [(640, 350)]           # ... is the middle of the page

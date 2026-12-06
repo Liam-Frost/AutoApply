@@ -325,9 +325,11 @@ def work(job_id: int, *, task_id: int | None = None, instructions: str = "", pag
         used = browser.in_use()[0]
         result = run.apply(page, posting, applicant, folder, mode=mode, answers=answers or None, job_id=job_id, record=record, budget=left, on_hand=handed, heard=heard, on_checkpoint=checkpoint, email_delivery=email_delivery,
                            card=card, changed_browser=changed, mail_out=mail_out)
-        if changed and result.outcome in ("ready", "submitted", "needs_you"):
-            # it got further here than where it was refused: the site's work moves to this browser - before its
-            # sign-in is saved, so that what was signed in to here is kept (and not held back as "the other browser's")
+        if changed and result.outcome not in ("other_browser", "cannot", "gone"):
+            # The other browser was refused and this one was not: the site's work moves to this browser - before its
+            # sign-in is saved, so that what was signed in to here is kept (and not held back as "the other browser's").
+            # Whatever else this run came to: one that was cut off (the model's service failed, its time ran out)
+            # after filling the form here used not to count, and the next run began in the refused browser again.
             from .. import browser_policy
 
             browser_policy.remember(site, used)

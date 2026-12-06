@@ -148,6 +148,7 @@ class Hands:
         self.uploaded: dict[str, str] = {}
         self.n_shots = 0
         self._seen: dict[str, str] = {}      # the controls as they were last told to the agent: number -> its line
+        self._per_pixel = 1.0                # how many of the page's own pixels one pixel of the last picture stands for
         self._quiet = False                  # inside `steps`: what changed is told once, at the end
 
     # --- seeing ------------------------------------------------------------------------------------------------
@@ -164,7 +165,18 @@ class Hands:
             self.shots.mkdir(parents=True, exist_ok=True)
             self.n_shots += 1
             (self.shots / f"{self.n_shots:03d}.png").write_bytes(png)
-        return [{"type": "text", "text": self._where_am_i()}, llm.image_block(png)]
+        fitted = llm.fit_picture(png)
+        # A point of the picture is not a point of the page: the picture has the screen's pixels (more than the page's
+        # on a scaled screen) and may have been made smaller to be sent. A click on "the point (x, y) of the picture"
+        # is taken back to the page by this ratio.
+        self._per_pixel = 1.0
+        try:
+            wide, shown = float(self.page.evaluate("() => window.innerWidth") or 0), llm.picture_width(fitted[0])
+            if wide > 0 and shown > 0:
+                self._per_pixel = wide / shown
+        except Exception as e:  # noqa: BLE001 - between two pages: the picture is still worth having
+            tolerated(e)
+        return [{"type": "text", "text": self._where_am_i()}, llm.image_block(png, fitted=fitted)]
 
     def read(self, max_chars: int = 20000, find: str = "") -> str:
         """The text of the page (and of its same-origin frames). ``find``: only the lines around this word."""
@@ -265,7 +277,7 @@ class Hands:
         """Click a control by its number or a selector, or a point of the picture."""
         before = self._pages()
         if x >= 0 and y >= 0 and not ref and not selector:
-            px, py, what = float(x), float(y), f"the point ({int(x)}, {int(y)})"
+            px, py, what = float(x) * self._per_pixel, float(y) * self._per_pixel, f"the point ({int(x)}, {int(y)})"      # (a point of the last picture: see look)
         else:
             at = self._at(ref, selector)
             px, py, what = at["x"], at["y"], f"[{at['ref']}]"
