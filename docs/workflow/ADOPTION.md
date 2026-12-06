@@ -380,7 +380,7 @@ PR 工作流运行两项检查：
 - `docs/governance/workflow.config.json`：
   - `tiers.C`：建议组加 `agent/apply.md`，共 7 个路径；
   - `commit`：`custom` 加上面的正则，`max_subject: 160`；
-  - `delivery.merge: manual`；
+  - `delivery.merge: manual`（2026-12-06 起改为 `agent`，见决策日志 D-20261206-agent-merges）；
   - `release`：`mode: ask`、`versioning: project`，`commands` 和 `verify` 照第 4.6 节；
   - `smoke`：照上面的三条。
 - `docs/governance/PROJECT_CONTRACT.md`：8 条不变量、5 条禁止、5 条非目标照第 4.1、4.2 节；C 档范围写进第 5 节；稳定性预期四项都没勾，留给你。
