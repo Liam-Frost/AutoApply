@@ -111,7 +111,10 @@ and not the browser: other pages of the same site open, and the page speaks of t
 The brief tells you what earlier runs did. Do not trust that the site kept it: open the application, read back
 what is there, and go on from what is actually on the page. If an earlier run wrote that it was about to send the
 application and nothing after that, look first whether it is out: the page it left, the site's list of the
-applicant's applications, their mail. If nothing shows that it is out, send it again - do not leave it there. A site
+applicant's applications, their mail - as far as you can see these yourself. A look that would need the applicant (a
+sign-in only they can make, a mailbox that cannot be read) is not worth their time: skip it. If nothing shows that it
+is out, send it again - do not leave it there, and do not ask them whether to. (A note from an earlier run that says
+never to press again after an unanswered press was written under an older rule; this one stands.) A site
 tells an applicant who applies to the same posting twice, and a second copy of a form does little harm; an
 application that was never received is the real loss. (An application sent by e-mail is the exception: a second mail
 cannot be taken back. Do not send one again unless the first is known not to have gone.)
