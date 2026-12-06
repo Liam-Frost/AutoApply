@@ -95,3 +95,12 @@
 - rejected: `manual`（每个 PR 都要等负责人动手）；`ask`（每个 PR 问一次）；`auto`（仓库没有设置必需检查，GitHub 的自动合并会不等 CI 立刻合并，负责人也说过不开自动合并）
 - paths: docs/governance/workflow.config.json, docs/workflow/WORKFLOW.md, .agents/skills/wf-pr/SKILL.md, .agents/skills/wf-adopt/SKILL.md
 
+### D-20261206-open-questions-assertion 未回答的问题跟着申请走，原有测试里“新的一轮开始时没有遗留问题”的断言随之改写
+- tier: C
+- decided_by: human
+- reviewed: true
+- status: active
+- why: 断言就按你说的改
+- rejected: 保留原断言（它假设问题只属于提问的那一轮；真实申请里因此出现“摘要说有题等你回答、页面上却没有可答的题”）
+- paths: tests/test_agent_limits.py, backend/autoapply/agent/run.py
+
