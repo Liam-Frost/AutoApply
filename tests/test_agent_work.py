@@ -991,3 +991,24 @@ def test_two_listings_that_lead_to_one_form_are_one_application(agent):
         assert s.get(Job, twin_id).duplicate_of == agent.job
         assert third.status == "draft_ready"         # another title on the same form (one form for every opening) is another application
         assert not s.query(Todo).filter(Todo.status == "open", Todo.ref.like(f"%:{second.id}%")).count()      # nothing of the one set aside waits for the applicant
+
+
+def test_a_run_cut_off_in_the_browser_that_worked_still_moves_the_site_there(agent, monkeypatch):
+    """On a real application the automated browser was refused, the form was filled in the ordinary one - and that run
+    was cut off (the model's service failed). A run that ends like that used not to count: the next one began in the
+    refused browser again, three times over."""
+    from autoapply import browser, tasks
+
+    db.set_setting("browser.nodriver_enabled", True)
+    db.set_setting("browser.rules", [])
+    db.set_setting("submit.policy", "approve")
+    monkeypatch.setattr(browser, "in_use", lambda: ("nodriver", True))
+    agent.ends.append({"outcome": "other_browser", "record": {"outcome": "other_browser", "browser": "nodriver"},
+                       "journal": [{"kind": "browser", "was": "playwright", "to": "nodriver", "why": "the form never loads"}]})
+    agent.ends.append({"outcome": "", "stopped": "LLMError: the service answered with an error"})       # cut off, in the browser that worked
+    tasks.enqueue("apply", ref=f"job:{agent.job}", payload={"job_id": agent.job})
+    try:
+        tasks.drain()
+    except Exception:  # noqa: BLE001 - how a cut-off run is reported is not what this test is about
+        pass
+    assert {"tenant": "generic:careers.acme.example", "backend": "nodriver", "operations": [], "learned": True} in (db.get_setting("browser.rules") or [])

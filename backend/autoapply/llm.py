@@ -17,6 +17,7 @@ from __future__ import annotations
 from .say import say as T
 
 import base64
+import io
 import json as _json
 import logging
 import re
@@ -572,8 +573,47 @@ def pdf_block(path: str | Path) -> dict[str, Any]:
     return {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": data}}
 
 
+PICTURE_BYTES = 600_000      # a picture for the model, at most: its base64 and the message around it stay well under 1 MiB
+PICTURE_SIDE = 1568          # ... and no wider or taller than this many pixels (more is scaled down by the model's side anyway)
+
+
+def fit_picture(png: bytes) -> tuple[bytes, str]:
+    """A picture small enough to be sent: (bytes, media type). A window as large as the screen, on a page with a
+    photograph in it, gave a PNG of more than a megabyte - one message to the model then exceeded what the command
+    line passes on, and the run ended with "JSON message exceeded maximum buffer size". Scaled down to PICTURE_SIDE,
+    and stored as JPEG when that is still too much (a photograph does not get small as PNG)."""
+    if len(png) <= PICTURE_BYTES:
+        try:
+            from PIL import Image
+
+            with Image.open(io.BytesIO(png)) as im:
+                if max(im.size) <= PICTURE_SIDE:
+                    return png, "image/png"
+        except Exception:  # noqa: BLE001 - not a picture this can read: sent as it is
+            return png, "image/png"
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(png)) as im:
+            im = im.convert("RGB")
+            im.thumbnail((PICTURE_SIDE, PICTURE_SIDE))
+            out = io.BytesIO()
+            im.save(out, format="PNG", optimize=True)
+            if out.tell() <= PICTURE_BYTES:
+                return out.getvalue(), "image/png"
+            for quality in (85, 70, 55):
+                out = io.BytesIO()
+                im.save(out, format="JPEG", quality=quality)
+                if out.tell() <= PICTURE_BYTES:
+                    break
+            return out.getvalue(), "image/jpeg"
+    except Exception:  # noqa: BLE001
+        return png, "image/png"
+
+
 def image_block(png: bytes) -> dict[str, Any]:
-    return {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": base64.standard_b64encode(png).decode()}}
+    data, kind = fit_picture(png)
+    return {"type": "image", "source": {"type": "base64", "media_type": kind, "data": base64.standard_b64encode(data).decode()}}
 
 
 # --- agent loop ----------------------------------------------------------------
