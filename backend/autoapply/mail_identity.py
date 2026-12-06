@@ -96,3 +96,33 @@ def role_title(text: str) -> tuple[str, ...]:
     cleaned = _TERM.sub("", cleaned)
     cleaned = re.sub(r"\bco[- ]op\b", "coop", cleaned, flags=re.I)
     return _tokens(cleaned)
+
+
+# Where an application was really made says who it was made to. A posting found on a parent company's site (and filed
+# under the parent's name) may be applied for on the subsidiary's own form; the confirmation then names the subsidiary,
+# and no posting of that name is on record. The address the form was on names it: the board's own part of a recruiting
+# system's address ("job-boards.greenhouse.io/<name>/...", "<name>.wd1.myworkdayjobs.com"), or the site's own name.
+_HOST_WORDS = {"www", "jobs", "job", "careers", "career", "apply", "boards", "board", "recruiting", "recruit", "talent", "hire", "hiring", "students", "campus",
+               "com", "org", "net", "io", "co", "ca", "us", "uk", "eu", "tv", "ai", "app", "dev",
+               "greenhouse", "lever", "ashbyhq", "myworkdayjobs", "workday", "icims", "smartrecruiters", "eightfold", "oraclecloud", "successfactors", "sapsf",
+               "bamboohr", "rippling", "adp", "dayforce", "ultipro", "jobvite", "taleo", "applytojob", "hrmdirect", "selectminds"}
+
+
+def names_in_address(url: str) -> set[str]:
+    """The names an address gives for whose form it is: the parts of its host that are not a recruiting system's or
+    a generic word, or - when the host has none (a board on the recruiting system's own address) - the first part of
+    its path."""
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(url or "")
+    except ValueError:
+        return set()
+    labels = [x for label in (parts.hostname or "").lower().split(".") for x in label.split("-") if x]      # ("job-boards" is two generic words)
+    own = {x for x in labels if x not in _HOST_WORDS and not re.fullmatch(r"wd\d+|[a-z]{1,2}\d*|\d+", x)}
+    if not own:
+        first = next((x for x in parts.path.split("/") if x), "").lower()
+        if re.fullmatch(r"[a-z][a-z0-9-]{2,40}", first) and first not in _HOST_WORDS and first not in {"en", "fr", "en-us", "careers", "jobs", "job", "apply", "embed"}:
+            own = {first}
+    return {re.sub(r"[-_]+", " ", x) for x in own}
+

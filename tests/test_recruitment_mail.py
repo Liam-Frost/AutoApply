@@ -378,3 +378,36 @@ def test_reminder_keeps_deadline_referenced_to_original_invitation(app_env, monk
     resolution = applications.detail(aid)["recruitment"]["rounds"][0]["deadline"]
     assert resolution["status"] == "confirmed" and resolution["confirmed_at"] == "2033-01-17"
     assert [candidate["reference"] for candidate in resolution["candidates"]] == ["message", "invitation"]
+
+
+def test_a_confirmation_from_the_subsidiary_whose_form_it_was_made_on_is_the_applications(app_env):
+    """A parent company's site listed its subsidiary's opening; the application was made on the subsidiary's own board
+    and its confirmation named the subsidiary. Filed under the parent's name, no application was "at" that employer:
+    the mail went to "which application is this?". Where the form was says who the application was made to."""
+    from autoapply.mail_identity import names_in_address
+
+    assert names_in_address("https://job-boards.greenhouse.io/streamco/jobs/8886605002/confirmation") == {"streamco"}
+    assert names_in_address("https://acme.wd1.myworkdayjobs.com/en-US/External/job/1") == {"acme"}
+    assert names_in_address("https://boards.greenhouse.io/embed/job_app?for=acme") == set()      # (nothing in it names the employer)
+    sent = datetime(2026, 12, 6, 15, 10, tzinfo=timezone.utc)
+    with db.session() as s:
+        kept = Job(source="parentco", source_id="10000002", company="ParentCo", title="Software Engineering Intern", status="queued", online=1,
+                   apply_url="https://www.parentco.example/en/jobs/10000002/software-engineering-intern")
+        twin = Job(source="parentco", source_id="10000006", company="ParentCo", title="Software Engineering Intern", status="queued", online=1,
+                   apply_url="https://www.parentco.example/en/jobs/10000006/software-engineering-intern")
+        other = Job(source="parentco", source_id="10000009", company="ParentCo", title="Data Engineer Intern", status="queued", online=1,
+                    apply_url="https://www.parentco.example/en/jobs/10000009/data-engineer-intern")
+        s.add_all([kept, twin, other])
+        s.flush()
+        twin.duplicate_of = kept.id
+        s.add_all([Application(job_id=kept.id, status="submitted", submitted_at=sent, evidence={"url": "https://job-boards.greenhouse.io/streamco/jobs/8886605002/confirmation"}),
+                   Application(job_id=twin.id, status="withdrawn"),      # the other listing, set aside
+                   Application(job_id=other.id, status="submitted", submitted_at=sent, evidence={"url": "https://www.parentco.example/done"})])
+        s.flush()
+        want = s.query(Application).filter_by(job_id=kept.id).one().id
+    got = mail.match_application("StreamCo", "Thank you for applying to StreamCo", sent, "Thank you for applying to StreamCo\nWe received your application.",
+                                 subject="Thank you for applying to StreamCo", explicit_title=False)
+    assert got == want
+    # a mail from the parent itself about that title is still the parent's posting's - and one naming nobody's form is nobody's
+    assert mail.match_application("ParentCo", "Software Engineering Intern", sent, "Software Engineering Intern\nThanks.", subject="Software Engineering Intern") == want
+    assert mail.match_application("OtherCo", "Thank you for applying", sent, "Thank you for applying to OtherCo", subject="Thank you for applying", explicit_title=False) is None
