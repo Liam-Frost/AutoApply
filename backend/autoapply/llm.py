@@ -611,8 +611,19 @@ def fit_picture(png: bytes) -> tuple[bytes, str]:
         return png, "image/png"
 
 
-def image_block(png: bytes) -> dict[str, Any]:
-    data, kind = fit_picture(png)
+def picture_width(data: bytes) -> int:
+    """How many pixels wide a picture is (0 when it cannot be read)."""
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(data)) as im:
+            return int(im.size[0])
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def image_block(png: bytes, *, fitted: tuple[bytes, str] | None = None) -> dict[str, Any]:
+    data, kind = fitted or fit_picture(png)
     return {"type": "image", "source": {"type": "base64", "media_type": kind, "data": base64.standard_b64encode(data).decode()}}
 
 
