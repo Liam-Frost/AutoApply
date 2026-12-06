@@ -89,6 +89,43 @@ class Worker:
         self.thread.join(timeout=10)
 
 
+# A window nobody has to look at is opened out of the way: behind every other window, without taking the keyboard from
+# what the person is doing. A window that is covered (or minimized) is "hidden" to its own page: it draws nothing, its
+# animation frames stop and its timers are slowed - a form that waits for either never finishes. With these a covered
+# window goes on like one in front (measured: visible, frames, a picture in 0.1 s).
+#
+# Not minimized, in this browser: a minimized page had to be told it was the focused one to go on drawing, and then
+# never answered when asked for a picture of itself - which is how the agent looks at a page.
+AWAKE_ARGS = ["--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling"]
+
+
+def _behind(pid):
+    """Put the windows of the browser process ``pid`` back on the screen behind every other window, as large as the
+    screen's work area, without making them the active window (Windows only: elsewhere nothing is done). Returns how many."""
+    import ctypes
+    from ctypes import wintypes
+
+    user = ctypes.windll.user32
+    user.GetWindow.restype = wintypes.HWND
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(handle, _):
+        owner = wintypes.DWORD()
+        user.GetWindowThreadProcessId(handle, ctypes.byref(owner))
+        if owner.value == pid and not user.GetWindow(handle, 4) and user.GetWindowTextLengthW(handle) > 0:      # (4: GW_OWNER - top-level windows only)
+            found.append(handle)
+        return True
+
+    user.EnumWindows(each, 0)
+    area = wintypes.RECT()
+    user.SystemParametersInfoW(0x0030, 0, ctypes.byref(area), 0)                 # SPI_GETWORKAREA
+    for handle in found:
+        user.ShowWindow(wintypes.HWND(handle), 4)                                # SW_SHOWNOACTIVATE: back from minimized, not activated
+        user.SetWindowPos(wintypes.HWND(handle), wintypes.HWND(1), area.left, area.top, area.right - area.left, area.bottom - area.top, 0x0010)      # HWND_BOTTOM, SWP_NOACTIVATE
+    return len(found)
+
+
 class Context:
     def __init__(self, worker, browser, state):
         self.worker, self.browser = worker, browser
@@ -178,6 +215,43 @@ class Page:
 
     def send(self, command):
         return self.context.worker.call(self.tab.send(command))
+
+    def set_window(self, state):
+        """Put the browser's window out of the way ("away": behind every other window, the person's own window stays
+        the active one) or in front of the person ("shown": as large as the screen)."""
+        import os
+
+        from nodriver import cdp
+
+        window, _ = self.send(cdp.browser.get_window_for_target())
+        states = cdp.browser.WindowState
+        put = lambda s: self.send(cdp.browser.set_window_bounds(window, cdp.browser.Bounds(window_state=s)))      # noqa: E731
+        # Minimizing first does two things: the window that has just opened in front gives the keyboard back to what
+        # the person was doing, and a window coming back from minimized is the one way to bring it to the front later.
+        put(states.MINIMIZED)
+        if state == "away":
+            process = getattr(self.context.browser, "_process", None)
+            if not (os.name == "nt" and process is not None and _behind(process.pid)):
+                put(states.NORMAL)        # (no way to put it behind here: it is on the screen as before)
+            return
+        put(states.NORMAL)
+        put(states.MAXIMIZED)
+        self.send(cdp.page.bring_to_front())
+
+    def set_files_of(self, expression, files):
+        """Give files to the file field a script names (``expression``: JavaScript that evaluates to the element) -
+        wherever it is: in the page, in a shadow root, in a frame of the same site. A locator only looks in the page
+        itself, so a file field inside a frame (an embedded application form) was "never attached"."""
+        from nodriver import cdp
+
+        result, error = self.send(cdp.runtime.evaluate(f"({expression})"))
+        if error or not result.object_id or result.subtype != "node":
+            raise RuntimeError("File input could not be resolved")
+        paths = files if isinstance(files, list) else [files]
+        try:
+            self.send(cdp.dom.set_file_input_files([str(Path(p).resolve()) for p in paths], object_id=result.object_id))
+        finally:
+            self.send(cdp.runtime.release_object(result.object_id))
 
     def evaluate(self, expression, arg=None):
         from nodriver import cdp
@@ -787,7 +861,7 @@ async def started(browser) -> None:  # noqa: ANN001
 
 
 @contextmanager
-def open_page(state, *, headless, executable, args, profile=None):
+def open_page(state, *, headless, executable, args, profile=None, away=False):
     import nodriver
     import tempfile
 
@@ -798,10 +872,18 @@ def open_page(state, *, headless, executable, args, profile=None):
     profile.mkdir(parents=True, exist_ok=True)
     try:
         async def create():
-            return nodriver.Browser(nodriver.Config(headless=headless, browser_executable_path=executable, browser_args=args, user_data_dir=str(profile)))
+            return nodriver.Browser(nodriver.Config(headless=headless, browser_executable_path=executable, browser_args=[*args, *(AWAKE_ARGS if away else [])],
+                                                    user_data_dir=str(profile)))
         browser = worker.call(create())
         worker.call(started(browser))
         context = Context(worker, browser, state)
+        if away and not headless:
+            # at once, before anything else: the window has just opened in front of what the person was doing (the
+            # browser has no way to start a window anywhere else on Windows)
+            try:
+                context.pages[0].set_window("away")
+            except Exception as e:  # noqa: BLE001 - it stays where it opened: the work goes on
+                logging.getLogger("autoapply.nodriver").info("the window could not be put out of the way (%s)", type(e).__name__)
         # The profile keeps its own cookies from one start to the next, and they are the current ones: a saved copy
         # written over them would put an older session back (which a site reads as the session being replayed).
         # The saved state only brings what the profile does not have - a new profile, a provider's sign-in.

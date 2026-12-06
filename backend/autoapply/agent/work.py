@@ -254,6 +254,7 @@ def work(job_id: int, *, task_id: int | None = None, instructions: str = "", pag
 
     if tasks.running_by_hand():      # the applicant asked for it: what counted "the same place again" starts anew
         (folder / "places.json").unlink(missing_ok=True)
+        (folder / "unanswered.json").unlink(missing_ok=True)
     left = _left(folder)
     if left["steps"] < 20 or left["seconds"] < 120:
         return _budget_used(app_id, title, folder)
@@ -324,11 +325,19 @@ def work(job_id: int, *, task_id: int | None = None, instructions: str = "", pag
         used = browser.in_use()[0]
         result = run.apply(page, posting, applicant, folder, mode=mode, answers=answers or None, job_id=job_id, record=record, budget=left, on_hand=handed, heard=heard, on_checkpoint=checkpoint, email_delivery=email_delivery,
                            card=card, changed_browser=changed, mail_out=mail_out)
+        if changed and result.outcome in ("ready", "submitted", "needs_you"):
+            # it got further here than where it was refused: the site's work moves to this browser - before its
+            # sign-in is saved, so that what was signed in to here is kept (and not held back as "the other browser's")
+            from .. import browser_policy
+
+            browser_policy.remember(site, used)
         try:      # what the agent signed in to, or registered, is there for the next run on this site
             browser.save_state(site, page.context)
         except Exception as e:  # noqa: BLE001 - the window is gone (the applicant closed it): the run's outcome stands
             log.info("the session of %s was not kept after the run (%s)", site, type(e).__name__)
         settled = _after(app_id, job_id, title, site, mode, result, folder, began, changed, used)
+        if _same_form(app_id):
+            return {"status": "same_posting", "steps": result.steps}
         if not kept and task_id is not None and mode == "prepare" and result.outcome == "ready" and settled.get("status") == "ready":
             # The record waits for the applicant's approval. The window stays open a while: approved in that time, the
             # record is sent from where it is - no new browser, no way back to the form, no second look at every field.
@@ -350,11 +359,6 @@ def _after(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
         to = str(result.record.get("browser") or "")
         tasks.enqueue("apply", ref=f"job:{job_id}", payload={"job_id": job_id, "browser_backend": to, "_changed_browser": True}, priority=20, dedupe=False)
         return {"status": "other_browser", "browser": to}
-    if changed and result.outcome in ("ready", "submitted", "needs_you"):
-        # it got further here than where it was refused: the next application on this site begins in this browser
-        from .. import browser_policy
-
-        browser_policy.remember(site, used)
     if result.unheard and result.outcome != "submitted" and result.stopped != "stopped":
         # the applicant said something after the run's last action: it is in the brief of the next run, which is this one
         tasks.enqueue("apply", ref=f"job:{job_id}", payload={"job_id": job_id, "said": now().isoformat()}, priority=20)
@@ -632,9 +636,25 @@ def settle(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
         return {"status": "submitted", "steps": result.steps, "seconds": result.seconds}
     if _was_sending(folder, began):
         # the run said it was about to send, and did not say what came of it: the application may be out
-        lifecycle.outcome_unknown(app_id, title, T("server.agent.work.theAgentWasAbout"))
         from .. import tasks
 
+        if mode != "verify" and not _by_mail(job_id) and _unanswered(folder) < PRESSES:
+            # A form. A press that brought no answer is far more often a press the site did not take (a browser it does
+            # not trust, a session that ran out) than an application that went out unseen - and a site says so when
+            # the same account applies twice. It is taken up again: the next run looks, and sends it again when
+            # nothing shows that it is out. (Stopping here cost real applications: the press was never tried where
+            # it would have worked.) A few minutes first: a confirmation mail that comes settles it by itself.
+            _unanswered(folder, add=1)
+            with db.session() as s:
+                app = s.get(Application, app_id)
+                lifecycle.move(app, "approved" if any(d.review_status == "approved" for d in app.drafts) else "draft_ready", source="run", not_sent=True,
+                               note=T("server.agent.work.thePressGotNo"))
+                app.last_event = str(rec.get("summary") or T("server.agent.work.thePressGotNo"))[:500]
+            tasks.enqueue_later("apply", ref=f"job:{job_id}", payload={"job_id": job_id, "after": "a press that got no answer"}, minutes=3, priority=30)
+            return {"status": "pressed_no_answer", "steps": result.steps}
+        # An application sent by e-mail (a second mail cannot be taken back and nobody warns of it), or a form that was
+        # pressed several times without an answer: the outcome is not known, and it is looked for before anything else.
+        lifecycle.outcome_unknown(app_id, title, T("server.agent.work.theAgentWasAbout"))
         tasks.enqueue_later("apply", ref=f"job:{job_id}", payload={"job_id": job_id}, minutes=3, priority=30)
         return {"status": UNKNOWN, "steps": result.steps}
     if result.outcome == "upgrade_checkpoint":
@@ -760,6 +780,69 @@ def _sent(app_id: int, title: str, conf: dict[str, Any], was_auto: bool) -> None
 
     _mail.watch_for_confirmation(app_id)      # (the confirmation e-mail turns "submitted" into "confirmed")
     notify.send("task_result", messages.submitted(title, evidence=str(conf.get("words") or ""), auto=was_auto, note=""), ref=f"application:{app_id}")
+
+
+def _same_form(app_id: int) -> bool:
+    """Two postings of one employer under one title whose applications are made on the very same form are one
+    opening (an employer's site that lists it under two numbers, a parent company that lists its subsidiary's): one
+    application is kept - the one that is out, else the approved one, else the earlier - and the other is set aside as
+    another listing of it. True when the one set aside is this one."""
+    from .. import discover
+    from ..models import RANK
+
+    def form(a: Application) -> str:
+        url = discover.norm_url(str((a.drafts[-1].schema or {}).get("url") or "")) if a.drafts else ""
+        return url if "/" in url else ""      # (a site's front page is not a form)
+
+    def same_opening(a: Application, b: Application) -> bool:
+        return (a.job is not None and b.job is not None and discover.norm_company(a.job.company) == discover.norm_company(b.job.company)
+                and discover.norm_title(a.job.title) == discover.norm_title(b.job.title))
+
+    aside = None
+    with db.session() as s:
+        app = s.get(Application, app_id)
+        if app is None or app.status == "withdrawn" or not form(app):
+            return False
+        for other in s.query(Application).filter(Application.id != app_id, Application.status != "withdrawn").order_by(Application.id):
+            if form(other) != form(app) or not same_opening(app, other):
+                continue
+            rank = lambda a: (a.status in SENT or a.status == UNKNOWN, any(d.review_status == "approved" for d in a.drafts), RANK.get(a.status, 0) > 0, -a.id)  # noqa: E731
+            keep, drop = (app, other) if rank(app) > rank(other) else (other, app)
+            if drop.status in SENT or drop.status == UNKNOWN:
+                continue                                   # both are out: nothing to set aside
+            lifecycle.move(drop, "withdrawn", source="run")
+            drop.last_event = T("server.agent.work.sameFormAs", p0=f"{keep.job.company} · {keep.job.title}", p1=str(keep.job.source_id or keep.job.id))[:500]
+            if drop.job is not None:
+                drop.job.duplicate_of = keep.job_id
+            aside = drop.id
+            break
+    if aside is None:
+        return False
+    lifecycle.withdraw(aside)      # (what waited for it - cards, queued work, a record to approve - is closed)
+    return aside == app_id
+
+
+PRESSES = 3      # presses that got no answer, one run after another, before the applicant is asked to look
+
+
+def _by_mail(job_id: int) -> bool:
+    with db.session() as s:
+        job = s.get(Job, job_id)
+        return job is not None and job.channel == "email"
+
+
+def _unanswered(folder: Path, add: int = 0) -> int:
+    """How many runs of this application pressed the sending button and got no answer (since the applicant last took
+    it up themselves)."""
+    p = folder / "unanswered.json"
+    try:
+        n = int(json.loads(p.read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError):
+        n = 0
+    if add:
+        n += add
+        p.write_text(json.dumps(n), encoding="utf-8")
+    return n
 
 
 def _was_sending(folder: Path, began: Any, *, recovering: bool = False) -> bool:

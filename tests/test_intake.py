@@ -84,3 +84,27 @@ def test_pdportal_import_endpoint(app_env):
         assert j.online and j.deadline == "2026-12-01 23:59" and "ashbyhq" in j.apply_url
         assert not s.query(Job).filter_by(source_id="149000").one().online
         assert s.query(Job).count() == 2  # bare ids never create rows
+
+
+def test_one_opening_listed_twice_by_one_source_with_the_same_description_is_one_posting(app_env):
+    """An employer's site listed one opening under two numbers - same title, same place, the description word for word
+    the same: both were taken for postings of their own and both were applied for."""
+    from autoapply import db, discover
+    from autoapply.models import Job
+
+    text = "Join the team that builds the live video platform. " * 20
+    with db.session() as s:
+        s.add(Job(source="amazon", source_id="10000001", company="Amazon", title="Software Engineering Intern", location="San Francisco, California, USA", status="new", online=1,
+                  apply_url="https://www.amazon.jobs/en/jobs/10000001/x", jd_text=text))
+        s.add(Job(source="amazon", source_id="10000002", company="Amazon", title="Software Engineering Intern", location="San Francisco, California, USA", status="new", online=1,
+                  apply_url="https://www.amazon.jobs/en/jobs/10000002/x", jd_text=text.replace("  ", " ") + "\n"))
+        # the same title at another place, and one whose description differs: postings of their own
+        s.add(Job(source="amazon", source_id="10000003", company="Amazon", title="Software Engineering Intern", location="Seattle, Washington, USA", status="new", online=1,
+                  apply_url="https://www.amazon.jobs/en/jobs/10000003/x", jd_text=text))
+        s.add(Job(source="amazon", source_id="10000004", company="Amazon", title="Software Engineering Intern", location="San Francisco, California, USA", status="new", online=1,
+                  apply_url="https://www.amazon.jobs/en/jobs/10000004/x", jd_text=text + "This team works on payments."))
+    assert discover.link_duplicates() == 1
+    with db.session() as s:
+        rows = {j.source_id: j for j in s.query(Job)}
+        assert rows["10000002"].duplicate_of == rows["10000001"].id
+        assert rows["10000003"].duplicate_of is None and rows["10000004"].duplicate_of is None

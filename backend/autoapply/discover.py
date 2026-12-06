@@ -195,7 +195,9 @@ def history(job_id: int) -> list[dict[str, Any]]:
 
 def link_duplicates() -> int:
     """The same posting often arrives twice: once from PD Portal and once from the employer's own site.
-    Two jobs are the same posting when their application links match, or the employer and the title match.
+    Two jobs are the same posting when their application links match, or the employer and the title match - or, from
+    one source, when employer, title, place and the whole description are the same (an employer's site that lists one
+    opening under two numbers: both were applied for, and both led to the same form).
     One row stays the main one (the one already applied to, else the PD Portal row, else the older one);
     the others point at it with ``duplicate_of`` and drop out of lists, scoring and drafting."""
     n = 0
@@ -211,6 +213,13 @@ def link_duplicates() -> int:
             if norm_company(j.company) and norm_title(j.title):
                 # the term is left out on purpose: sources word it differently ("Summer 2027" vs "2027")
                 keys.append(f"t:{norm_company(j.company)}|{norm_title(j.title)}")
+            text = " ".join((j.jd_text or "").split()).lower()
+            if len(text) >= 400 and norm_company(j.company) and norm_title(j.title):
+                # word for word the same description, for the same title at the same place: one opening listed twice.
+                # (Two teams hiring under one title differ somewhere in the text; a description too short to tell is left.)
+                import hashlib
+
+                keys.append(f"d:{norm_company(j.company)}|{norm_title(j.title)}|{' '.join((j.location or '').split()).lower()}|{hashlib.sha256(text.encode()).hexdigest()}")
             if j.source not in ("pdportal", "manual") and REQ_ID.fullmatch(j.source_id.split(":")[-1] or ""):
                 req_ids[(norm_company(j.company), j.source_id.split(":")[-1].lower())] = j
             for k in keys:
@@ -224,7 +233,7 @@ def link_duplicates() -> int:
         done: set[int] = set()
         for k, g in groups.items():
             g = [j for j in g if j.id not in done and j.duplicate_of is None]
-            if len({j.source for j in g}) < 2:  # two rows from one source are two postings (same title, different teams)
+            if len(g) < 2 or not k.startswith("d:") and len({j.source for j in g}) < 2:  # two rows from one source are two postings (same title, different teams)
                 continue
             main = sorted(g, key=lambda j: (j.application is None, j.source != "pdportal", j.id))[0]
             for j in g:

@@ -318,6 +318,9 @@ class Desk:
 
     def _hand_window(self, minutes: float) -> str:
         self.write("handed", url=self.hands.page.url)
+        from .. import browser as _browser
+
+        _browser.show_window(self.hands.page)      # (it may have been opened out of the way: it is theirs to look at now)
         if self.on_hand is not None:
             try:
                 self.on_hand()
@@ -862,6 +865,8 @@ class Desk:
         if self.card is None:
             self._stops_for("window" if window else "confirm", why)
             return "The applicant cannot be asked from here. This run is over: call report with outcome needs_you."
+        if window:
+            browser.show_window(self.hands.page)      # (opened out of the way: what they are asked to do is in it)
         todo = self.card("confirm", why, {"window": bool(window)})
         got = self._wait_for_card(todo, left=lambda: self._place_now() != was)
         if got is not None and got.get("went_on"):
