@@ -550,6 +550,9 @@ def test_a_window_nobody_has_to_look_at_opens_behind_the_others_and_its_page_goe
 
     state = lambda page: page.send(cdp.browser.get_window_for_target())[1].window_state      # noqa: E731
     with open_page(None, headless=False, executable=executable, args=["--no-proxy-server"], away=True) as page:
+        until = time.monotonic() + 3                                       # (the screen takes a moment to hand the place in front back)
+        while in_front(page) and time.monotonic() < until:
+            time.sleep(0.1)
         assert not in_front(page)                                          # what the person was doing is still in front
         assert state(page) == cdp.browser.WindowState.NORMAL               # on the screen, not minimized: its page is not "hidden"
         html = "<title>Away</title><button id=b onclick=\"document.title='pressed'\">Go</button><script>requestAnimationFrame(() => { window.drew = 1 })</script>"
