@@ -7,6 +7,10 @@ A derived view of every decision log and ADR. The source column says where the f
 
 | ID | Date | Tier | Status | By | Reviewed | Decision | Source |
 |---|---|---|---|---|---|---|---|
+| D-20261207-address-keys-guarded | 2026-12-07 | B | active | agent | false | 地址、域名只在“该雇主只有这一个已投申请、发件方不是别的案卷里的第三方、邮件没点名别的申请的雇主”时才是确定的键 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
+| D-20261207-case-file-schema | 2026-12-07 | C | open | agent | false | 案卷存为新表 `mail_case_entries`，`mail_events` 加 `facts`、`placement` 两列；申请自己的记录不存、现读 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
+| D-20261207-facts-in-triage | 2026-12-07 | C | open | agent | false | 第一步的事实并入 triage 的同一次模型调用，定性的第二次调用只在案卷改变含义时发生 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
+| D-20261207-party-overrides-name | 2026-12-07 | B | active | agent | false | 另一个案卷把发件方列为第三方（或正在等它）、而旧匹配器的选择只靠雇主名时，不直接采用旧答案，交给模型在候选里选 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
 | D-20261206-agent-merges | 2026-12-06 | D | active | human | true | 合并方式改为 `agent`：PR 的检查、扫描告警和审查对话都干净后由 agent 合并；为此在工作流里新增这个取值 | docs/decisions/log.md |
 | D-20261206-learned-rule-assertion | 2026-12-06 | C | active | agent | true | 程序自己写下的浏览器规则带 `learned` 标记，原有测试里对规则格式的断言随之改为新格式 | docs/decisions/log.md |
 | D-20261206-open-questions-assertion | 2026-12-06 | C | active | human | true | 未回答的问题跟着申请走，原有测试里“新的一轮开始时没有遗留问题”的断言随之改写 | docs/decisions/log.md |

@@ -89,6 +89,12 @@ def _start_up() -> None:
         _sites.queue_due()
     except Exception:  # noqa: BLE001 - never a reason not to start
         logging.getLogger("autoapply").exception("could not queue the distilling of the sites' notes")
+    try:      # the case files of the mails already placed (mail_cases.py): built once, before anything is placed again
+        from .. import mail_cases as _mail_cases
+
+        _mail_cases.backfill()
+    except Exception:  # noqa: BLE001 - never a reason not to start; built at the next start
+        logging.getLogger("autoapply").exception("could not build the mail case files")
     try:      # mails on a "which application is this?" card: placed again, by their posting's number or title
         mail.rematch_unplaced()
     except Exception:  # noqa: BLE001 - never a reason not to start
