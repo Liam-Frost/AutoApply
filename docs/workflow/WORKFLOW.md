@@ -307,14 +307,17 @@ PR 标题用同样的格式。仓库使用压缩合并时，进入主干的那�
 | `manual`（默认） | agent 不合并。它报告 PR 已就绪，然后停下 |
 | `ask` | 每个 PR 问你一次 |
 | `auto` | 启用 GitHub 自带的自动合并，由仓库的必需检查把关 |
+| `agent` | agent 自己确认 PR 已就绪后合并：最新提交的检查全部通过、代码扫描没有未处理的告警、审查对话全部解决。不启用 GitHub 的自动合并 |
 
 `auto` 不绕过分支保护。仓库没有设置必需检查时，自动合并会立刻合并，所以这种情况下按 `ask` 处理。
+
+`agent` 是为没有设置必需检查的仓库准备的：把关的不是 GitHub，而是 agent 在合并前逐项核对并在报告里写明的三项结果。它同样不绕过分支保护，不强制推送。C 档和 D 档的改动仍然要先问；发版仍然按 `release.mode`。
 
 ### 什么时候盯着，什么时候等下次
 
 | 情况 | 做法 |
 |---|---|
-| 一轮迭代有多个 PR，且合并策略是 `auto` | agent 留在会话里：等每个 PR 合并、确认主干正常、再做下一个 |
+| 一轮迭代有多个 PR，且合并策略是 `auto` 或 `agent` | agent 留在会话里：等每个 PR 合并、确认主干正常、再做下一个 |
 | 其他情况 | 开完 PR、处理完第一轮结果就结束。之后的状态在下次会话启动时出现在快照里 |
 
 ### 启动快照里的交付状态
@@ -448,7 +451,7 @@ hook 出问题时不会挡住会话，但会留下记录。收到无法解析的
 | `commit.convention` | 提交信息的约定 | `conventional` |
 | `commit.pattern`、`commit.types`、`commit.max_subject` | 自定义正则、允许的类型、标题长度上限 | 空、十种类型、72 |
 | `commit.long_subject_ok` | 匹配这些正则的标题不检查长度 | 依赖更新机器人的标题 |
-| `delivery.merge` | 合并策略 | `manual` |
+| `delivery.merge` | 合并策略 | `agent` |
 | `delivery.max_reruns`、`delivery.max_fix_attempts` | 重跑和修复的次数上限 | 2、2 |
 | `delivery.github` | 启动快照是否查询 GitHub | `true` |
 | `delivery.alert_threshold` | 告警达到哪个级别就警告并阻断发版 | `high` |

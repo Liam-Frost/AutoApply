@@ -63,6 +63,7 @@ Follow `delivery.merge`:
 | `manual` | Do not merge. Report that the pull request is ready and stop |
 | `ask` | Ask the user. Merge only on a yes for this pull request |
 | `auto` | Enable GitHub's own auto-merge with `gh pr merge <number> --auto --squash`. If the repository has no required checks, auto-merge would merge at once, so treat it as `ask` instead |
+| `agent` | Merge it yourself with `gh pr merge <number> --squash --delete-branch` once you have checked, on the latest commit: every check passed, no open code-scanning alert, every review thread resolved. Say the three results in your report. Do not enable GitHub's auto-merge. Tier C and D changes are still asked first |
 
 Never bypass branch protection and never force-push.
 
@@ -74,7 +75,7 @@ Never bypass branch protection and never force-push.
 
 ## When to stay and when to leave
 
-- **Several pull requests and `merge: auto`**: stay in the session. Wait for each merge, confirm the default branch, rebase the next branch, carry on.
+- **Several pull requests and `merge: auto` or `agent`**: stay in the session. Wait for each merge, confirm the default branch, rebase the next branch, carry on.
 - **Anything else**: after opening the pull request and dealing with the first round of results, update `state.md` and end the turn. The session snapshot reports where things stand next time.
 
 ## Stop and ask the user when

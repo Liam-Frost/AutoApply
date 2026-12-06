@@ -26,7 +26,7 @@
     "max_subject": 160
   },
   "delivery": {
-    "merge": "manual"
+    "merge": "agent"
   },
   "review": {
     "model": {}

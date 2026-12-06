@@ -86,3 +86,12 @@
 - rejected: 不加标记、沿用原格式（无法区分两种规则，程序要么永远不更新自己学到的规则，要么会改写申请人的选择）
 - paths: tests/test_agent_work.py, backend/autoapply/browser_policy.py
 
+### D-20261206-agent-merges 合并方式改为 `agent`：PR 的检查、扫描告警和审查对话都干净后由 agent 合并；为此在工作流里新增这个取值
+- tier: D
+- decided_by: human
+- reviewed: true
+- status: active
+- why: 以后有什么更改都由你来合并
+- rejected: `manual`（每个 PR 都要等负责人动手）；`ask`（每个 PR 问一次）；`auto`（仓库没有设置必需检查，GitHub 的自动合并会不等 CI 立刻合并，负责人也说过不开自动合并）
+- paths: docs/governance/workflow.config.json, docs/workflow/WORKFLOW.md, .agents/skills/wf-pr/SKILL.md, .agents/skills/wf-adopt/SKILL.md
+
