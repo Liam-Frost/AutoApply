@@ -8,7 +8,7 @@ A derived view of every decision log and ADR. The source column says where the f
 | ID | Date | Tier | Status | By | Reviewed | Decision | Source |
 |---|---|---|---|---|---|---|---|
 | D-20261206-agent-merges | 2026-12-06 | D | active | human | true | 合并方式改为 `agent`：PR 的检查、扫描告警和审查对话都干净后由 agent 合并；为此在工作流里新增这个取值 | docs/decisions/log.md |
-| D-20261206-learned-rule-assertion | 2026-12-06 | C | active | agent | false | 程序自己写下的浏览器规则带 `learned` 标记，原有测试里对规则格式的断言随之改为新格式 | docs/decisions/log.md |
+| D-20261206-learned-rule-assertion | 2026-12-06 | C | active | agent | true | 程序自己写下的浏览器规则带 `learned` 标记，原有测试里对规则格式的断言随之改为新格式 | docs/decisions/log.md |
 | D-20261206-open-questions-assertion | 2026-12-06 | C | active | human | true | 未回答的问题跟着申请走，原有测试里“新的一轮开始时没有遗留问题”的断言随之改写 | docs/decisions/log.md |
 | D-20261206-resend-unanswered-form | 2026-12-06 | C | active | human | true | 表单提交后网站没有回应时重新提交，不停下来等结果；核实需要申请人出面时不等申请人；邮件申请不在此列 | docs/decisions/log.md |
 | D-20261123-change-fragments-one-source | 2026-11-23 | C | active | human | true | 发版说明以 change fragment 为唯一来源；CHANGELOG.md、程序内的发布历史和 GitHub release notes 都由它生成，不手改 | docs/decisions/log.md |
