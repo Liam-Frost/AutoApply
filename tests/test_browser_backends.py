@@ -528,6 +528,8 @@ def test_a_window_nobody_has_to_look_at_opens_behind_the_others_and_its_page_goe
     """Every scan and every application opened its window in front of whatever the person was doing, and took the
     keyboard. It opens behind every other window, and the window the person was in stays the active one - while the
     page goes on like one in front: it draws, takes a press, gives a picture of itself. Asked for, it is put in front."""
+    if importlib.util.find_spec("nodriver") is None:
+        pytest.skip("Install the nodriver extra to run native integration tests")
     import ctypes
     import time
 
