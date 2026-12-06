@@ -3362,6 +3362,8 @@ def put_settings(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
 
     try:
         browser_policy.validate(body.get("settings") or {})
+        if "browser.rules" in (body.get("settings") or {}):
+            body["settings"]["browser.rules"] = browser_policy.as_saved(body["settings"]["browser.rules"], db.get_setting("browser.rules") or [])
         agentbudget.validate(body.get("settings") or {})
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc

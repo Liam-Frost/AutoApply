@@ -304,7 +304,7 @@ def test_the_ordinary_browser_is_opened_as_a_window_even_where_nobody_looks(app_
     asked = []
 
     @contextmanager
-    def opened(state, *, headless, executable, args, profile=None):
+    def opened(state, *, headless, executable, args, profile=None, away=False):
         asked.append(headless)
         yield object()
 
@@ -485,7 +485,7 @@ def test_the_ordinary_browser_gives_a_file_to_a_field_inside_a_frame(native_page
     assert page.evaluate("() => document.querySelector('#f').contentDocument.querySelector('#cv').files[0].name") == "Resume.pdf"
 
 
-def test_a_site_that_refused_the_automated_browser_is_worked_in_the_other_one_from_then_on(app_env):
+def test_a_site_that_refused_the_automated_browser_is_worked_in_the_other_one_from_then_on(as_configured):
     """What happened on real applications: the hidden browser's first run saved the site's cookies, which marked the site
     as "signed in there"; the site then refused that browser, the application got further in the ordinary one and a rule
     was written - and the mark outranked the rule: every later run began in the refused browser again, a send was
@@ -517,3 +517,61 @@ def test_a_site_that_refused_the_automated_browser_is_worked_in_the_other_one_fr
     assert bp.remember(key, "playwright") and bp.select(key).backend == "playwright"
     db.set_setting("browser.rules", [{"tenant": key, "backend": "nodriver", "operations": []}])
     assert not bp.remember(key, "playwright") and bp.select(key).backend == "nodriver"
+    # ... and a rule the program wrote is theirs once they change it in the settings
+    learned = [{"tenant": key, "backend": "nodriver", "operations": [], "learned": True}]
+    assert bp.as_saved(learned, learned) == learned
+    assert bp.as_saved([{**learned[0], "backend": "playwright"}], learned) == [{"tenant": key, "backend": "playwright", "operations": []}]
+
+
+@pytest.mark.skipif(__import__("sys").platform != "win32", reason="a window on the person's own screen")
+def test_a_window_nobody_has_to_look_at_opens_behind_the_others_and_its_page_goes_on(tmp_path):
+    """Every scan and every application opened its window in front of whatever the person was doing, and took the
+    keyboard. It opens behind every other window, and the window the person was in stays the active one - while the
+    page goes on like one in front: it draws, takes a press, gives a picture of itself. Asked for, it is put in front."""
+    import ctypes
+    import time
+
+    from nodriver import cdp
+
+    from autoapply.browser import find_chrome, show_window
+    from autoapply.nodriver_backend import open_page
+
+    executable = find_chrome()
+    if not executable:
+        pytest.skip("Chrome or Edge is required")
+    user = ctypes.windll.user32
+
+    def in_front(page):      # is the active window one of this browser's?
+        owner = ctypes.c_ulong()
+        user.GetWindowThreadProcessId(user.GetForegroundWindow(), ctypes.byref(owner))
+        return owner.value == page.context.browser._process.pid
+
+    state = lambda page: page.send(cdp.browser.get_window_for_target())[1].window_state      # noqa: E731
+    with open_page(None, headless=False, executable=executable, args=["--no-proxy-server"], away=True) as page:
+        assert not in_front(page)                                          # what the person was doing is still in front
+        assert state(page) == cdp.browser.WindowState.NORMAL               # on the screen, not minimized: its page is not "hidden"
+        html = "<title>Away</title><button id=b onclick=\"document.title='pressed'\">Go</button><script>requestAnimationFrame(() => { window.drew = 1 })</script>"
+        page.goto("data:text/html," + quote(html))
+        page.wait_for_function("() => window.drew === 1")                 # it draws
+        assert page.evaluate("() => document.visibilityState") == "visible"
+        page.locator("#b").click()
+        began = time.monotonic()
+        assert page.title() == "pressed" and page.screenshot().startswith(b"\x89PNG") and time.monotonic() - began < 10
+        assert not in_front(page)                                          # ... and working in it took nothing from them
+        show_window(page)                                                  # something in it is the person's to do
+        time.sleep(0.5)
+        assert state(page) == cdp.browser.WindowState.MAXIMIZED
+
+
+def test_which_windows_open_out_of_the_way(monkeypatch):
+    from autoapply import browser
+
+    place = browser._Place()
+    place.headless = False
+    monkeypatch.delenv("AUTOAPPLY_WINDOWS_IN_FRONT", raising=False)
+    assert browser._out_of_the_way(False, place)                 # a scan, an application: nobody has to look
+    assert not browser._out_of_the_way(True, place)              # a sign-in, the last press, "show me the window"
+    place.env = {"DISPLAY": ":99"}
+    assert not browser._out_of_the_way(False, place)             # a virtual screen disturbs nobody
+    place.env, place.headless = {}, True
+    assert not browser._out_of_the_way(False, place)             # a hidden page has no window

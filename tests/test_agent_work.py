@@ -142,11 +142,16 @@ def test_a_sign_in_only_the_applicant_can_make_is_a_card_the_task_waits_for(agen
 
 
 def test_a_run_cut_off_after_it_said_it_was_sending_is_an_outcome_that_is_not_known(agent):
-    """The employer may have the application; pressing the button again would be the worse mistake."""
+    """An application sent by e-mail may be with the employer: a second mail cannot be taken back, so it is looked for
+    before anything else. (A form is sent again - see the test below.)"""
     from autoapply import tasks
     from autoapply.models import UNKNOWN, Task
 
     db.set_setting("submit.policy", "auto")
+    with db.session() as s:      # (sent by e-mail: the one kind of application that is not simply sent again)
+        from autoapply.models import Job
+
+        s.get(Job, agent.job).channel = "email"
     agent.ends.append({"outcome": "", "stopped": "timeout", "journal": [{"kind": "sending", "button": "Submit application", "url": "https://careers.acme.example/apply/review"}]})
     tasks.enqueue("apply", ref=f"job:{agent.job}", payload={"job_id": agent.job})
     assert tasks.drain() == 1
@@ -168,6 +173,10 @@ def test_a_look_that_finds_the_application_was_not_sent_lets_it_be_worked_again(
     from autoapply.models import UNKNOWN, Task
 
     db.set_setting("submit.policy", "auto")
+    with db.session() as s:      # (sent by e-mail: the one kind of application that is not simply sent again)
+        from autoapply.models import Job
+
+        s.get(Job, agent.job).channel = "email"
     agent.ends += [{"outcome": "", "stopped": "timeout", "journal": [{"kind": "sending", "button": "Submit"}]},
                    {"outcome": "ready", "record": {"summary": "The site lists it under Drafts; nothing was sent."}}, SENT]
     tasks.enqueue("apply", ref=f"job:{agent.job}", payload={"job_id": agent.job})
@@ -446,6 +455,10 @@ def test_a_run_that_said_it_was_sending_and_did_not_confirm_it_leaves_the_outcom
     from autoapply import tasks
 
     db.set_setting("submit.policy", "auto")
+    with db.session() as s:      # (sent by e-mail: the one kind of application that is not simply sent again)
+        from autoapply.models import Job
+
+        s.get(Job, agent.job).channel = "email"
     said = [{"kind": "sending", "button": "Submit application"}]
     # it pressed, and then could not find a confirmation: the press may have gone through
     agent.ends.append({"outcome": "cannot", "journal": said, "record": {"summary": "After the press the page went blank; I could not find a confirmation."}})
@@ -907,3 +920,74 @@ def test_a_record_waiting_for_approval_keeps_its_window_and_an_approval_meanwhil
     began = time.monotonic()
     assert tasks.drain() == 1 and 5 <= time.monotonic() - began < 30
     assert _state(other)[0] == "draft_ready" and len(opened) == 2 and not tasks.KEPT
+
+
+
+def test_a_form_whose_press_got_no_answer_is_sent_again_and_the_applicant_is_asked_only_after_several(agent):
+    """What happened on real applications: the site took the press without answering (a browser it did not trust), the
+    program filed the outcome as not known and from then on only looked - five presses over two applications, none of
+    them tried again where it would have worked, both budgets used up. A site tells an applicant who applies twice, and
+    a second copy of a form does little harm: the next run looks and sends it again."""
+    from autoapply import tasks
+    from autoapply.models import UNKNOWN, Task
+
+    def due_now():
+        with db.session() as s:
+            for t in s.query(Task).filter_by(status="queued", kind="apply"):
+                t.due_at = None
+
+    db.set_setting("submit.policy", "auto")
+    pressed = {"outcome": "cannot", "journal": [{"kind": "sending", "button": "Submit application"}], "record": {"summary": "The form stayed as it was: no error, no confirmation."}}
+    agent.ends += [pressed, SENT]
+    tasks.enqueue("apply", ref=f"job:{agent.job}", payload={"job_id": agent.job})
+    assert tasks.drain() == 1
+    status, _, cards, _ = _state(agent.job)
+    assert status == "draft_ready" and not [k for k, _ in cards if k in ("submit", "failed")]      # nothing for the applicant to do: it goes on
+    due_now()
+    assert tasks.drain() == 1 and [x["mode"] for x in agent.seen] == ["auto", "auto"]              # a run that may send, not one that only looks
+    assert _state(agent.job)[0] == "submitted"
+
+
+def test_a_form_pressed_several_times_without_an_answer_is_the_applicants_to_look_at(agent):
+    from autoapply import tasks
+    from autoapply.agent import work
+    from autoapply.models import UNKNOWN, Task
+
+    db.set_setting("submit.policy", "auto")
+    pressed = {"outcome": "cannot", "journal": [{"kind": "sending", "button": "Submit application"}], "record": {"summary": "No answer."}}
+    agent.ends += [pressed] * (work.PRESSES + 1)
+    tasks.enqueue("apply", ref=f"job:{agent.job}", payload={"job_id": agent.job})
+    for _ in range(work.PRESSES + 1):
+        assert tasks.drain() == 1
+        with db.session() as s:
+            for t in s.query(Task).filter_by(status="queued", kind="apply"):
+                t.due_at = None
+    status, _, cards, _ = _state(agent.job)
+    assert status == UNKNOWN and [k for k, _ in cards] == ["submit"]
+
+
+
+def test_two_listings_that_lead_to_one_form_are_one_application(agent):
+    """A parent company's site listed its subsidiary's opening under two numbers, with one description: both were
+    applied for, both led to the same form on the subsidiary's site, and two records waited for approval. The earlier
+    application is kept; the other is set aside as another listing of it - and says of which."""
+    from autoapply import tasks
+    from autoapply.models import Application, Job, Todo
+
+    with db.session() as s:
+        twin = Job(source="manual", source_id="a2", company="Acme", title="Backend Intern", apply_url="https://careers.acme.example/jobs/2", jd_text="x" * 300, status="queued", online=1)
+        other = Job(source="manual", source_id="b1", company="Acme", title="Data Intern", apply_url="https://careers.acme.example/jobs/3", jd_text="y" * 300, status="queued", online=1)
+        s.add_all([twin, other])
+        s.flush()
+        twin_id, other_id = twin.id, other.id
+    db.set_setting("submit.policy", "approve")
+    agent.ends += [READY, READY, READY]              # (READY's record names one form address: https://careers.acme.example/apply/review)
+    for job_id in (agent.job, twin_id, other_id):
+        tasks.enqueue("apply", ref=f"job:{job_id}", payload={"job_id": job_id})
+    assert tasks.drain() == 3
+    with db.session() as s:
+        first, second, third = (s.query(Application).filter_by(job_id=j).one() for j in (agent.job, twin_id, other_id))
+        assert first.status == "draft_ready" and second.status == "withdrawn" and "a1" in second.last_event
+        assert s.get(Job, twin_id).duplicate_of == agent.job
+        assert third.status == "draft_ready"         # another title on the same form (one form for every opening) is another application
+        assert not s.query(Todo).filter(Todo.status == "open", Todo.ref.like(f"%:{second.id}%")).count()      # nothing of the one set aside waits for the applicant

@@ -355,6 +355,46 @@ def _window_place(for_person: bool, headless: bool, tenant_key: str | None, url:
     return place
 
 
+def _out_of_the_way(for_person: bool, place: _Place) -> bool:
+    """A window nobody is asked to look at opens out of the way - the automated browser's minimized, the ordinary
+    browser's behind every other window (nodriver_backend.AWAKE_ARGS says why not minimized): it used to open in front
+    of whatever the person was doing, for every scan and every application. Not a window a person is to use (a
+    sign-in, the last press, "show me the window while the agent works"), and not one on a virtual screen, where
+    nobody is disturbed."""
+    return not for_person and not place.headless and not place.env and not place.pictures and not os.environ.get("AUTOAPPLY_WINDOWS_IN_FRONT")
+
+
+def _window(page: Any, state: str | None) -> None:
+    """A window of the automated browser: put away ("minimized") or in front of the person ("shown"); every page of a
+    window that is put away is told it is the focused one, so that it goes on drawing (see nodriver_backend.AWAKE_ARGS).
+    ``state`` None: only that."""
+    try:
+        cdp = page.context.new_cdp_session(page)
+        if state != "shown":
+            cdp.send("Emulation.setFocusEmulationEnabled", {"enabled": True})
+        if state:
+            window = cdp.send("Browser.getWindowForTarget")["windowId"]
+            if state == "shown":
+                cdp.send("Browser.setWindowBounds", {"windowId": window, "bounds": {"windowState": "normal"}})
+            cdp.send("Browser.setWindowBounds", {"windowId": window, "bounds": {"windowState": "minimized" if state == "minimized" else "maximized"}})
+            if state == "shown":
+                page.bring_to_front()
+    except Exception as e:  # noqa: BLE001 - where the window stands never fails the work in it
+        logging.getLogger("autoapply.browser").info("the window could not be %s (%s)", state or "kept awake", type(e).__name__)
+
+
+def show_window(page: Any) -> None:
+    """Put the window in front of the person: something in it is theirs to do (a check to pass, the last press). A
+    window that was opened out of the way would otherwise stay minimized while they are asked to use it."""
+    if hasattr(page, "set_window"):          # the ordinary browser
+        try:
+            page.set_window("shown")
+        except Exception as e:  # noqa: BLE001
+            logging.getLogger("autoapply.browser").info("the window could not be shown (%s)", type(e).__name__)
+    else:
+        _window(page, "shown")
+
+
 _env_lock = threading.RLock()
 
 
@@ -463,7 +503,8 @@ def open_page(tenant_key: str | None = None, *, headless: bool = True, downloads
                 if place.pictures:
                     raise RuntimeError(T("server.browser.thisSiteHasTo"))
                 with _environment(place.env):          # an ordinary Chrome takes its screen from the environment it is started in
-                    opened = nodriver_backend.open_page(state, headless=headless and place.headless, executable=executable, args=net.chrome_args() + place.args, profile=profile)
+                    opened = nodriver_backend.open_page(state, headless=headless and place.headless, executable=executable, args=net.chrome_args() + place.args, profile=profile,
+                                                        away=_out_of_the_way(for_person, place))
                     page = opened.__enter__()
                 before, _now.backend = getattr(_now, "backend", None), "nodriver"
                 seen, _now.visible = getattr(_now, "visible", False), not (headless and place.headless)
@@ -485,6 +526,11 @@ def open_page(tenant_key: str | None = None, *, headless: bool = True, downloads
         on_this_screen = not place.headless and not place.env and not place.pictures
         if on_this_screen:      # (a window on this computer's screen: it opens as large as the screen allows - see below)
             options = {**options, "args": [*options.get("args", []), "--start-maximized"]}
+        away = on_this_screen and _out_of_the_way(for_person, place)
+        if away:
+            from .nodriver_backend import AWAKE_ARGS
+
+            options = {**options, "args": [*options.get("args", []), *AWAKE_ARGS]}
         if place.env:
             options["env"] = {**os.environ, **place.env}
         shown_remotely = place.pictures
@@ -507,6 +553,9 @@ def open_page(tenant_key: str | None = None, *, headless: bool = True, downloads
             ctx.set_default_timeout(15000)
             ctx.set_default_navigation_timeout(75000)  # large career sites take 30-45 s to load over a slow link; 15 s gave up on them
             page = ctx.new_page()
+            if away:
+                ctx.on("page", lambda new: _window(new, None))      # (a tab the site opens is kept drawing as well)
+                _window(page, "minimized")
             window = None
             if shown_remotely:
                 window = remote.attach(page, title=place.title, purpose=operation, tenant=str(tenant_key or ""))

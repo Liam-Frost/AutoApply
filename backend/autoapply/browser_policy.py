@@ -153,6 +153,13 @@ def session_browser(tenant: str) -> str:
     return found.backend if found else "playwright"
 
 
+def as_saved(rules: list, stored: list) -> list:
+    """The rules as the applicant saves them in the settings. A rule the program wrote ("learned") that they changed is
+    theirs from then on - remember() must not rewrite a choice they made; one they left as it was stays the program's."""
+    kept = {(r.get("tenant"), r.get("backend")) for r in stored if r.get("learned")}
+    return [r if not r.get("learned") or (r.get("tenant"), r.get("backend")) in kept else {k: v for k, v in r.items() if k != "learned"} for r in rules]
+
+
 def remember(tenant: str, backend: str) -> bool:
     """A site that an application got further on in ``backend`` after the other browser was refused: the site's work
     moves there - the next task starts in it, and its sign-in is kept from it. A rule the program wrote itself
