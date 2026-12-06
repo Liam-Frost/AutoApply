@@ -801,13 +801,14 @@ def _sign_in_not_needed(site: str) -> None:
 
 
 def _forms(a: Application) -> set[str]:
-    """The addresses this application's form has been found at, over all its records - not the posting's own address
-    (a run that never opened the form reports the posting's), and not a site's front page."""
+    """The addresses this application's form has been found at, over all its records (not a site's front page). A run
+    that never opened the form reports the posting's own page: that is one of them too, and does no harm - two
+    applications are taken for one only where they name the same address, and a posting's page is another posting's
+    form only when it really is its form (a board whose posting address is the application form itself)."""
     from .. import discover
 
-    own = discover.norm_url(a.job.apply_url) if a.job is not None else ""
     found = {discover.norm_url(str((d.schema or {}).get("url") or "")) for d in a.drafts}
-    return {u for u in found if u and "/" in u and u != own}
+    return {u for u in found if u and "/" in u}
 
 
 def same_forms(only: int | None = None) -> list[int]:

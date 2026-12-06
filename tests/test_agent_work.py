@@ -1012,3 +1012,26 @@ def test_a_run_cut_off_in_the_browser_that_worked_still_moves_the_site_there(age
     except Exception:  # noqa: BLE001 - how a cut-off run is reported is not what this test is about
         pass
     assert {"tenant": "generic:careers.acme.example", "backend": "nodriver", "operations": [], "learned": True} in (db.get_setting("browser.rules") or [])
+
+
+def test_a_posting_whose_address_is_the_form_itself_is_still_found_to_be_the_same_application(agent):
+    """One listing was imported with the application form as its address (a board that gives the form's address for the
+    posting), the other led there from the employer's page: both records name that form, and they are one application."""
+    from autoapply import tasks
+    from autoapply.models import Application, Job
+
+    form = READY["record"]["url"]
+    with db.session() as s:
+        s.get(Job, agent.job).apply_url = form                 # (its posting's address is the form)
+        twin = Job(source="manual", source_id="a2", company="Acme", title="Backend Intern", apply_url="https://careers.acme.example/jobs/2", jd_text="x" * 300, status="queued", online=1)
+        s.add(twin)
+        s.flush()
+        twin_id = twin.id
+    db.set_setting("submit.policy", "approve")
+    agent.ends += [READY, READY]
+    for job_id in (agent.job, twin_id):
+        tasks.enqueue("apply", ref=f"job:{job_id}", payload={"job_id": job_id})
+    assert tasks.drain() == 2
+    with db.session() as s:
+        first, second = (s.query(Application).filter_by(job_id=j).one() for j in (agent.job, twin_id))
+        assert first.status == "draft_ready" and second.status == "withdrawn" and s.get(Job, twin_id).duplicate_of == agent.job
