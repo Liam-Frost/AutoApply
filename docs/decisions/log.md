@@ -64,3 +64,25 @@
 - migrated_from: docs/release-architecture.md
 - paths: backend/autoapply/release/versions.py
 
+<!-- 以下两条于 2026-12-06 补记：相应改动的一部分已随 #180 合并，当时没有留下记录。
+     第一条的 `why` 是负责人在当天对话里的原话；负责人同时交代按这段话补写这条记录。 -->
+
+### D-20261206-resend-unanswered-form 表单提交后网站没有回应时重新提交，不停下来等结果；核实需要申请人出面时不等申请人；邮件申请不在此列
+- tier: C
+- decided_by: human
+- reviewed: true
+- status: active
+- why: 其实不用太过担心重复投递，绝大多数公司/ATS使用一个账号第二次投同递一个岗位基本都会提醒的，再说重复投递也不会有什么毁灭性的后果，现在对于这块太谨慎了，我觉得除了邮件申请的情况可能需要注意，其他的场景下不太需要这样
+- rejected: 维持“结果未确认、只查看”（真实申请里预算用完也没有发出）；邮件申请也重发（第二封邮件收不回，也没有系统提示重复）
+- brief: docs/decisions/briefs/D-20261206-resend-unanswered-form.md
+- paths: backend/autoapply/agent/apply.md, backend/autoapply/agent/work.py
+
+### D-20261206-learned-rule-assertion 程序自己写下的浏览器规则带 `learned` 标记，原有测试里对规则格式的断言随之改为新格式
+- tier: C
+- decided_by: agent
+- reviewed: false
+- status: active
+- why: 改断言属于 C 档，这一条是 agent 在 #180 里自行改的，事后补记，等负责人过目。规则多出 `learned` 字段是为了区分“程序学到的规则”和“申请人自己定的规则”：前者跟随最新的发现，后者不被程序改写。原断言逐字比较整条规则，新字段加入后必然不等；断言检查的行为（换浏览器后写下一条规则）没有变。
+- rejected: 不加标记、沿用原格式（无法区分两种规则，程序要么永远不更新自己学到的规则，要么会改写申请人的选择）
+- paths: tests/test_agent_work.py, backend/autoapply/browser_policy.py
+

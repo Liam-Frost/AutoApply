@@ -7,6 +7,8 @@ A derived view of every decision log and ADR. The source column says where the f
 
 | ID | Date | Tier | Status | By | Reviewed | Decision | Source |
 |---|---|---|---|---|---|---|---|
+| D-20261206-learned-rule-assertion | 2026-12-06 | C | active | agent | false | 程序自己写下的浏览器规则带 `learned` 标记，原有测试里对规则格式的断言随之改为新格式 | docs/decisions/log.md |
+| D-20261206-resend-unanswered-form | 2026-12-06 | C | active | human | true | 表单提交后网站没有回应时重新提交，不停下来等结果；核实需要申请人出面时不等申请人；邮件申请不在此列 | docs/decisions/log.md |
 | D-20261123-change-fragments-one-source | 2026-11-23 | C | active | human | true | 发版说明以 change fragment 为唯一来源；CHANGELOG.md、程序内的发布历史和 GitHub release notes 都由它生成，不手改 | docs/decisions/log.md |
 | D-20261123-patch-bump-by-default | 2026-11-23 | C | active | human | true | 每次发版默认只升修订号，新功能也一样；次版本和主版本只在某个 fragment 声明 bump 时才升 | docs/decisions/log.md |
 | D-20261123-published-derived-from-tag | 2026-11-23 | C | active | human | true | “已发布”由 tag 是否存在推出，不写进任何文件 | docs/decisions/log.md |
