@@ -793,7 +793,8 @@ def _same_form(app_id: int) -> bool:
     from ..models import RANK
 
     def form(a: Application) -> str:
-        url = discover.norm_url(str((a.drafts[-1].schema or {}).get("url") or "")) if a.drafts else ""
+        # (the latest record that names the form: a run that did not open it reports a record without an address)
+        url = next((u for u in (discover.norm_url(str((d.schema or {}).get("url") or "")) for d in reversed(a.drafts)) if u), "")
         return url if "/" in url else ""      # (a site's front page is not a form)
 
     def same_opening(a: Application, b: Application) -> bool:
