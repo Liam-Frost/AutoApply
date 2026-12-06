@@ -676,7 +676,7 @@ def test_a_browser_can_be_tried_whatever_the_page_said_and_the_agent_moves_an_ap
     assert agent.seen[0]["changed_browser"] is False and agent.seen[-1]["changed_browser"] is True
     assert not [c for c in _state(agent.job)[2] if c[0] in ("failed", "takeover", "resume")]      # nothing was the applicant's to do
     # it got further there: the next application on this site begins in that browser
-    assert {"tenant": "generic:careers.acme.example", "backend": "nodriver", "operations": []} in db.get_setting("browser.rules")
+    assert {"tenant": "generic:careers.acme.example", "backend": "nodriver", "operations": [], "learned": True} in db.get_setting("browser.rules")
 
     # a failed application whose page said "Access Forbidden" can still be tried in the ordinary browser by hand
     with db.session() as session:
