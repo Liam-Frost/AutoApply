@@ -431,3 +431,80 @@ def test_one_sites_automatic_mails_in_one_conversation_are_not_one_application(a
     # the title stated by the reading of the mail: the conversation is no evidence, the title places it
     later.job_title = "Computer Architecture Intern"
     assert mail_cases.associate(later).application_id == second
+
+
+# --- review of PR #190 ----------------------------------------------------------------------------------------------------
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("by", ["user", "match"])
+def test_a_vendors_receipt_placed_after_it_was_read_is_read_for_its_application(app_env, monkeypatch, by):
+    """A vendor's "Received!" two applications wait for stays unplaced, read alone as a confirmation. Placed later - by
+    the applicant on the card, or by rematch_unplaced (link by "match") - it is read for the application it is put on:
+    the check's round, not the employer's confirmation."""
+    from autoapply import db, mail
+    from autoapply.models import Application, MailEvent, RecruitmentRound
+
+    north = _sent("Northwind Example", "Software Developer Co-op", "886001", datetime(2026, 10, 1))
+    _sent("Globex Example", "Platform Co-op", "886002", datetime(2026, 10, 2))
+    globex_body = NAMES_VENDOR.replace("Northwind Example", "Globex Example")
+    _reader(monkeypatch, {"Next step: criminal record check": _employer_triage("Northwind Example", NAMES_VENDOR),
+                          "Background check": _employer_triage("Globex Example", globex_body), "Received!": VENDOR_TRIAGE},
+            [_msg("north-1", EMPLOYER, "Next step: criminal record check", NAMES_VENDOR, 2),
+             _msg("globex-1", "People <people@globex.example>", "Background check", globex_body, 3),
+             _msg("vendor-1", VENDOR, "Received!", RECEIVED, 5)])
+    assert mail.track()["unmatched"] == 1
+    with db.session() as s:
+        vendor = s.query(MailEvent).filter_by(message_id="vendor-1").one()
+        assert vendor.application_id is None and vendor.category == "confirmation"
+
+    mail.link("vendor-1", [north], by=by)
+    with db.session() as s:
+        vendor = s.query(MailEvent).filter_by(message_id="vendor-1").one()
+        check = s.query(RecruitmentRound).filter_by(application_id=north).one()
+        assert vendor.application_id == north and vendor.category != "confirmation"
+        assert vendor.round_id == check.id and vendor.recruitment_signal["kind"] == "completion"
+        assert vendor.recruitment_signal["disposition"] == "applied" and check.execution_status == "completed"
+        a = s.get(Application, north)
+        assert a.status == "submitted" and "vendor-1" not in json.dumps(a.evidence or {})
+
+
+def test_a_third_partys_mail_in_a_finished_rounds_conversation_is_that_rounds():
+    """A testing company's result, sent in the conversation of the first assessment while a second one is open: the
+    conversation says which round; the one open round of that kind is only for a mail in a conversation of its own."""
+    from autoapply import mail_recruitment
+    from autoapply.models import MailEvent, RecruitmentRound
+
+    first = RecruitmentRound(id=1, application_id=1, type="online_assessment", execution_status="completed")
+    second = RecruitmentRound(id=2, application_id=1, type="online_assessment", execution_status="pending")
+    invitation = MailEvent(id=10, message_id="invite-1", thread_id="tests-thread-1", round_id=1, recruitment_signal={"disposition": "applied"})
+    signal = {"kind": "outcome", "round_type": "online_assessment", "outcome": "passed", "via_party": "TestCentre Example", "round_number": None}
+    in_thread = MailEvent(id=11, message_id="result-1", thread_id="tests-thread-1")
+    assert mail_recruitment._identity([first, second], [invitation], in_thread, signal) == (first, "")
+    own = MailEvent(id=12, message_id="result-2", thread_id="testcentre-own-thread")
+    assert mail_recruitment._identity([first, second], [invitation], own, signal) == (second, "")
+
+
+def test_a_number_only_in_the_quoted_older_mail_is_no_key(app_env, monkeypatch):
+    """A reply in one application's conversation quotes an older mail that gave the employer's other posting number:
+    the number is the quoted mail's, not this one's - the conversation places it (with the number in the latest message
+    it is a conflict: test_a_thread_of_one_posting_and_the_number_of_another_ask_the_applicant)."""
+    from autoapply import db, mail
+    from autoapply.models import MailCaseEntry, MailEvent
+
+    backend = _sent("Acme Example", "Backend Developer Co-op", "887001", datetime(2026, 10, 1))
+    _sent("Acme Example", "Frontend Developer Co-op", "887002", datetime(2026, 10, 2))
+    with db.session() as s:
+        s.add(MailEvent(message_id="acme-1", sender="Recruiting <recruiting@acme.example>", subject="Interview", received_at=datetime(2026, 11, 1),
+                        category="interview", company_guess="Acme Example", application_id=backend, thread_id="acme-thread"))
+    body = ("The interview moved to Friday.\n\nOn Mon, Nov 2, 2026 at 9:00 AM Recruiting <recruiting@acme.example> wrote:\n"
+            "> We also have requisition 887002 open, if you are interested.")
+    triaged = {"category": "interview", "event": "changed", "company": "Acme Example", "job_title": "", "summary": "面试改期",
+               "facts": {"about_application": True, "sender_organisation": "Acme Example", "sender_role": "employer",
+                         "identifiers": [{"kind": "requisition", "value": "887002"}]}}
+    _reader(monkeypatch, {"Re: Interview": triaged}, [_msg("acme-2", "Recruiting <recruiting@acme.example>", "Re: Interview", body, 4, "acme-thread")])
+    assert mail.track()["unmatched"] == 0
+    with db.session() as s:
+        e = s.query(MailEvent).filter_by(message_id="acme-2").one()
+        assert e.application_id == backend and e.placement["reason"] == "" and e.facts["identifiers"] == []
+        assert s.query(MailCaseEntry).filter_by(kind="identifier", value="887002").count() == 0

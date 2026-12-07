@@ -47,7 +47,7 @@ import sys
 import tempfile
 from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -235,6 +235,27 @@ class Facts:
         return self.cache[mail.message_id]
 
 
+def _naive(d: datetime | None) -> datetime | None:
+    """A time as UTC without a zone (the database stores naive UTC; a mail may carry its zone)."""
+    if d is None or d.tzinfo is None:
+        return d
+    return d.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _take_sent_threads(index: Any) -> list[Any]:
+    """The conversations of the program's sent mails (source "application") in a file index, taken out of it."""
+    from autoapply import mail_cases
+
+    taken = []
+    for app_id, entries in index.entries.items():
+        for key, e in list(entries.items()):
+            if e.kind == mail_cases.THREAD and e.source == "application":
+                del entries[key]
+                index.holders[key].discard(app_id)
+                taken.append(e)
+    return taken
+
+
 def replay(*, modes: tuple[str, ...] = MODES, model: str = "none", facts: str = "summary", limit: int | None = None,
            show: bool = False, yes: bool = False, model_fn: Any = None, say: Any = print, known_only: bool = False,
            only: Any = None) -> dict[str, Any]:
@@ -274,6 +295,11 @@ def replay(*, modes: tuple[str, ...] = MODES, model: str = "none", facts: str = 
         # lookup sees the final placements too; in "self" it sees its own earlier answers (and the applicant's links)
         indexes = {mode: mail_cases.CaseIndex.load(s, as_of=None, learned=False) for mode in modes}
         old_indexes = {mode: indexes[mode] if mode == "oracle" else mail_cases.CaseIndex.load(s, as_of=None, learned=False) for mode in modes}
+    # The conversations of the program's own sent mails are known from when each was sent, not before: taken out of
+    # the loaded files and put back as the replay reaches their time (a reply sent on the 3rd decides nothing on the 1st).
+    files = list({id(x): x for x in (*indexes.values(), *old_indexes.values())}.values())
+    sent = sorted({e for index in files for e in _take_sent_threads(index)},
+                  key=lambda e: (e.seen_at is not None, _naive(e.seen_at) or datetime.min))
     from autoapply import mail as reader
     characterise = getattr(reader, "characterise", None) if decide_model is not None else None
 
@@ -281,6 +307,10 @@ def replay(*, modes: tuple[str, ...] = MODES, model: str = "none", facts: str = 
     results: dict[str, dict[str, Any]] = {mode: {} for mode in modes}
     category_changes: Counter = Counter()
     for m in mails:
+        while sent and (sent[0].seen_at is None or m.received_at is None or _naive(sent[0].seen_at) < _naive(m.received_at)):
+            e = sent.pop(0)
+            for index in files:
+                index.add(e)
         spend = spends(m)
         f = facts_of(m) if spend else plain_facts(m)
         for mode in modes:

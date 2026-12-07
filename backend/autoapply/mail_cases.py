@@ -709,12 +709,14 @@ class CaseIndex:
         said = [t for t in [mail.job_title, *(facts.job_titles if facts else [])] if t]
         if any(role_title(t) in (whole, base) or _title_words(t)[1] in (whole, base) for t in said):
             return True
-        return _run_in(base, role_title(mail.text + "\n" + (mail.body or "")))
+        return _run_in(base, role_title(mail.text))
 
     def reasons(self, mail: MailInput, facts: MailFacts | None) -> dict[int, list[str]]:
         """Why each application's file fits this mail (FILE_REASONS), for the applications it can be about."""
         out: dict[int, list[str]] = defaultdict(list)
-        text = (mail.text + "\n" + (mail.body or "")).lower()
+        # (the latest message only: a number or a title in the quoted older mail below it is that mail's, and may be
+        # another application's - the thread says which one that was)
+        text = mail.text.lower()
         if mail.thread_id:
             for a in self.holders_of(THREAD, mail.thread_id):
                 out[a].append(THREAD)
@@ -1001,7 +1003,7 @@ def decide(index: CaseIndex, mail: MailInput, facts: MailFacts | None, candidate
         return Association(None, "none", candidates, reason="model_declined")
     chosen = by_id[app_id]
     ordered = [chosen] + [c for c in candidates if c is not chosen]
-    evidence = _quote(got.get("evidence"), mail.text + "\n" + (mail.body or ""))
+    evidence = _quote(got.get("evidence"), mail.text[:3000])      # (what the model was shown)
     if len(evidence) < 12:
         return Association(None, "none", ordered, reason="evidence_not_found", suggested=app_id)
     own = [x for x in _anchors(index, app_id) if _anchored(evidence, x)]
@@ -1138,11 +1140,18 @@ def record_placed(s: Any, event: MailEvent, application_id: int, *, source: str 
         own = set()
     n = sum(_upsert(s, e) for e in entries_from_mail(application_id, mail, facts, source=source, own=own))
     for row in s.query(MailCaseEntry).filter_by(application_id=application_id, kind=WAITING_FOR, active=True):
-        if row.closed_at is None and row.source_mail_id != event.message_id and _from_party(mail, facts, row.label) \
-                and (row.seen_at is None or event.received_at is None or _utc(row.seen_at) <= _utc(event.received_at)):
+        if row.closed_at is None and _ends_wait(row, event, mail, facts):
             row.closed_at = event.received_at or datetime.now(timezone.utc)
             n += 1
     return n
+
+
+def _ends_wait(row: MailCaseEntry, event: MailEvent, mail: MailInput | None = None, facts: MailFacts | None = None) -> bool:
+    """Is this mail (placed on the wait's application) the awaited party's, written after the wait began?"""
+    if mail is None:
+        mail, facts = MailInput.from_event(event), MailFacts.from_json(event.facts)
+    return row.source_mail_id != event.message_id and _from_party(mail, facts, row.label) \
+        and (row.seen_at is None or event.received_at is None or _utc(row.seen_at) <= _utc(event.received_at))
 
 
 def learn_from_link(s: Any, event: MailEvent, application_id: int) -> int:
@@ -1164,9 +1173,16 @@ def forget_mail(s: Any, event: MailEvent, application_id: int, *, by_user: bool 
         row.active = False
         n += 1
     # (what the same address taught through another mail of the application stays: put back from those mails)
-    others = s.query(MailEvent).filter(MailEvent.application_id == application_id, MailEvent.message_id != event.message_id).all()
+    others = s.query(MailEvent).filter(MailEvent.application_id == application_id, MailEvent.message_id != event.message_id)\
+        .order_by(MailEvent.received_at, MailEvent.id).all()
     for other in others:
         n += record_placed(s, other, application_id)
+    # A wait is over only while a mail of the awaited party is still on the application: the one taken off may have
+    # been the one that ended it (a mail of the party placed here by mistake) - the application waits again.
+    for row in s.query(MailCaseEntry).filter_by(application_id=application_id, kind=WAITING_FOR, active=True):
+        if row.closed_at is not None and not any(_ends_wait(row, o) for o in others):
+            row.closed_at = None
+            n += 1
     addr = address_of(event.sender)
     if by_user and "@" in addr and not any(address_of(o.sender) == addr for o in others):
         n += _upsert(s, Entry(application_id, NOT_ADDRESS, addr, label=addr, source="user", source_mail_id=event.message_id, seen_at=event.received_at))

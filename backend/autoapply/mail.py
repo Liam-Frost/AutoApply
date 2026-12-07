@@ -886,6 +886,33 @@ def of_thread(thread: str) -> int | None:
     return next(iter(both)) if len(both) == 1 else None
 
 
+def _characterise_stored(s: Any, me: MailEvent, application_id: int) -> bool:
+    """A stored mail placed after it was read (by hand, by rematch_unplaced, by the site): characterised for that
+    application in the caller's write, as track characterises a mail it places - with the application's file as it was
+    before this mail (it is not yet taught to it, and the wait it may end is still open), and without the model (the
+    receipt rule alone: no AI call from a click on a card). Rewrites the mail's category, event and recruitment signal when
+    the reading changes; returns True when the mail now carries a signal still to be put on a round."""
+    index = mail_cases.CaseIndex.load(s, exclude_mail=me.message_id)
+    if application_id not in index.apps:
+        return False
+    mi, facts = mail_cases.MailInput.from_event(me), mail_cases.MailFacts.from_json(me.facts)
+    stored = dict(me.recruitment_signal or {})
+    t = {"category": me.category or "other", "event": me.event or "new", "summary": me.summary or "", "company": me.company_guess or "",
+         **({"recruitment": stored} if stored else {})}
+    t2 = characterise(mi, t, mail_cases.context_for(index, application_id, mi, facts), model=None)
+    if t2 is t:
+        return False
+    me.category, me.event = str(t2.get("category") or me.category), str(t2.get("event") or me.event or "new")
+    if t2.get("receipt"):
+        signal = _with_party(mail_recruitment.extract(t2, me.subject or "", me.summary or "", []), t2)
+        if signal is not None:
+            me.round_id, me.recruitment_signal = None, signal
+            return True
+    elif stored:
+        me.recruitment_signal = _with_party(stored, t2)
+    return False
+
+
 def link(message_id: str, application_ids: list[int], *, by: str = "user") -> int:
     """This e-mail is about these applications (said by the applicant on the card, or found on the employer's site).
     Each gets what the e-mail says - the same as if the e-mail had named it. Returns how many changed state."""
@@ -909,6 +936,11 @@ def link(message_id: str, application_ids: list[int], *, by: str = "user") -> in
             # its address is not that application's)
             mail_cases.forget_mail(s, me, me.application_id, by_user=(by == "user"))
         me.application_id, me.linked_by = primary_id, by
+        # What it is for the application it is now on, read as track reads a mail it places (step 3), before anything
+        # follows from it: a third party's "Received!" left unplaced kept the first reading - an application confirmation -
+        # and would otherwise confirm the application and leave the step it completes open.
+        if _characterise_stored(s, me, primary_id):
+            was_unplaced = True
         # The application's file learns from it in this same write; from the applicant's own word, its sender is theirs
         # to vouch for: the next mail from that address places itself (mail_cases.learn_from_link).
         if by == "user":
@@ -1543,6 +1575,9 @@ def track(days: int = 3, max_results: int = 80, *, quick: bool = False, since: d
         latest = mail_recruitment.latest_text(subj, body)
         # Step 1: the facts (read in the triage's own call), kept where the mail bears them out.
         facts = mail_cases.facts_from(t.get("facts"), f"{frm}\n{latest}\n{body}")
+        # (a posting or tracking number is this mail's only when its latest message gives it: one only in the quoted older
+        # mail below is that mail's, maybe another application's - a key from it would turn a right answer into a conflict)
+        facts.identifiers = [i for i in facts.identifiers if mail_cases._quote(i.value, latest)]
         mi = mail_cases.MailInput.from_message(msg, t, recruitment=signal is not None)
         if signal is not None:
             mi.job_title = str(signal.get("job_title") or "")      # (the title as the mail writes it: what the matcher went by)

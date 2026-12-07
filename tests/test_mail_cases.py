@@ -308,3 +308,37 @@ def test_facts_are_kept_only_where_the_mail_bears_them_out():
     assert [(i.kind, i.value) for i in got.identifiers] == [("requisition", "REQ-55120")]
     assert got.third_parties[0].evidence == "" and got.next[0].party == ""
     assert mail_cases.MailFacts.from_json(got.to_json()) == got
+
+
+def test_taking_off_the_mail_that_ended_a_wait_opens_it_again(app_env):
+    """The employer's mail says the application waits for Fictional Checks; a mail of theirs placed here ends the wait.
+    Taken off (it was another application's), the application waits again - unless another of their mails is still on it."""
+    from autoapply import db, mail_cases
+    from autoapply.models import MailCaseEntry, MailEvent
+
+    target = _sent("Northwind Utilities", "Data Analyst Co-op", "340001", datetime(2026, 10, 1))
+    _employer_names_the_vendor(target)
+    mail, facts = _vendor_mail()
+    _placed("vendor-1", target, VENDOR, "Received!", mail.received_at, category="confirmation", company="Fictional Checks", facts=facts.to_json())
+    assert mail_cases.CaseIndex.load().case(target).waiting_for == []
+
+    def take_off(mid: str) -> None:
+        with db.session() as s:
+            e = s.query(MailEvent).filter_by(message_id=mid).one()
+            e.application_id, e.linked_by = None, "user"
+            mail_cases.forget_mail(s, e, target)
+
+    take_off("vendor-1")
+    assert mail_cases.CaseIndex.load().case(target).waiting_for == [{"party": "Fictional Checks", "what": "login e-mail"}]
+    with db.session() as s:
+        assert s.query(MailCaseEntry).filter_by(application_id=target, kind="waiting_for").one().closed_at is None
+
+    # put back, and a second mail of theirs: taking the first off leaves the wait over
+    with db.session() as s:
+        e = s.query(MailEvent).filter_by(message_id="vendor-1").one()
+        e.application_id, e.linked_by = target, "user"
+        mail_cases.record_placed(s, e, target)
+    _placed("vendor-2", target, "Fictional Checks <results@fictionalchecks.example>", "Your check is complete", datetime(2026, 11, 6),
+            company="Fictional Checks")
+    take_off("vendor-1")
+    assert mail_cases.CaseIndex.load().case(target).waiting_for == []

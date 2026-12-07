@@ -250,15 +250,6 @@ def _identity(rows: list[RecruitmentRound], linked: list[MailEvent], mail: MailE
                 return None, "conflicting_identity"
             return numbered[0], ""
 
-    if not opening and signal.get("via_party"):
-        # A third party the application's file names writes about the step it does, in a conversation of its own: the
-        # one open round of that step is the one. None yet: its own mail says the step is under way - the round is made.
-        open_ = [row for row in compatible if row.execution_status not in CLOSED]
-        if len(open_) == 1:
-            return open_[0], ""
-        if not compatible and signal.get("round_type"):
-            return None, ""
-
     if not opening and mail.thread_id:
         threaded = {event.round_id for event in linked if event.thread_id == mail.thread_id}
         matches = [row for row in compatible if row.id in threaded and (not number or row.round_number in (None, number))]
@@ -269,6 +260,16 @@ def _identity(rows: list[RecruitmentRound], linked: list[MailEvent], mail: MailE
             return matches[0], ""
         if matches:
             return None, "ambiguous_round"
+
+    if not opening and signal.get("via_party"):
+        # A third party the application's file names writes about the step it does, in a conversation of its own: the
+        # one open round of that step is the one. None yet: its own mail says the step is under way - the round is made.
+        # (Only when nothing above ties it to a round: in the conversation of a finished round, it is that round's.)
+        open_ = [row for row in compatible if row.execution_status not in CLOSED]
+        if len(open_) == 1:
+            return open_[0], ""
+        if not compatible and signal.get("round_type"):
+            return None, ""
 
     if not opening:
         return (None, "") if not compatible and signal["kind"] == "schedule_confirmation" else (None, "unidentified_round")

@@ -181,3 +181,25 @@ def test_only_spends_the_model_on_the_mails_named(app_env):
     assert r["how"].get("case_model") == 1 and seen and all("Fictional Checks" in p for p in seen)
     none = m.replay(modes=("oracle",), model="stand-in", facts="summary", say=lambda _: None, model_fn=model, only=["0000000000"])
     assert "case_model" not in none["modes"]["oracle"]["how"] and none["model"]["calls"] == 0
+
+
+def test_a_reply_the_program_sent_later_does_not_place_an_earlier_mail(app_env):
+    """The conversation of a mail the program sent is the application's from when it was sent: a mail received before
+    that, in the same conversation, is not placed by it (no knowledge from the future); one received after is."""
+    from autoapply import db
+    from autoapply.models import MailEvent, Outgoing
+
+    northwind = _sent("Northwind Utilities", "Data Analyst Co-op", "410001", datetime(2026, 10, 1))
+    _sent("Contoso Foods", "Developer Co-op", "410002", datetime(2026, 10, 2))
+    with db.session() as s:
+        s.add(Outgoing(application_id=northwind, kind="reply", status="sent", thread_id="reply-thread", sent_at=datetime(2026, 11, 3)))
+        s.add(MailEvent(message_id="m-early", sender="Someone <someone@unknown.example>", subject="Hello", received_at=datetime(2026, 11, 1),
+                        category="info_request", summary="A question.", thread_id="reply-thread"))
+        s.add(MailEvent(message_id="m-late", sender="Someone <someone@unknown.example>", subject="Re: Hello", received_at=datetime(2026, 11, 5),
+                        category="info_request", summary="Thanks.", thread_id="reply-thread", application_id=northwind))
+    report = _script().replay(model="none", facts="summary", say=lambda _: None)
+    for mode in ("oracle", "self"):
+        r = report["modes"][mode]
+        assert r["unknown"]["placed"] == 0, mode                 # m-early: the reply was not sent yet
+        assert r["known"]["right"] == 1, mode                    # m-late: in the conversation of the reply sent before it
+        assert r["old"]["unknown"]["placed"] == 0 and r["old"]["known"]["right"] == 1, mode

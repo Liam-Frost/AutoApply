@@ -7,6 +7,11 @@ A derived view of every decision log and ADR. The source column says where the f
 
 | ID | Date | Tier | Status | By | Reviewed | Decision | Source |
 |---|---|---|---|---|---|---|---|
+| D-20261208-characterise-on-late-placement | 2026-12-08 | B | active | agent | false | 事后归属的邮件（手动挂、`rematch_unplaced`、网站查到）在改状态、记轮次之前按所属申请定性；不调用模型，只用收据规则 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
+| D-20261208-latest-message-for-keys | 2026-12-08 | B | active | agent | false | 编号、职位名和模型引文只按最新一封（引用的旧信截掉）核对；事实里的编号也只保留最新一封里有的 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
+| D-20261208-replay-sent-threads-in-time | 2026-12-08 | B | active | agent | false | 回放中程序自己发出的信的会话，到了发出时间才加入案卷 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
+| D-20261208-thread-before-party-round | 2026-12-08 | B | active | agent | false | 第三方的信先按会话找轮次，“该类型唯一未关闭的轮次”只在会话找不到时才用 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
+| D-20261208-wait-recomputed-on-forget | 2026-12-08 | B | active | agent | false | 取下一封信时，等待是否结束按仍挂在该申请上的信重新算 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
 | D-20261207-address-keys-guarded | 2026-12-07 | B | active | agent | true | 地址、域名只在“该雇主只有这一个已投申请、发件方不是别的案卷里的第三方、邮件没点名别的申请的雇主”时才是确定的键 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
 | D-20261207-address-not-for-foreign-employer | 2026-12-07 | B | active | agent | true | 邮件点名了一个雇主、而它不是该申请的（雇主、投递表单、案卷里的机构/第三方/等待）时，地址和域名不作为确定的键 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
 | D-20261207-card-suggestion-held | 2026-12-07 | B | active | agent | true | 卡片的“预选”只来自旧匹配器对存档邮件的答案；案卷因冲突或另一案卷点名发件方而没有采用的选择不预选，只排在前面并显示理由 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
