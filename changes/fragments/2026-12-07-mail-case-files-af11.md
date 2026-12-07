@@ -23,6 +23,14 @@ background-check company, a testing centre, a booking service) with what they do
   "We received your application" from the background-check company is the applicant's part of the check received (an
   event of its background-check round, which is marked done and waiting for its result; the card that asked for it
   closes), not an application confirmation, and the application does not move to "confirmed".
+- When no key places it, the applications' own record does: a "thanks for applying" that came while the program was
+  sending one of that employer's applications (the site sends it at the click, minutes before the program records the
+  sending) goes to that one - two sent minutes apart are asked; and an email that gives one of the employer's postings'
+  titles (what the title has in brackets may be left out) goes to that posting's application. A rejection is not
+  placed on an application that had already ended while another one fits.
+- An application recorded by hand without a date of sending is a choice for its older emails too, a posting number
+  filed with a prefix ("ACME-482913") is found in an email that writes only its digits, and an organisation named in
+  brackets in a posting's title counts as its employer.
 - Placing an email by hand teaches the application's file: the next email from that sender places itself (while that
   employer has no other application). Taking it off takes that back.
 - The "Which application is this email about?" card lists the applications whose files fit first, with why (a second

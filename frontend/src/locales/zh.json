@@ -211,7 +211,9 @@
       "third_party": "雇主邮件提到过发件方",
       "waiting_for": "正在等发件方的邮件",
       "employer": "邮件提到该雇主",
-      "made_to": "邮件提到投递表单所属雇主"
+      "made_to": "邮件提到投递表单所属雇主",
+      "title": "邮件写了它的职位名称",
+      "sending": "在它提交的那几分钟里收到"
     },
     "mailWhy": {
       "not_about_an_application": "这封邮件看起来与你的申请无关。",

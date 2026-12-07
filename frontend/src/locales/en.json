@@ -211,7 +211,9 @@
       "third_party": "named by its employer",
       "waiting_for": "waiting for this sender",
       "employer": "names its employer",
-      "made_to": "names the employer whose form it was"
+      "made_to": "names the employer whose form it was",
+      "title": "gives its posting title",
+      "sending": "came while it was being sent"
     },
     "mailWhy": {
       "not_about_an_application": "This email does not look like it is about one of your applications.",

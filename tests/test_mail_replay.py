@@ -159,3 +159,25 @@ def test_it_refuses_a_live_database(app_env, tmp_path):
     assert m.main(["--db", str(copy), "--out", str(ROOT / "replay.json")]) == 2   # no output into the repository
     assert m.main(["--db", str(copy), "--facts", "mailbox"]) == 2
     assert not (ROOT / "replay.json").exists()
+
+
+def test_only_spends_the_model_on_the_mails_named(app_env):
+    """--only: the model is called for the named mails (their short ids) and no other; the rest go the deterministic way."""
+    _history()
+    m = _script()
+    seen: list[str] = []
+
+    def model(prompt, schema, system):
+        seen.append(prompt)
+        return m.stand_in(prompt, schema, system)
+
+    from autoapply import db
+    from autoapply.models import MailEvent
+
+    with db.session() as s:
+        vendor = m.short(s.query(MailEvent).filter_by(message_id="m-vendor-1").one().message_id)
+    report = m.replay(modes=("oracle",), model="stand-in", facts="summary", say=lambda _: None, model_fn=model, only=[vendor])
+    r = report["modes"]["oracle"]
+    assert r["how"].get("case_model") == 1 and seen and all("Fictional Checks" in p for p in seen)
+    none = m.replay(modes=("oracle",), model="stand-in", facts="summary", say=lambda _: None, model_fn=model, only=["0000000000"])
+    assert "case_model" not in none["modes"]["oracle"]["how"] and none["model"]["calls"] == 0

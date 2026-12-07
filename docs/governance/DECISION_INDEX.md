@@ -12,15 +12,21 @@ A derived view of every decision log and ADR. The source column says where the f
 | D-20261207-card-suggestion-held | 2026-12-07 | B | active | agent | true | 卡片的“预选”只来自旧匹配器对存档邮件的答案；案卷因冲突或另一案卷点名发件方而没有采用的选择不预选，只排在前面并显示理由 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
 | D-20261207-case-file-schema | 2026-12-07 | C | superseded | agent | true | 案卷存为新表 `mail_case_entries`，`mail_events` 加 `facts`、`placement` 两列；申请自己的记录不存、现读 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
 | D-20261207-case-file-schema-accepted | 2026-12-07 | C | active | human | true | 案卷表 `mail_case_entries` 与 `mail_events.facts` / `placement` 两列按已实现的形状接受（取代 D-20261207-case-file-schema） | docs/iterations/2026-12-07-mail-case-files/decisions.md |
+| D-20261207-ended-is-no-rival | 2026-12-07 | B | active | agent | false | 拒信不归到收到时已经结束（rejected/withdrawn）的申请，只要还有别的申请符合；结束时间按状态变更记录算 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
 | D-20261207-facts-in-same-call | 2026-12-07 | C | active | human | true | 事实在 triage 的同一次模型调用里读出（取代 D-20261207-facts-in-triage） | docs/iterations/2026-12-07-mail-case-files/decisions.md |
 | D-20261207-facts-in-triage | 2026-12-07 | C | superseded | agent | true | 第一步的事实并入 triage 的同一次模型调用，定性的第二次调用只在案卷改变含义时发生 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
 | D-20261207-hint-only-without-candidates | 2026-12-07 | B | active | agent | true | 保留 `mail.model_match_hint`，只在案卷没有任何候选（`no_candidate`）时调用，结果只用于排序 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
 | D-20261207-keys-disagree-ask | 2026-12-07 | B | active | agent | true | 确定的键指向不同申请（会话 vs 编号，或任意两个键）时不挂、不问模型，带着两个候选和理由 `conflict` 去问申请人 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
+| D-20261207-number-digits | 2026-12-07 | B | active | agent | false | 带前缀的招聘编号（“ACME-482913”）也按它的数字部分（≥5 位）在邮件里找；职位名括号里的机构名算该申请的雇主 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
 | D-20261207-parent-table-removed | 2026-12-07 | C | active | human | true | 删除 `_RECRUITING_PARENTS` / `recruiting_parent` / related 分支；改写 `test_parent_and_provider_mail_lists_subsidiary_beyond_sixty_choices` 的 4 处断言为经案卷达到同样效果；测试和 `mail_identity.py` 里的真实雇主名换成虚构名 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
 | D-20261207-party-overrides-name | 2026-12-07 | B | active | agent | true | 另一个案卷把发件方列为第三方（或正在等它）、而旧匹配器的选择只靠雇主名时，不直接采用旧答案，交给模型在候选里选 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
 | D-20261207-receipt-completes-step | 2026-12-07 | C | active | human | true | 第三方的“已收到你的材料”= 申请人在该轮的这一步已完成、等结果，并关闭要求这一步的卡片；申请状态不变 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
+| D-20261207-record-dates | 2026-12-07 | B | active | agent | false | 没有提交日期、但已是已投状态的申请（事后手动记录或导入）不按记录创建时间排除更早的邮件；只有日期没有时间的提交日期按整天算 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
 | D-20261207-replay-both-modes | 2026-12-07 | C | active | human | true | 回放报告 oracle 和 self 两种口径 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
 | D-20261207-replay-threshold | 2026-12-07 | C | active | human | true | 回放验收：原本挂对的邮件 0 封挂到别的申请；15 封手动挂的至少 10 封被新逻辑挂对 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
+| D-20261207-sending-window | 2026-12-07 | B | active | agent | false | 程序正在提交某个申请时到达的“已收到申请”类邮件归到那个申请；同一雇主两个提交时间重叠则去问 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
+| D-20261207-title-outweighs-thread | 2026-12-07 | B | active | agent | false | 邮件写出的职位名属于该雇主的另一个申请时，会话（和只按雇主名的旧答案）不再决定归属：去问；读信时给出的职位名与会话所属申请不符时，会话不算依据 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
+| D-20261207-title-reason | 2026-12-07 | B | active | agent | false | 邮件写出了该雇主某个申请的职位名（括号里的内容可省）时，这是案卷依据 `title`；该雇主只有一个申请符合时直接归属 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
 | D-20261206-agent-merges | 2026-12-06 | D | active | human | true | 合并方式改为 `agent`：PR 的检查、扫描告警和审查对话都干净后由 agent 合并；为此在工作流里新增这个取值 | docs/decisions/log.md |
 | D-20261206-learned-rule-assertion | 2026-12-06 | C | active | agent | true | 程序自己写下的浏览器规则带 `learned` 标记，原有测试里对规则格式的断言随之改为新格式 | docs/decisions/log.md |
 | D-20261206-open-questions-assertion | 2026-12-06 | C | active | human | true | 未回答的问题跟着申请走，原有测试里“新的一轮开始时没有遗留问题”的断言随之改写 | docs/decisions/log.md |

@@ -211,7 +211,9 @@
       "third_party": "nommé par son employeur",
       "waiting_for": "en attente de cet expéditeur",
       "employer": "nomme son employeur",
-      "made_to": "nomme l’employeur du formulaire"
+      "made_to": "nomme l’employeur du formulaire",
+      "title": "donne l’intitulé de son offre",
+      "sending": "arrivé pendant son envoi"
     },
     "mailWhy": {
       "not_about_an_application": "Ce courriel ne semble concerner aucune de vos candidatures.",

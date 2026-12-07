@@ -151,7 +151,7 @@ const view = (t) => VIEW[t.kind] || { icon: 'bell', tone: '', title: (x) => x.ti
 const MAIL_REASON = {
   identifier: 'todos.mailReason.identifier', thread: 'todos.mailReason.thread', address: 'todos.mailReason.address', domain: 'todos.mailReason.domain',
   organisation: 'todos.mailReason.organisation', third_party: 'todos.mailReason.third_party', waiting_for: 'todos.mailReason.waiting_for',
-  employer: 'todos.mailReason.employer', made_to: 'todos.mailReason.made_to',
+  employer: 'todos.mailReason.employer', made_to: 'todos.mailReason.made_to', title: 'todos.mailReason.title', sending: 'todos.mailReason.sending',
 }
 const MAIL_WHY = {
   not_about_an_application: 'todos.mailWhy.not_about_an_application', no_candidate: 'todos.mailWhy.no_candidate', no_model: 'todos.mailWhy.no_model',

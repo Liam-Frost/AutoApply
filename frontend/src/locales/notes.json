@@ -4680,6 +4680,8 @@
   "todos.mailReason.waiting_for": "Mail card reason: an earlier email of this application said a mail from this sender would come.",
   "todos.mailReason.employer": "Mail card reason: the email names this application's employer.",
   "todos.mailReason.made_to": "Mail card reason: the email names the organisation whose application form this application was made on (a subsidiary of the posting's employer, for example).",
+  "todos.mailReason.title": "Mail card reason: the email gives this application's posting title (the employer's own wording, brackets left out).",
+  "todos.mailReason.sending": "Mail card reason: the email came while the program was sending this application (a confirmation is sent at the click, minutes before the program records the sending).",
   "todos.mailWhy.not_about_an_application": "Mail card: why the email was not placed on an application by itself.",
   "todos.mailWhy.no_candidate": "Mail card: why the email was not placed by itself - no application's record fits it.",
   "todos.mailWhy.no_model": "Mail card: why not placed - candidates exist but the AI was not used (for example for email read back).",

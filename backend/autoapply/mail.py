@@ -1094,7 +1094,13 @@ def _numbers(job: Job) -> list[str]:
     """What a recruiter's mail would call this posting: its requisition or posting number, when it has one that is
     more than a few digits (a short number is in every mail)."""
     sid = str(job.source_id or "").split(":")[-1].strip()
-    return [sid] if re.fullmatch(r"[A-Za-z]{0,6}[-_]?\d{4,12}", sid) else []
+    if not re.fullmatch(r"[A-Za-z]{0,6}[-_]?\d{4,12}", sid):
+        return []
+    # A number filed with a prefix of the program's or the board's own ("ACME-482913") is written without it in the
+    # employer's mail ("... - 482913 - Developer Intern"): its digits are the posting's number too, when they are enough
+    # not to be any number (2026-12-07: a hand-recorded application's assessment invitation named only the digits).
+    digits = re.sub(r"^[A-Za-z]{1,6}[-_]?", "", sid)
+    return [sid] + ([digits] if digits != sid and len(digits) >= 5 else [])
 
 
 def rematch_unplaced() -> int:
@@ -1172,6 +1178,19 @@ def _was_sent(application: Application) -> bool:
     return application.submitted_at is not None or RANK.get(application.status, 0) >= 1 or application.status == UNKNOWN
 
 
+def began_at(application: Application) -> datetime | None:
+    """Since when mail can be about this application: its record's start, or its sending when that is earlier - None
+    when not known. An application recorded as already sent and without a date of sending (entered by hand, or imported,
+    after the fact) was sent before its record was made: the record's start says nothing about its mail (2026-12-07:
+    two mails of such an application, weeks older than its record, were left out of its choices)."""
+    if application.submitted_at is None and _was_sent(application):
+        return None
+    sent = _utc(application.submitted_at)
+    if sent is not None and (sent.hour, sent.minute, sent.second, sent.microsecond) == (0, 0, 0, 0):
+        sent -= timedelta(days=1)      # (a date without a time - "sent on the 1st" - is that day wherever the applicant was)
+    return min((date for date in (_utc(application.created_at), sent) if date), default=None)
+
+
 @dataclass
 class _MailMatch:
     application: Application
@@ -1241,7 +1260,7 @@ def _match_mail(company: str, title: str, received: datetime | None, text: str, 
             known |= fit.employer
             if not sent and (submitted_only or not fit.employer):
                 continue
-            began = min((date for date in (_utc(application.created_at), _utc(application.submitted_at)) if date), default=None)
+            began = began_at(application)
             if when and began and began > when + timedelta(hours=1):
                 continue
             matches.append(fit)

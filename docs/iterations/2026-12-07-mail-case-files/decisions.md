@@ -125,3 +125,57 @@
 - why: contract 第 6 条要删除它，但受保护测试 `test_mail_match.py::test_small_model_can_suggest_an_unresolved_mail_without_applying_it` 直接调用它并断言到达时的提示（`asks["match_hint"]`）。`associate` 的模型步骤只在有候选时调用；没有候选时这是唯一的提示。每封邮件仍最多一次归属调用（`decide` 或它，二选一）。
 - rejected: 删除（受保护测试的断言要改，属 C 档）
 - paths: backend/autoapply/mail.py
+
+### D-20261207-sending-window 程序正在提交某个申请时到达的“已收到申请”类邮件归到那个申请；同一雇主两个提交时间重叠则去问
+- tier: B
+- decided_by: agent
+- reviewed: false
+- status: active
+- why: 网站在点击提交时发确认信，程序读完确认页才记 `submitted_at`，信常常比记录早几分钟（回放里 3 封同一雇主的确认信、1 封问卷、1 封确认信都是这样，信里没有职位名）。按状态变更记录（`application_events`）算出每次提交的运行区间：从提交前那次状态变更（最多 1 小时前）到记下提交的时刻，之后再给 5 分钟送达、之前 2 分钟时钟误差；运行还没结束（最后一次变更进入 recon/executing）也算。只对确认、info_request、assessment 这类点击时就发的信，只对邮件所指雇主的申请（employer/made_to/organisation/domain/address 理由）；两个申请的区间都含这封信、或职位名指向另一个申请时不挂（交给模型或申请人）。手动记的提交、由邮件改的状态没有可用的时间，不算。
+- rejected: 以 `submitted_at` 为中心的对称时间窗（同一雇主 11 分钟间隔的两次提交里，必须把窗定在 8.6 到 10.8 分钟之间才能分开，太脆）；最近的一次提交（信晚到时会挂到下一个正在提交的申请）；对任何类别都用（别的申请的拒信可能恰好在提交时到达）
+- paths: backend/autoapply/mail_cases.py
+
+### D-20261207-title-reason 邮件写出了该雇主某个申请的职位名（括号里的内容可省）时，这是案卷依据 `title`；该雇主只有一个申请符合时直接归属
+- tier: B
+- decided_by: agent
+- reviewed: false
+- status: active
+- why: 旧匹配器只在“写出的职位名与申请的完全相同”时按职位名放，而且雇主名对不上已知雇主时整段放弃；职位名写在摘要/正文里（工作流的每日摘要）、或申请的职位名带“(4-months contract)”这类括号时都放不了，新逻辑也没有把它当成依据（只是按名字排序，被“有案卷依据的候选”过滤掉）。只对邮件所指雇主的申请算（“Software Developer Co-op”是每个雇主的），职位名去掉通用词后至少两个词。与确定的键（编号、会话、地址）指向不同申请时按 D-20261207-keys-disagree-ask 去问。
+- rejected: 职位名当成跨雇主的确定键（通用职位名会挂错雇主）；只交给模型（无模型时一封也放不了，而且被候选过滤丢掉）
+- paths: backend/autoapply/mail_cases.py
+
+### D-20261207-ended-is-no-rival 拒信不归到收到时已经结束（rejected/withdrawn）的申请，只要还有别的申请符合；结束时间按状态变更记录算
+- tier: B
+- decided_by: agent
+- reviewed: false
+- status: active
+- why: 同一雇主两个职位名几乎相同的申请（一个带“(AI)”），拒信写的职位名两个都符合，其中一个早已被拒。按“现在的状态”判断在回放里会泄漏未来（被这封信拒掉的申请现在是 rejected），所以用 `application_events` 取邮件到达时的状态；没有变更记录时才用现在的状态。只作为两个以上候选之间的取舍（`by_record` 的职位名、`decide` 的对手），不单独挂信；`DECIDE_RULES` 加了一句同样的话。
+- rejected: 用现在的状态（回放中会把正确的申请排除掉）；不处理（这类信永远要申请人选）
+- paths: backend/autoapply/mail_cases.py
+
+### D-20261207-record-dates 没有提交日期、但已是已投状态的申请（事后手动记录或导入）不按记录创建时间排除更早的邮件；只有日期没有时间的提交日期按整天算
+- tier: B
+- decided_by: agent
+- reviewed: false
+- status: active
+- why: `eligible` 和旧匹配器都按 min(创建时间, 提交时间) 排除“申请开始前”的邮件。事后录入的申请创建时间晚于真正投递几周，它自己的两封测评邀请因此从候选里消失。提交日期是 00:00:00（手填的日期）时，那一天按申请人所在时区可能从前一天 UTC 下午就开始了，同一天的确认信被排除。改为 `mail.began_at`：无提交日期且已投 → 不限；整点日期 → 提前一天。
+- rejected: 一律不按开始时间排除（会把早于程序自己创建的申请的旧邮件挂上去）
+- paths: backend/autoapply/mail.py, backend/autoapply/mail_cases.py
+
+### D-20261207-number-digits 带前缀的招聘编号（“ACME-482913”）也按它的数字部分（≥5 位）在邮件里找；职位名括号里的机构名算该申请的雇主
+- tier: B
+- decided_by: agent
+- reviewed: false
+- status: active
+- why: 手动记录的申请把雇主名加在编号前，雇主的邮件只写数字，编号这个最强的依据就丢了。5 位以上的数字和已有的 4–12 位编号规则同样具体。一个职位挂在别的机构名下、括号里写着真正的雇主（数据里的“X Co-op (某公司)”），邮件只提那家公司时，`made_to` 理由和 `contradicted`/`foreign` 都把括号里的名字当成这个申请的。
+- rejected: 让负责人改数据（同样的录入方式会再出现）
+- paths: backend/autoapply/mail.py, backend/autoapply/mail_cases.py
+
+### D-20261207-title-outweighs-thread 邮件写出的职位名属于该雇主的另一个申请时，会话（和只按雇主名的旧答案）不再决定归属：去问；读信时给出的职位名与会话所属申请不符时，会话不算依据
+- tier: B
+- decided_by: agent
+- reviewed: false
+- status: active
+- why: 回放发现同一网站的自动确认信主题相同，邮箱把它们放进同一个会话，不管各自是哪个职位的；旧匹配器按会话把一封写明另一个职位名的确认信挂到了会话所属的申请上（真值说是邮件写明的那个）。与 D-20261207-keys-disagree-ask 同理：一个申请的会话/旧答案、另一个申请的职位名 → 不挂，两个都排在前面问申请人。读信（triage 的 job_title 或事实里的 job_titles）明确写出一个具体职位名、而它不是会话所属申请的职位名时，旧匹配器不拿会话补信息。
+- rejected: 职位名直接压过会话自动挂（同一会话里雇主也可能真的换了职位，挂错的代价比问一次大）；不处理（旧匹配器会把整串自动确认信都挂到第一封的申请上）
+- paths: backend/autoapply/mail_cases.py
