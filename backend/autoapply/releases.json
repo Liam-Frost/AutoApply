@@ -4,6 +4,383 @@
   {
    "changes": [
     {
+     "details": "A new page, **Preparation**, turns each interview or assessment you are invited to into a preparation of its own. The\nrounds on your calendar are listed there with one next step each; a round can also be started from an application or\ntyped in by hand.\n\n- **What is known about the round.** The invitation's own facts come first (its date, platform, duration). A research\n  (quick or standard, with a time limit, cancellable) then looks for what the employer, the assessment platform and\n  earlier candidates say, and lists each statement with its status - confirmed, reported, inferred or unknown - and the\n  source it came from. The program reads the pages itself and marks a quote \"verified in the source\" only when it found\n  it there; a page it could not read stays a source, shown as seen in search results only, blocked or unreadable,\n  with its link for you to open. A page behind a bot check or a sign-in is recorded as blocked and never worked\n  around. Reports that disagree are shown side by side, and \"unknown\" is said plainly - it is the common outcome. You\n  can correct any statement; the original is kept beside your correction.\n- **A plan that fits your time**, with why each task is there and how long it takes, and the material it needs: each\n  piece can be opened, edited (a new version), written again, and its answers stay hidden until you ask for them.\n  Practice questions made from a reported topic say so; nothing claims to be the real questions, and material built\n  from your stories asks for a figure you can stand behind rather than inventing one.\n- **Practice** - text answers, optionally timed or video-style (a time to prepare, then a time to answer). The AI's\n  feedback quotes your own answer point by point, says \"not shown\" where the answer does not cover a point and says it\n  is the AI's judgement; earlier evaluations are kept.\n- **Debrief** after the round: a line or a longer account, which the AI drafts into what happened, how it felt, what\n  the employer said and advice for next time. You edit and confirm it, and choose whether later rounds may use it -\n  the same company first, then the same kind of round or job. Your experiences are listed on their own tab.\n\nWork that takes the AI or the web runs in a queue lane of its own, so it never holds up an application. When it fails,\nthe page says why at once and offers to try again. Practising or writing a debrief never changes an application's\nstage. AI usage is counted under its own features on the analysis page.",
+     "highlight": true,
+     "id": "2026-11-30-preparation-workspace-9e0b",
+     "scope": "applications",
+     "summary": {
+      "en": "Preparation: research each interview or assessment with sources, plan, practise with feedback, keep a debrief",
+      "fr": "Préparation : chaque entretien ou évaluation est étudié avec ses sources, planifié, pratiqué avec retour et débriefé",
+      "zh": "求职准备：调研每一轮面试或测评并附来源，按可用时间制定计划，练习并获得反馈，记录可复用的复盘"
+     },
+     "type": "added"
+    },
+    {
+     "details": "An hour after an interview began, or at an assessment's deadline, a card on the to-do page asks whether it took place. Saying yes marks it done on the calendar and moves the application to that stage when it was not there yet; you can also say how it went (well, so-so, not well) and add a word for later. The answer shows on the application's time line, for your own look back. Interviews and assessments that were already over before (read back from old mail) are not asked about.",
+     "highlight": false,
+     "id": "2026-11-26-interview-checkin-72e7",
+     "scope": "calendar",
+     "summary": {
+      "en": "After an interview or an assessment, a card asks whether it took place and how it went, and moves the application on",
+      "fr": "Après un entretien ou une évaluation, une carte demande s’il a eu lieu et comment il s’est passé, et fait avancer la candidature",
+      "zh": "面试或测评的时间过后，会有一张卡片问你是否完成、感觉如何，并更新申请状态"
+     },
+     "type": "added"
+    },
+    {
+     "details": "- An interview or assessment on the calendar has \"Start preparing\" (or \"Continue preparing\") in its details.\n- After you answer the check-in card that the round took place, the notice offers \"Write a debrief\", which opens that\n  round's preparation on its Review tab (made from the calendar item if there was none yet).\n- An application's page has a Preparation block listing its rounds and where each stands, with \"Prepare for a round\";\n  its time line shows when a round was researched and when a debrief was confirmed.",
+     "highlight": false,
+     "id": "2026-11-30-preparation-entries-9003",
+     "scope": "calendar",
+     "summary": {
+      "en": "Start preparing from a calendar interview, write a debrief from the check-in card, see the rounds on an application",
+      "fr": "Préparez depuis un entretien du calendrier, faites le bilan depuis la carte de suivi, voyez les étapes d’une candidature",
+      "zh": "可从日历中的面试开始准备，在面试后的确认卡片上写复盘，并在申请页面查看各轮准备"
+     },
+     "type": "added"
+    },
+    {
+     "details": "Settings → Files → Preparation chooses how the research of a round searches the web:\n\n- **Automatic** (the default): the AI's own web search when your AI is the Claude subscription; otherwise the\n  program's browser; otherwise Brave Search or SearXNG when you set one up. When the AI's own search cannot be used\n  (its sign-in, its command line, its limit), the research falls back to the program's own search and says so.\n- **The program's browser** on Bing or Google: a fresh window with none of your sign-ins, a few searches per research,\n  paced like a person. An engine that shows a check page is not used again in that research.\n- **Brave Search** with your API key, or **SearXNG** at an address you trust.\n\nWhat leaves your computer: search queries made of the employer, the job title and the kind of round only - never your\nname, email, résumé or the invitation's text - and requests for the public pages found. With the AI's own search the\nsame queries go to the AI service, which searches and opens the pages. With no way of searching, preparation still\nworks from the invitation, the posting and your own material, and says so.\n\n\"Research new invitations automatically\" (off by default) starts a quick research of a round as soon as an invitation\nto an interview or assessment arrives.\n\nWhen a source needs manual access, open it from Action Required, postpone it, skip it or supply a public excerpt you can read. Research continues on its other sources. Evidence shows when a claim came from a search snippet or an excerpt you supplied.\n\nWhen the preparation browser encounters a verification page, its window stays available briefly in Action Required. After completing the site's verification yourself, resume that source in the same window. Other sources continue while the window is open.",
+     "highlight": false,
+     "id": "2026-11-30-preparation-web-search-1735",
+     "scope": "settings",
+     "summary": {
+      "en": "Choose how preparation searches the web: the AI's own search, the program's browser on Bing or Google, Brave or SearXNG",
+      "fr": "Choisissez comment la préparation cherche sur le Web : recherche de l’IA, navigateur (Bing ou Google), Brave ou SearXNG",
+      "zh": "可选择求职准备的网络搜索方式：AI 自带搜索、程序浏览器（Bing 或 Google）、Brave Search 或 SearXNG"
+     },
+     "type": "added"
+    },
+    {
+     "details": "A field left blank keeps what is stored, so a value saved by mistake (for example an API key pasted as the Claude subscription's long-lived token) could not be taken out. The button is beside the long-lived token, the Telegram and Discord tokens, the Discord webhook, the proxy password and the Brave search key; it asks first and removes at once.",
+     "highlight": false,
+     "id": "2026-12-01-clear-stored-secret-952a",
+     "scope": "settings",
+     "summary": {
+      "en": "A stored token, key or password in the settings can be removed with a button beside its field",
+      "fr": "Un jeton, une clé ou un mot de passe enregistré dans les réglages se supprime avec un bouton à côté du champ",
+      "zh": "设置里已保存的令牌、密钥或密码，可以用输入框旁的“清除”按钮删掉"
+     },
+     "type": "added"
+    },
+    {
+     "details": "Questions have an identity and versions; choice questions are scored by the program, open answers get AI feedback (code is read, never run). A mock shows no solution or score until it is finished and refuses answers after its time. Each round shows what to do next. Older Markdown material and free-text answers are kept and read as before.",
+     "highlight": false,
+     "id": "2026-12-01-prep-typed-content-fb4a",
+     "scope": "applications",
+     "summary": {
+      "en": "Preparation: structured study modules, question sets with practice and timed mocks, checklists; the plan ticks itself",
+      "fr": "Préparation : modules d'étude, séries de questions avec entraînement et examens blancs, listes ; le plan se coche seul",
+      "zh": "求职准备：结构化学习模块、可练习和限时模拟的题集、检查清单；完成后计划自动勾选"
+     },
+     "type": "added"
+    },
+    {
+     "details": "Choices, a most/least-effective grid, drag-to-rank, a code editor (CodeMirror) with starter code per language, SQL beside its tables, timed video answers. Learning mode shows the score, the reference and AI feedback at once; a timed mock shows nothing until the end, then a result with redo-wrong. Code and SQL are never run: the feedback is an AI review of the text and says so. The situational judgement reference is the AI's model judgement, not the employer's key. Free-text practice stays as custom practice.",
+     "highlight": false,
+     "id": "2026-12-02-practice-studio-fb5f",
+     "scope": "ui",
+     "summary": {
+      "en": "Practise question sets on their own page: each question type answered its own way, drafts kept, instant scores",
+      "fr": "Entraînement sur une page dédiée : chaque type de question a son interaction, brouillons gardés, notes immédiates",
+      "zh": "题集练习独立成页：每种题型有对应作答方式，草稿自动保存，选择类题目即时评分"
+     },
+     "type": "added"
+    },
+    {
+     "details": "Study view at /preparation/sessions/:id/learn/:artifactId: a renderer per content type (module, question set, interview guide, checklist, company brief, link, older documents) with a safe fallback; the round's date and format shown live from the session; edit by structure, versions and details in the piece's menu.",
+     "highlight": false,
+     "id": "2026-12-02-prep-study-view-a1a4",
+     "scope": "applications",
+     "summary": {
+      "en": "A study page for each piece of preparation: contents, one section at a time, cited sources, checklists",
+      "fr": "Une page d’étude pour chaque contenu de préparation : sommaire, sections, sources citées, listes à cocher",
+      "zh": "每份准备材料都有学习页面：目录、逐部分阅读、引用来源和可勾选清单"
+     },
+     "type": "added"
+    },
+    {
+     "details": "The Timeline tab of an application was a list of lines with the same weight, each beginning with \"Email:\" and a long subject. It is now a time line: the days it happened on, one line with a node per event, its kind by its icon (mail, a stage, an interview, an assessment, documents asked for, the agent's runs), and in a quiet colour what moved the application on - a stage, an invitation, an offer, a request, a rejection - while confirmations and runs stay quiet. Each event says what it was in a few words, with the email's summary below; click one for its subject and sender, and to show it on the Mail tab.",
+     "highlight": false,
+     "id": "2026-11-26-application-time-line-1737",
+     "scope": "ui",
+     "summary": {
+      "en": "An application's time line reads as one: grouped by day, each event's kind by its icon, what moved it on stands out",
+      "fr": "La chronologie d’une candidature se lit d’un trait : par jour, le genre de chaque événement par son icône, ce qui l’a fait avancer ressort",
+      "zh": "申请的时间线改成真正的时间线：按天分组，事件类型看图标，推进申请的事更醒目"
+     },
+     "type": "changed"
+    },
+    {
+     "details": "The agent writes down what it learns about each site. Those notes used to stop at twelve, the oldest dropped - often what still held, such as how the form goes. Now, at twelve, the model writes them (with what was distilled before) into one account of how the site is worked, by stage, without personal details; what holds for every site on its recruiting system goes up to that system's notes. The agent reads the account first, then what was noted since. Analytics → Site notes shows the account, the notes that went into it, and lets you reword it. Sites with many notes from before are distilled after the update, in the background.",
+     "highlight": false,
+     "id": "2026-11-26-distill-site-notes-9ebf",
+     "scope": "agent",
+     "summary": {
+      "en": "A site's notes are distilled into one account of how it is worked, instead of losing the oldest at twelve",
+      "fr": "Les notes d’un site sont condensées en un récit de la façon de le travailler, au lieu de perdre les plus anciennes à douze",
+      "zh": "网站笔记攒够后提炼成一份“这个网站怎么做”，不再到 12 条就丢掉最旧的"
+     },
+     "type": "changed"
+    },
+    {
+     "details": "Analytics → Automation: under how each run ended, the runs that stopped for you are split by what they waited for - a sign-in only you can do, a code, something in the window, your confirmation, an answer. A task that failed because this computer had no connection (the network or the proxy) is counted as that, no longer as an error in the program. And when checking your mail or scanning postings fails three times in a row, a card says so on the to-do page; it closes by itself when it works again.",
+     "highlight": false,
+     "id": "2026-11-26-why-it-waits-ed7c",
+     "scope": "analytics",
+     "summary": {
+      "en": "Runs that stopped for you are counted by what they waited for; scheduled work that keeps failing says so",
+      "fr": "Les passages arrêtés pour vous sont comptés par ce qu’ils attendaient ; un travail planifié qui échoue sans cesse le dit",
+      "zh": "停下来等你的申请会统计在等什么；“连不上网络/代理”单独成类；定时任务连续失败会提醒你"
+     },
+     "type": "changed"
+    },
+    {
+     "details": "The hub has tabs for active rounds, rounds to review and archived ones, with the plan's progress and one next action per row. In a round, the head shows one main action that follows where the preparation stands; the overview starts with the next step. Every claim and source of the research opens in a drawer; the research is a compact bar. The plan's steps open the module, question set, mock test or checklist directly; practice results are shown apart from the plan's progress. Older documents can be converted to structured content. The review sets what was known before the round beside the confirmed debrief; the notes for the day are on the overview.",
+     "highlight": false,
+     "id": "2026-12-01-prep-workspace-tabs-1cda",
+     "scope": "applications",
+     "summary": {
+      "en": "Preparation: each round is a workspace - overview, intelligence, learning path, study and practice, review",
+      "fr": "Préparation : chaque étape est un espace de travail - aperçu, renseignements, parcours, étude, bilan",
+      "zh": "求职准备：每一轮是一个工作区——概览、情报、学习路径、学习与练习、复盘"
+     },
+     "type": "changed"
+    },
+    {
+     "details": "The research is summed up into an overview of the round and its parts, each value citing its sources; one part or one claim can be researched again without losing what was found. Planning keeps finished and locked tasks, reuses general modules from other rounds and never writes the same objective twice. Pieces are written from only what they need: short titles with a summary and objectives, no dates or 'today', recruiting facts cited where used, questions stored one by one for practice. Older Markdown pieces can be converted to the new format; a hint, an explanation, similar questions, an analysis of an answer or deeper sections are written for just that item.\n\nLearning activities keep their intended format. When a task needs content, upgrade its original document or generate the missing format from the plan. Converted practice sets start directly in the runner and retain any recorded timing. Draft STAR stories from your materials, review their sources and confirm them for reuse.\n\nThe preparation overview joins the recommended activity and task completion in one progress panel, with an evidence-aware assessment brief and direct learning shortcuts. Follow the recommended learning path, see section and checklist progress on resource cards, and resume the same timed attempt from the path or practice history.",
+     "highlight": false,
+     "id": "2026-12-02-prep-pipeline-a581",
+     "scope": "applications",
+     "summary": {
+      "en": "Preparation: a plan that links each task to a short, focused piece; research summed up by part; help on one question",
+      "fr": "Préparation : chaque tâche du plan a sa ressource courte et ciblée ; recherche résumée par partie ; aide sur une question",
+      "zh": "求职准备：计划的每项任务都对应一份简短、聚焦的材料；调研结果按环节汇总；可针对单题求助"
+     },
+     "type": "changed"
+    },
+    {
+     "details": "Expired assessments and employer-paused applications have explicit states. Record a confirmed renewal on the existing round to keep preparation and restore its schedule. When messages provide different deadlines, compare their original wording and confirm the right date from the recruitment pipeline. Application tabs stay in place during navigation, and new browser uploads with submission confirmation can be downloaded from Materials when a snapshot was recorded.\n\nThe recruitment pipeline shows dated milestones on a timeline and keeps active rounds independently actionable. Open a round's next action from the pipeline, and read the action title alongside the short status in the application header.",
+     "highlight": false,
+     "id": "2026-12-02-track-recruitment-rounds-schedules-dc3d",
+     "scope": "applications",
+     "summary": {
+      "en": "Track recruitment rounds, schedules and outcomes within each application",
+      "fr": "Suivre les tours de recrutement, les rendez-vous et les résultats de chaque candidature",
+      "zh": "在每份申请中管理招聘轮次、日程和结果"
+     },
+     "type": "changed"
+    },
+    {
+     "details": "Finding out whether an unanswered submit went through is limited to what the agent can see itself. A look that would need the applicant (a sign-in only they can make, a mailbox that cannot be read) is skipped and the form is sent again; applications sent by e-mail are not affected. Decision record: docs/decisions/briefs/D-20261206-resend-unanswered-form.md.",
+     "highlight": false,
+     "id": "2026-12-06-resend-without-waiting-ca88",
+     "scope": "applications",
+     "summary": {
+      "en": "After an unanswered submit the agent no longer waits for you to sign in or fix the mailbox: it sends the form again",
+      "fr": "Après un envoi resté sans réponse, l’agent ne vous attend plus pour une connexion ou la boîte mail : il renvoie le formulaire",
+      "zh": "提交没有回应后，不再等你登录或修好邮箱才继续，直接重新提交表单"
+     },
+     "type": "changed"
+    },
+    {
+     "details": "(1) A submit press that brought no answer no longer ends as 'outcome not known' for a form: the next run looks and sends it again (three times at most before the applicant is asked). Applications sent by e-mail keep the earlier caution. (2) Two postings from one source with the same employer, title, place and description are one posting; two applications of one employer and title that are made on the very same form are one application - the other is set aside and says of which. (3) A browser window nobody has to look at no longer opens in front of what the person is doing: the automated browser's opens minimized, the ordinary browser's behind every other window without taking the keyboard; it comes to the front when something in it is the person's to do.",
+     "highlight": false,
+     "id": "2026-12-06-resubmit-dedup-windows-e944",
+     "scope": "applications",
+     "summary": {
+      "en": "An unanswered submit is sent again; one opening listed twice is one application; windows stay out of the way",
+      "fr": "Un envoi resté sans réponse est refait ; un poste publié deux fois compte pour une candidature ; les fenêtres ne gênent plus",
+      "zh": "提交后没有回应的表单会再次提交；重复发布的同一职位只算一份申请；浏览器窗口打开时不再抢占前台"
+     },
+     "type": "changed"
+    },
+    {
+     "details": "Each application now keeps a case file built from the emails placed on it and from your corrections: the addresses\nand organisations that wrote about it, the reference numbers it was given, the third parties its emails name (a\nbackground-check company, a testing centre, a booking service) with what they do, and what it is waiting for.\n\n- An email is read in the same AI call as before, which now also states who wrote it, for whom and which third\n  parties it names. It is then placed by the case files: the old matching first, then a key only one application holds\n  (a reference number, a conversation, an address of an employer you applied to once), then - when several files fit -\n  the small model chooses with a quote from the email that the chosen file must support. When two such keys point at\n  different applications (the conversation of one, the posting number of another), you are asked.\n- A parent company's testing department writing about its subsidiary's application is placed through the subsidiary's\n  case file (its emails name the parent as a third party), no longer through a fixed list of one company pair.\n- After it is placed, an email from a third party the application's file names is read again for that application:\n  \"We received your application\" from the background-check company is the applicant's part of the check received (an\n  event of its background-check round, which is marked done and waiting for its result; the card that asked for it\n  closes), not an application confirmation, and the application does not move to \"confirmed\". The same holds when\n  such an email is placed later, by you on the card or when the program places it again at start. In the conversation\n  of an earlier round, the third party's email goes to that round, not to a newer one of the same kind.\n- When no key places it, the applications' own record does: a \"thanks for applying\" that came while the program was\n  sending one of that employer's applications (the site sends it at the click, minutes before the program records the\n  sending) goes to that one - two sent minutes apart are asked; and an email that gives one of the employer's postings'\n  titles (what the title has in brackets may be left out) goes to that posting's application. A rejection is not\n  placed on an application that had already ended while another one fits.\n- An application recorded by hand without a date of sending is a choice for its older emails too, a posting number\n  filed with a prefix (\"ACME-482913\") is found in an email that writes only its digits, and an organisation named in\n  brackets in a posting's title counts as its employer.\n- Placing an email by hand teaches the application's file: the next email from that sender places itself (while that\n  employer has no other application). Taking it off takes that back, and an application whose wait for a third party\n  that email had ended waits again.\n- A reference number that appears only in the earlier email quoted below a reply no longer counts as the reply's own.\n- The \"Which application is this email about?\" card lists the applications whose files fit first, with why (a second\n  line under each choice in the list), and says why the email was not placed by itself.\n- AI usage: each AI call of reading email has its own feature under \"Email:\" - sorting and reading facts, which\n  application it is about, reading it with the application's file, suggesting an application, reading dates.",
+     "highlight": false,
+     "id": "2026-12-07-mail-case-files-af11",
+     "scope": "mail",
+     "summary": {
+      "en": "Mail from a background-check or testing company goes to the application that named it; a hand link teaches it",
+      "fr": "Les courriels d’un tiers (vérification, test) vont à la candidature qui l’a nommé ; un rattachement manuel l’apprend",
+      "zh": "背景调查、测评等第三方的邮件自动归到提到它的申请；手动归属一次后同一发件人自动归属"
+     },
+     "type": "changed"
+    },
+    {
+     "details": "The program read only the last three days of mail, every hour - so what came before it first read your mailbox was never read: assessments, interviews and rejections of your earliest applications were in your inbox and not in the program. Now, once, the mail is read back to two weeks before your first application (and again if older applications are brought in). What it finds goes on the applications - their stages and their mails, dated when the mails came, for the analysis - without notices, without cards for what is over, and nothing on the calendar for dates that have passed. An old email about an interview, an assessment or an offer that matches no application gets a card to place it. Settings → Mailbox → *Mail from before* also reads it again from your first application that is not put away, or for dates you choose.",
+     "highlight": false,
+     "id": "2026-11-26-read-mail-back-4122",
+     "scope": "mail",
+     "summary": {
+      "en": "Your mail is read back to before your first application, once: replies that came earlier are on your applications",
+      "fr": "Votre courrier est relu jusqu’avant votre première candidature, une fois : les réponses plus anciennes sont sur vos candidatures",
+      "zh": "邮件会一次性往回读到你第一份申请之前：更早收到的回复也会记到对应申请上"
+     },
+     "type": "fixed"
+    },
+    {
+     "details": "An email was placed on an application only when its employer's name matched the one on record - an abbreviation, the university's name for one of its centres or a recruiting agency's name put it on \"which application is this?\", even with the posting's number in the subject or its exact title. Now, when the name does not match, the posting's own number in the email places it, or a title that is this posting's and no other's (words every title has - intern, co-op, a term - do not count). The card's choices come likeliest first, with that one already chosen, and cards from before are placed again at start.",
+     "highlight": false,
+     "id": "2026-11-29-mail-match-beyond-name-b78b",
+     "scope": "mail",
+     "summary": {
+      "en": "A mail is placed by its posting's number or its own title when the employer's name in it is not the one on record",
+      "fr": "Un courriel est rattaché par le numéro ou le titre propre de son offre quand le nom de l’employeur y diffère",
+      "zh": "邮件里的雇主名和记录不一致时，也能凭岗位编号或独有的岗位名称匹配到申请"
+     },
+     "type": "fixed"
+    },
+    {
+     "details": "The quick research was stopped after about a minute, before the AI had answered, and everything it had found was dropped. It now has the time a real research takes (usually one to three minutes, six at most; standard up to about fourteen), and when the AI still runs out of time the program reads the pages it had opened and takes the statements from them. A preparation that is under way now says \"Started\" - nothing is running when it shows. A quote that only repeats its statement is no longer shown twice.",
+     "highlight": false,
+     "id": "2026-11-30-research-time-limit-44bd",
+     "scope": "applications",
+     "summary": {
+      "en": "Research of a round no longer runs out of time with nothing kept; \"Started\" replaces a status that read as still working",
+      "fr": "La recherche d’une étape ne s’arrête plus sans rien garder ; « Commencée » remplace un statut qui semblait en cours",
+      "zh": "研究一轮面试不再因超时而一无所获；状态“准备中”改为“已开始”，不再像是仍在运行"
+     },
+     "type": "fixed"
+    },
+    {
+     "details": "Settings > AI now shows what took a service out (no credit, usage limit, too many requests, sign-in, connection) with the service's own words under it. \"Credit balance is too low\" from a Claude subscription is named as such in the page and in the notification, and the service rests half an hour instead of two minutes. A usage bar whose window has reset since it was read no longer shows the old figure as current. A résumé written during an application that waits for the applicant's approval is no longer also put to them as a question.",
+     "highlight": false,
+     "id": "2026-12-01-ai-paused-why-1cf0",
+     "scope": "settings",
+     "summary": {
+      "en": "A paused AI service says why; an account out of credit is no longer retried every two minutes",
+      "fr": "Un service d’IA en pause indique pourquoi ; un compte sans crédit n’est plus réessayé toutes les deux minutes",
+      "zh": "暂停使用的 AI 服务会写明原因；账号余额用完时不再每两分钟重试一次"
+     },
+     "type": "fixed"
+    },
+    {
+     "details": "The tray asked /api/overview with a two-second limit to tell whether a server was up; a busy instance took two to three seconds, so a restart into a new release judged it dead after a minute and started the previous release again - on every restart, the new page for a minute, then the old one. The tray now asks /api/health (no work), allows ten seconds per answer and three minutes for a server to come up; a release from before /api/health is asked for its overview.",
+     "highlight": false,
+     "id": "2026-12-02-tray-health-check-484d",
+     "scope": "ui",
+     "summary": {
+      "en": "A restart no longer falls back to the previous release because a busy server answered slowly",
+      "fr": "Un redémarrage ne revient plus à la version précédente parce qu’un serveur occupé répondait lentement",
+      "zh": "重启时不再因为服务繁忙、回应稍慢而退回上一个版本"
+     },
+     "type": "fixed"
+    },
+    {
+     "details": "",
+     "highlight": false,
+     "id": "2026-12-03-make-clicks-hover-reliable-e1fd",
+     "scope": "agent",
+     "summary": {
+      "en": "Make clicks and hover reliable in the ordinary browser when pages scroll or move",
+      "fr": "Fiabiliser les clics et le survol lorsque la page défile ou se déplace",
+      "zh": "修复普通浏览器在页面滚动或位移时错过点击和悬停的问题"
+     },
+     "type": "fixed"
+    },
+    {
+     "details": "",
+     "highlight": false,
+     "id": "2026-12-04-match-hiring-email-across-6214",
+     "scope": "mail",
+     "summary": {
+      "en": "Match hiring email across employer names and keep ambiguous same-title applications separate",
+      "fr": "Rattachement des courriels malgré les variantes du nom de l’employeur, avec vérification des postes de même titre",
+      "zh": "识别雇主全称、缩写和部门名，并避免把同名岗位的招聘邮件串到错误申请"
+     },
+     "type": "fixed"
+    },
+    {
+     "details": "",
+     "highlight": false,
+     "id": "2026-12-04-use-saved-employer-sign-a8f3",
+     "scope": "applications",
+     "summary": {
+      "en": "Use saved employer sign-ins when applications redirect to their recorded login site",
+      "fr": "Utilisation du mot de passe enregistré après une redirection vers le site de connexion de l’employeur",
+      "zh": "投递跳转至已记录的雇主登录站点时使用已保存的密码"
+     },
+     "type": "fixed"
+    },
+    {
+     "details": "When deterministic matching leaves a recruitment email unlinked, the configured small model can recommend a candidate using the email and submitted applications. The recommendation changes ordering for manual review without updating the application or its timeline.",
+     "highlight": false,
+     "id": "2026-12-05-surface-subsidiary-applications-keep-d7a5",
+     "scope": "mail",
+     "summary": {
+      "en": "Surface subsidiary applications and keep all choices for unmatched recruiting email",
+      "fr": "Les candidatures des filiales et toutes les options restent accessibles pour les courriels non associés",
+      "zh": "显示关联子公司的申请，并保留未匹配招聘邮件的全部候选"
+     },
+     "type": "fixed"
+    },
+    {
+     "details": "Two causes of applications that used up their budget without being sent. (1) Every run saves the site's cookies, so the first run in the automated browser marked the site as signed in there, and that mark outranked the rule written when the site refused that browser: each later run began in the refused browser again, the send was never tried in the one that worked, and what was signed in to there was not kept. A rule for the site now comes first, and moving a site also moves its sign-in. (2) In the ordinary browser a file field inside a frame of the same site (an embedded application form) was listed but the upload timed out waiting for it; it is now reached like every other control.",
+     "highlight": false,
+     "id": "2026-12-06-browser-memory-framed-upload-c8f2",
+     "scope": "applications",
+     "summary": {
+      "en": "A site that refuses the automated browser stays in the ordinary one; files upload into embedded forms there",
+      "fr": "Un site qui refuse le navigateur automatisé reste dans le navigateur ordinaire ; l’envoi de fichiers y marche dans les formulaires intégrés",
+      "zh": "拒绝自动浏览器的网站之后一直用普通浏览器；普通浏览器里也能给内嵌表单上传文件"
+     },
+     "type": "fixed"
+    },
+    {
+     "details": "When Google rejects the stored authorization, a card and a notification say so once, whoever finds it - until now only an application that needed the mailbox did, and the background reading of confirmations and invitations stopped without a word.",
+     "highlight": false,
+     "id": "2026-12-06-gmail-expiry-notice-7b48",
+     "scope": "mail",
+     "summary": {
+      "en": "You are told when Gmail has to be authorized again",
+      "fr": "Vous êtes prévenu quand Gmail doit être autorisé de nouveau",
+      "zh": "Gmail 授权失效时会提醒你重新授权"
+     },
+     "type": "fixed"
+    },
+    {
+     "details": "A picture of the page is made small before it is sent to the model (a window as large as the screen on a page with a photograph gave more than a megabyte, and the run ended with a buffer error). After the agent moves a site to the other browser, the site stays there even if that run is cut off; before, the next run began in the refused browser again.",
+     "highlight": false,
+     "id": "2026-12-06-look-size-browser-kept-0ce1",
+     "scope": "applications",
+     "summary": {
+      "en": "A run no longer ends on a page picture that is too large, and a cut-off run keeps the browser that worked",
+      "fr": "Une exécution ne s’arrête plus sur une capture trop lourde, et une exécution interrompue garde le navigateur qui marchait",
+      "zh": "页面截图过大时运行不再中断；被打断的运行也会记住能用的那个浏览器"
+     },
+     "type": "fixed"
+    },
+    {
+     "details": "(1) A question the agent asked stays open for later runs until it is answered: a record no longer says that questions wait while showing none to answer. (2) Two applications of one employer and title that turn out to be made on the same form are found by the program's regular check, without either being run again; the other is set aside and takes no mail. (3) A confirmation that names the company whose form the application was made on (a subsidiary's board under a parent's posting) is placed on that application. (4) A card asking to sign in on a site is closed when the application went out and nothing waits for the sign-in. (5) A scan no longer tells you to approve a second factor on your phone when the page goes on by itself.",
+     "highlight": false,
+     "id": "2026-12-06-questions-forms-mail-2985",
+     "scope": "applications",
+     "summary": {
+      "en": "Open questions stay with the application; twin listings are one; mail finds the form it was sent on",
+      "fr": "Les questions ouvertes restent avec la candidature ; deux annonces d’un même poste n’en font qu’une ; le courrier retrouve le formulaire utilisé",
+      "zh": "未回答的问题跟着申请走；同一职位的两条发布只算一份申请；邮件按实际投递的表单归位"
+     },
+     "type": "fixed"
+    }
+   ],
+   "date": "2026-12-08",
+   "intro": "2.2.0 adds Preparation: for each interview or assessment, AutoApply researches the round with sources, helps you plan\nand study, lets you practise answering likely questions in place with feedback, and keeps a debrief. Mail is now placed\nby a case file kept for each application - the addresses, conversations, references and third parties (a testing\ncentre, a background-check vendor) seen so far - so mail from someone other than the employer finds its application, a\nvendor's \"received\" completes that step of the round, and when two applications fit, the card lists both with the\nreasons. After an interview or an assessment, a card asks whether it took place and how it went.",
+   "known_limits": [
+    "The packages are not code-signed.",
+    "The English and French text was written with an AI's help and has not been read by a native speaker yet; corrections are welcome (see CONTRIBUTING)."
+   ],
+   "title": {
+    "en": "Preparation: research a round, study, and practise in place",
+    "fr": "Préparation : étudier une étape, réviser et s’entraîner sur place",
+    "zh": "求职准备：研究招聘环节、学习材料、直接作答的练习"
+   },
+   "url": "https://github.com/Liam-Frost/AutoApply/releases/tag/v2.2.0",
+   "version": "2.2.0"
+  },
+  {
+   "changes": [
+    {
      "details": "When an account on a site cannot be signed into - its registration was cut off, the password-reset mails never come - the card asking you to sign in now also has a *Register again* button, after the sign-in's own. You choose the address for the new account (suggested: your own with +the site's name, which Gmail, Outlook and others deliver to the same mailbox); the old account's stored password and sign-in are removed, the card closes, and the application that waited goes on: the agent registers with that address instead of signing in. The accounts page shows such a site as *Will register again*.",
      "highlight": false,
      "id": "2026-11-24-sign-card-can-register-3b10",

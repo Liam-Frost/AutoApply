@@ -1,0 +1,137 @@
+{
+  "version": "2.2.0",
+  "date": "2026-12-08",
+  "title": {
+    "en": "Preparation: research a round, study, and practise in place",
+    "zh": "求职准备：研究招聘环节、学习材料、直接作答的练习",
+    "fr": "Préparation : étudier une étape, réviser et s’entraîner sur place"
+  },
+  "intro": "2.2.0 adds Preparation: for each interview or assessment, AutoApply researches the round with sources, helps you plan\nand study, lets you practise answering likely questions in place with feedback, and keeps a debrief. Mail is now placed\nby a case file kept for each application - the addresses, conversations, references and third parties (a testing\ncentre, a background-check vendor) seen so far - so mail from someone other than the employer finds its application, a\nvendor's \"received\" completes that step of the round, and when two applications fit, the card lists both with the\nreasons. After an interview or an assessment, a card asks whether it took place and how it went.",
+  "known_limits": [
+    "The packages are not code-signed.",
+    "The English and French text was written with an AI's help and has not been read by a native speaker yet; corrections are welcome (see CONTRIBUTING)."
+  ],
+  "fragments": [
+    {
+      "id": "2026-11-30-preparation-workspace-9e0b",
+      "sha256": "8631c4397d72e3dd160888e4314be7a39857ef3604032d369217f520c367b18b"
+    },
+    {
+      "id": "2026-11-26-interview-checkin-72e7",
+      "sha256": "debb969b70e48740cc423f524048957b46e263efbdea0a9760ea91640ba672e1"
+    },
+    {
+      "id": "2026-11-30-preparation-entries-9003",
+      "sha256": "1f18ef7bcd58486b090c6eb51a82969e498caebb587074a087ad7ec9c68dfc51"
+    },
+    {
+      "id": "2026-11-30-preparation-web-search-1735",
+      "sha256": "1ea335754eea8e49dddca4ace711eba1739615756a18bda39b7f779532d64a62"
+    },
+    {
+      "id": "2026-12-01-clear-stored-secret-952a",
+      "sha256": "58d6a3d25bfb6a07cdb8674756945bb2ff92f4fef6329ef676f818b38cd7dc5a"
+    },
+    {
+      "id": "2026-12-01-prep-typed-content-fb4a",
+      "sha256": "5f5ee6d6462e2155c8b54eb9929ecc44610f829481125986729f16d65bb16c14"
+    },
+    {
+      "id": "2026-12-02-practice-studio-fb5f",
+      "sha256": "26888ad2c43ca090812aaafa3990ff3f7a785cec43cdd872e075c0809c4b26a1"
+    },
+    {
+      "id": "2026-12-02-prep-study-view-a1a4",
+      "sha256": "f3558e5a935700de4b27c3be61eca15d0bd4365f2d0161c58dc78f0c877c6460"
+    },
+    {
+      "id": "2026-11-26-application-time-line-1737",
+      "sha256": "cb503841b7f4eaaeab4c679b110b3543d40f78d67497233c4a29ec562549c185"
+    },
+    {
+      "id": "2026-11-26-distill-site-notes-9ebf",
+      "sha256": "efee65ee227589260dd3fa2ea3bd6e0134f4657d5ab26d3c542c4e10c68d34be"
+    },
+    {
+      "id": "2026-11-26-why-it-waits-ed7c",
+      "sha256": "871cd90b492084460e29c57294c9a66354af8dbf458015111d18aa493d67d4d1"
+    },
+    {
+      "id": "2026-12-01-prep-workspace-tabs-1cda",
+      "sha256": "f73007efafebf6574459badda753b4b7864c1a6749aab11c9516c0695c453d21"
+    },
+    {
+      "id": "2026-12-02-prep-pipeline-a581",
+      "sha256": "215954d383563cfb0dc814c2509f119f6cf0aac750376187e2182090e386e0d9"
+    },
+    {
+      "id": "2026-12-02-track-recruitment-rounds-schedules-dc3d",
+      "sha256": "364723d7449306e2398895ee0478b9ecc270e6d46fd96245080548d0088a7155"
+    },
+    {
+      "id": "2026-12-06-resend-without-waiting-ca88",
+      "sha256": "bccd416d45e60b5f1108b51fc5db5dd2262667462dc73d73e737e60a60c5e3fa"
+    },
+    {
+      "id": "2026-12-06-resubmit-dedup-windows-e944",
+      "sha256": "c84256fb4f4c90da90a7192121cc2c4f3b71b74592592f6084ef168dced6f6d1"
+    },
+    {
+      "id": "2026-12-07-mail-case-files-af11",
+      "sha256": "180600331983ef7dfedd3ac70501cc0a32ee36b0866650e9926499f85f55c68f"
+    },
+    {
+      "id": "2026-11-26-read-mail-back-4122",
+      "sha256": "3cf6b55d69393e73d92993749b20bea9ad2e622acaf91357cc56c837d7a02226"
+    },
+    {
+      "id": "2026-11-29-mail-match-beyond-name-b78b",
+      "sha256": "56ed91309dc8de9e66cd8ed3472f7ef45ee42214bf14f9bc9265230b4e2a623b"
+    },
+    {
+      "id": "2026-11-30-research-time-limit-44bd",
+      "sha256": "1f6ac9c2bfb7a50577f02d675dc562b4105957a430ad89b363881f33b44fac43"
+    },
+    {
+      "id": "2026-12-01-ai-paused-why-1cf0",
+      "sha256": "6ef5e64624d345a557f9322aec78a9961a08d9d37d5eb70a7a544b62d3e795c0"
+    },
+    {
+      "id": "2026-12-02-tray-health-check-484d",
+      "sha256": "4b0da368e681fa3c78af69a7101bd249781ee0f3d8c921d7c6d9f85ea6affd11"
+    },
+    {
+      "id": "2026-12-03-make-clicks-hover-reliable-e1fd",
+      "sha256": "4b6d6f5ebebc037eb9076f12edf506c0dc1b7ed1421fce1d6e643148b55be775"
+    },
+    {
+      "id": "2026-12-04-match-hiring-email-across-6214",
+      "sha256": "afd0fde9aec882199a7e05ebe0304ee5ce270464383468c3d038c8634b0a33a1"
+    },
+    {
+      "id": "2026-12-04-use-saved-employer-sign-a8f3",
+      "sha256": "06213938e3cb693b4b2d976646ce4b033e75dde078539b3a7791972c6984ba99"
+    },
+    {
+      "id": "2026-12-05-surface-subsidiary-applications-keep-d7a5",
+      "sha256": "c432de119d828ec0fd601dc80b4ac375733c2ac4d09a5bd247799c26b94aa089"
+    },
+    {
+      "id": "2026-12-06-browser-memory-framed-upload-c8f2",
+      "sha256": "8e904ad5e65dff155cc396eee9b0cfac4084cb48782bcf2c350c57d9b5342b74"
+    },
+    {
+      "id": "2026-12-06-gmail-expiry-notice-7b48",
+      "sha256": "04c6ba01c609e1364c704302ce6d694389ae5f965a3429e85b0a6439bd6176ca"
+    },
+    {
+      "id": "2026-12-06-look-size-browser-kept-0ce1",
+      "sha256": "951048042931ed09ae0216de02e1ceef08ee159ac85bc87ebd42166964a82c7e"
+    },
+    {
+      "id": "2026-12-06-questions-forms-mail-2985",
+      "sha256": "4ca48710344fba87aacb5f54fbbec9fbdda59ae5d06ece461991a1c010b8bdf0"
+    }
+  ],
+  "corrections": []
+}
