@@ -25,5 +25,7 @@ background-check company, a testing centre, a booking service) with what they do
   closes), not an application confirmation, and the application does not move to "confirmed".
 - Placing an email by hand teaches the application's file: the next email from that sender places itself (while that
   employer has no other application). Taking it off takes that back.
-- The "Which application is this email about?" card lists the applications whose files fit first, with why, and says
-  why the email was not placed by itself.
+- The "Which application is this email about?" card lists the applications whose files fit first, with why (a second
+  line under each choice in the list), and says why the email was not placed by itself.
+- AI usage: each AI call of reading email has its own feature under "Email:" - sorting and reading facts, which
+  application it is about, reading it with the application's file, suggesting an application, reading dates.

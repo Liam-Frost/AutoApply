@@ -158,10 +158,8 @@ const MAIL_WHY = {
   model_unavailable: 'todos.mailWhy.model_unavailable', model_declined: 'todos.mailWhy.model_declined', evidence_not_found: 'todos.mailWhy.evidence_not_found',
   not_supported: 'todos.mailWhy.not_supported', ambiguous: 'todos.mailWhy.ambiguous', conflict: 'todos.mailWhy.conflict',
 }
-const mailReasons = (c) => {
-  const said = (c.reasons || []).filter((r) => MAIL_REASON[r]).slice(0, 2).map((r) => T(MAIL_REASON[r]))
-  return said.length ? ` · ${said.join(' · ')}` : ''
-}
+// (a line under the choice in the list: long reasons wrap there instead of cutting the application's name short)
+const mailReasons = (c) => (c.reasons || []).filter((r) => MAIL_REASON[r]).slice(0, 2).map((r) => T(MAIL_REASON[r])).join(' · ')
 
 async function read() {
   todos.value = await api.get('/todos')
@@ -495,7 +493,7 @@ onMounted(() => { load(); loadRang() })
       <div class="actions todo-acts">
         <input v-if="t.kind === 'code'" v-model="codes[t.id]" class="w-short" :placeholder="$t('todos.enterTheCodeHere')" :aria-label="$t('todos.enterTheCodeHere')" inputmode="numeric" autocomplete="one-time-code" @keyup.enter="codes[t.id] && giveCode(t)" />
         <AaSelect v-if="acts(t).pick" v-model="picked[t.id]" class="todo-pick" :placeholder="$t('todos.whichApplicationIsThis')" :aria-label="$t('todos.whichApplicationIsThis')">
-          <option v-for="c in t.candidates || []" :key="c.id" :value="c.id">{{ c.label }}{{ mailReasons(c) }}{{ c.site_status ? ' ' + $t('todos.onTheSite', { status: c.site_status }) : '' }}</option>
+          <option v-for="c in t.candidates || []" :key="c.id" :value="c.id" :data-note="mailReasons(c) || undefined">{{ c.label }}{{ c.site_status ? ' ' + $t('todos.onTheSite', { status: c.site_status }) : '' }}</option>
         </AaSelect>
         <template v-for="(a, i) in acts(t).shown" :key="i">
           <router-link v-if="a.to" :to="a.to" class="btn" :class="{ primary: a.primary }"><Icon v-if="a.icon" :name="a.icon" />{{ a.label }}</router-link>

@@ -494,6 +494,9 @@ details.tech pre { margin-top: var(--s2); padding: var(--s2) var(--s3); backgrou
 .sel-opt { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 7px 10px; border-radius: var(--r-sm); cursor: pointer; white-space: nowrap; }
 .sel-opt span { overflow: hidden; text-overflow: ellipsis; }
 .sel-opt svg { width: 15px; height: 15px; flex: none; fill: none; stroke: var(--primary); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+.sel-opt .sel-two { display: flex; flex-direction: column; min-width: 0; }      /* (an option with a note under it: data-note) */
+.sel-opt .sel-note { color: var(--text-3); font-size: var(--fs-xs); line-height: 1.4; white-space: normal; overflow: visible; }
+.sel-opt.on .sel-note { font-weight: var(--fw-regular); }
 .sel-opt.sub { padding-left: 26px; }      /* (an option under the one before it: a specialty under its field) */
 .sel-opt.active { background: var(--surface-2); } .sel-opt.on { color: var(--primary); font-weight: var(--fw-semibold); } .sel-opt.disabled { color: var(--text-3); cursor: default; }
 /* confirmation dialog */

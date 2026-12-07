@@ -136,6 +136,28 @@ def test_the_same_vendor_for_two_employers_is_asked_not_guessed(app_env):
     assert {c.application_id for c in got.candidates} >= {first, second}
 
 
+def test_an_application_taken_away_takes_its_case_file_with_it(app_env):
+    from autoapply import db, drafts, mail_cases
+    from autoapply.models import Application, MailCaseEntry, MailEvent
+
+    gone = _sent("Northwind Utilities", "Data Analyst Co-op", "315001", datetime(2026, 10, 1))
+    kept = _sent("Contoso Foods", "Developer Co-op", "315002", datetime(2026, 10, 2))
+    _employer_names_the_vendor(gone)
+    _placed("employer-k", kept, "hr@contoso.example", "Next steps", datetime(2026, 11, 2), company="Contoso Foods")
+    with db.session() as s:
+        assert s.query(MailCaseEntry).filter_by(application_id=gone).count() > 0
+        theirs = sorted((e.kind, e.value) for e in s.query(MailCaseEntry).filter_by(application_id=kept))
+
+    drafts.undo(gone)           # (the foreign key has no cascade: the entries must go first, or the delete fails)
+    with db.session() as s:
+        assert s.get(Application, gone) is None
+        assert s.query(MailCaseEntry).filter_by(application_id=gone).count() == 0       # no not_address left behind either
+        assert s.query(MailCaseEntry).filter_by(kind=mail_cases.NOT_ADDRESS).count() == 0
+        assert sorted((e.kind, e.value) for e in s.query(MailCaseEntry).filter_by(application_id=kept)) == theirs
+        assert s.query(MailEvent).filter_by(message_id="employer-1").one().application_id is None
+    assert gone not in mail_cases.CaseIndex.load().entries
+
+
 def test_a_hand_link_teaches_the_file_and_an_unlink_takes_it_back(app_env):
     from autoapply import db, mail_cases
     from autoapply.models import MailCaseEntry, MailEvent

@@ -119,6 +119,36 @@ def test_every_request_is_recorded_with_who_asked_what_it_used_and_what_it_cost(
     assert _rows()[-1].feature == "scoring" and _rows()[-1].task_id is None and _rows()[-1].call_id != r.call_id
 
 
+def test_each_model_call_of_reading_mail_is_its_own_feature_under_the_email_heading(services):
+    from datetime import datetime
+
+    from test_mail_cases import _employer_names_the_vendor, _placed, _sent, _vendor_mail
+
+    from autoapply import mail, mail_cases, metering
+    from autoapply.i18n import tr
+
+    first = _sent("Northwind Utilities", "Data Analyst Co-op", "320001", datetime(2026, 10, 1))
+    second = _sent("Contoso Foods", "Developer Co-op", "320002", datetime(2026, 10, 2))
+    _employer_names_the_vendor(first)
+    # (the second waits for the vendor too: only the model could tell them apart)
+    waits = mail_cases.facts_from({"about_application": True, "next": [{"what": "login e-mail", "party": "Fictional Checks", "evidence": ""}]},
+                                  "wait for the login e-mail from Fictional Checks")
+    _placed("employer-3", second, "hr@contoso.example", "Background check", datetime(2026, 11, 2, 1), company="Contoso Foods", facts=waits.to_json())
+    vmail, vfacts = _vendor_mail()
+    index = mail_cases.CaseIndex.load()
+
+    mail.triage("Received!", vmail.sender, vmail.body, vmail.received_at)                         # sorting, with the facts in it
+    mail_cases.associate(vmail, vfacts, index=index, model=mail_cases.small_model)                # which application
+    mail.characterise(vmail, {"category": "confirmation"}, mail_cases.context_for(index, first, vmail, vfacts), model=mail_cases.small_model)
+    mail_cases.extract_facts(vmail)                                                                # the facts alone
+    got = [r.feature for r in _rows()]
+    assert got == ["mail_triage", "mail_association", "mail_characterise", "mail_facts"]
+    # every one has its own name, and all of them read as email work in the usage view
+    for lang, heading in (("en", "Email: "), ("zh", "邮件："), ("fr", "Courriel : ")):
+        labels = [tr(metering.feature_label(f), lang) for f in (*got, "mail_match_hint", "mail_dates")]
+        assert len(set(labels)) == len(labels) and all(x.startswith(heading) for x in labels), labels
+
+
 def test_a_failed_attempt_and_the_backup_that_answered_are_two_requests_of_one_call(services):
     from autoapply import db, llm
 

@@ -316,7 +316,8 @@ everywhere they appear (`calendar.js FAMILY`, `views/calendar/look.js`).
   to the end. Errors of the last submit stay with the form: `run(…, { form })` + `<FormError name>`.
 - `AaSelect` - used like `<select>` (`v-model`, `<option>`s in the slot), `small`, `disabled`, `placeholder`;
   `id`, `class`, `style`, `aria-label`, `aria-labelledby`, `aria-describedby` go to its button; keyboard like a native
-  one; its list is on `<body>` at `--z-select`.
+  one; its list is on `<body>` at `--z-select`. An option's `data-note` is a smaller second line under it in the list
+  (why it is offered; it wraps), never shown in the button.
 - Controls that say what a value means instead of asking for it as text (below; styles in `styles/controls.css`): a
   choice among many by name - `Combobox` (a time zone: `TimeZonePicker`); "this long before" offsets -
   `ReminderRules`; one on / off - `ToggleSwitch`; one of a few - `RadioList`; a setting with a name and one control - `SettingRow`. A time of day is `input type="time"`.
