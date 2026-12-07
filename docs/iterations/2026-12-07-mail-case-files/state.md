@@ -1,7 +1,7 @@
 ---
 id: 2026-12-07-mail-case-files
 title: 邮件按申请的案卷归属
-phase: deciding
+phase: reviewing
 updated: 2026-12-07
 executor: claude-code / opus
 prs: []
@@ -27,8 +27,11 @@ prs: []
 
 ## 下一步
 
-- lead：复核、在负责人数据库副本上用新代码重跑回放（看 D-20261207-replay-threshold 的两个数字），提交、开 PR。
-- 负责人：Q4、Q8；过目 Q9 的卡片文字；确认 contract（D 档）。
+- 2026-12-07：负责人过目了 agent 的 6 条 B 档决策（全部认可），契约改为 confirmed。
+- 第一次 `--model small` 回放（671 封全跑）在 Claude 订阅 5 小时额度用完后失败（809 次调用、约 283 万输入 token；备用的 ChatGPT 也没有额度），结果作废。
+- 回放加了 `--known-only`：模型只用在有已知答案的邮件上（251 封，最多 753 次调用），其余走确定性步骤。用它重跑 self 模式，对照 D-20261207-replay-threshold。
+- 达标后：合到 `local/run` 实测 → PR → 合并 → 发 v2.2.0（负责人已同意“验收通过后发版”）。
+- 仍 open：Q4（回放正文来源）、Q8（等待的过期规则）。
 
 ## 阻塞项
 

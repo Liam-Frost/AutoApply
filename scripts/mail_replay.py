@@ -236,7 +236,7 @@ class Facts:
 
 
 def replay(*, modes: tuple[str, ...] = MODES, model: str = "none", facts: str = "summary", limit: int | None = None,
-           show: bool = False, yes: bool = False, model_fn: Any = None, say: Any = print) -> dict[str, Any]:
+           show: bool = False, yes: bool = False, model_fn: Any = None, say: Any = print, known_only: bool = False) -> dict[str, Any]:
     """Replay the database the program points at (a copy). Returns the report; ``say`` gets the lines to print."""
     from autoapply import db, llm, mail_cases
 
@@ -249,8 +249,9 @@ def replay(*, modes: tuple[str, ...] = MODES, model: str = "none", facts: str = 
     if model == "stand-in":
         decide_model = metered(model_fn or stand_in, meter)
     elif model == "small":
-        without = sum(1 for m in mails if m.stored_facts is None) if facts == "summary" else 0
-        most = without + 2 * len(mails) * len(modes)
+        asked = [m for m in mails if m.kind != "unknown"] if known_only else mails
+        without = sum(1 for m in asked if m.stored_facts is None) if facts == "summary" else 0
+        most = without + 2 * len(asked) * len(modes)
         say(f"--model small: up to {most} calls to the small model ({without} to read facts; per mail and mode at most one to choose "
             f"the application and one to characterise it (mail.characterise)).")
         if not yes:
@@ -259,6 +260,8 @@ def replay(*, modes: tuple[str, ...] = MODES, model: str = "none", facts: str = 
         decide_model = metered(model_fn or mail_cases.small_model, meter)
         facts_model = decide_model
     facts_of = Facts(facts, facts_model)
+    # --known-only: the model is spent only on mails with a known answer; the others go through the deterministic steps
+    plain_facts = Facts(facts, None)
 
     with db.session() as s:
         # one set of files for the new logic and one for the old per mode: in "oracle" the old logic's conversation
@@ -272,14 +275,15 @@ def replay(*, modes: tuple[str, ...] = MODES, model: str = "none", facts: str = 
     results: dict[str, dict[str, Any]] = {mode: {} for mode in modes}
     category_changes: Counter = Counter()
     for m in mails:
-        f = facts_of(m)
+        spend = not (known_only and m.kind == "unknown")
+        f = facts_of(m) if spend else plain_facts(m)
         for mode in modes:
             olds[mode][m.message_id] = old_indexes[mode].legacy(m.mi)
         for mode in modes:
             index = indexes[mode]
-            assoc = mail_cases.associate(m.mi, f, index=index, model=decide_model)
+            assoc = mail_cases.associate(m.mi, f, index=index, model=decide_model if spend else None)
             results[mode][m.message_id] = assoc
-            if characterise is not None and assoc.application_id is not None:
+            if spend and characterise is not None and assoc.application_id is not None:
                 try:
                     t = characterise(m.mi, dict(m.triage), mail_cases.context_for(index, assoc.application_id, m.mi, f), model=decide_model)
                     if (t or {}).get("category") != m.triage["category"]:
@@ -435,6 +439,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", type=Path, default=None, help="write the numbers as JSON here (not inside the repository)")
     p.add_argument("--show", action="store_true", help="also print the subject and the employers of the changed mails (your own eyes only)")
     p.add_argument("--yes", action="store_true", help="with --model small: make the calls")
+    p.add_argument("--known-only", action="store_true", help="with --model small: call the model only for mails whose application is known")
     a = p.parse_args(argv)
     why = refusal(a.db)
     if why:
@@ -451,7 +456,7 @@ def main(argv: list[str] | None = None) -> int:
         copy_database(a.db, folder)
         point_at_copy(folder)
         modes = MODES if a.mode == "both" else (a.mode,)
-        report = replay(modes=modes, model=a.model, facts=a.facts, limit=a.limit, show=a.show, yes=a.yes)
+        report = replay(modes=modes, model=a.model, facts=a.facts, limit=a.limit, show=a.show, yes=a.yes, known_only=a.known_only)
         if a.out is not None:
             a.out.parent.mkdir(parents=True, exist_ok=True)
             a.out.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")

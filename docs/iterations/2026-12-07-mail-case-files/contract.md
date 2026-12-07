@@ -1,6 +1,6 @@
 ---
 id: 2026-12-07-mail-case-files
-status: draft           # draft | confirmed。改为 confirmed 属于 D 档操作，agent 必须先问你。
+status: confirmed           # draft | confirmed。改为 confirmed 属于 D 档操作，agent 必须先问你。
 summary: 每个申请一份由邮件累积的案卷；新邮件先抽事实、再按案卷归属、最后按所属申请定性；手动更正教会案卷；删除 _RECRUITING_PARENTS；在数据库副本上回放评估
 touch:
   # Agent A（地基，已完成）

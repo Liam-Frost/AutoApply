@@ -7,17 +7,17 @@ A derived view of every decision log and ADR. The source column says where the f
 
 | ID | Date | Tier | Status | By | Reviewed | Decision | Source |
 |---|---|---|---|---|---|---|---|
-| D-20261207-address-keys-guarded | 2026-12-07 | B | active | agent | false | 地址、域名只在“该雇主只有这一个已投申请、发件方不是别的案卷里的第三方、邮件没点名别的申请的雇主”时才是确定的键 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
-| D-20261207-address-not-for-foreign-employer | 2026-12-07 | B | active | agent | false | 邮件点名了一个雇主、而它不是该申请的（雇主、投递表单、案卷里的机构/第三方/等待）时，地址和域名不作为确定的键 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
-| D-20261207-card-suggestion-held | 2026-12-07 | B | active | agent | false | 卡片的“预选”只来自旧匹配器对存档邮件的答案；案卷因冲突或另一案卷点名发件方而没有采用的选择不预选，只排在前面并显示理由 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
-| D-20261207-case-file-schema | 2026-12-07 | C | superseded | agent | false | 案卷存为新表 `mail_case_entries`，`mail_events` 加 `facts`、`placement` 两列；申请自己的记录不存、现读 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
+| D-20261207-address-keys-guarded | 2026-12-07 | B | active | agent | true | 地址、域名只在“该雇主只有这一个已投申请、发件方不是别的案卷里的第三方、邮件没点名别的申请的雇主”时才是确定的键 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
+| D-20261207-address-not-for-foreign-employer | 2026-12-07 | B | active | agent | true | 邮件点名了一个雇主、而它不是该申请的（雇主、投递表单、案卷里的机构/第三方/等待）时，地址和域名不作为确定的键 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
+| D-20261207-card-suggestion-held | 2026-12-07 | B | active | agent | true | 卡片的“预选”只来自旧匹配器对存档邮件的答案；案卷因冲突或另一案卷点名发件方而没有采用的选择不预选，只排在前面并显示理由 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
+| D-20261207-case-file-schema | 2026-12-07 | C | superseded | agent | true | 案卷存为新表 `mail_case_entries`，`mail_events` 加 `facts`、`placement` 两列；申请自己的记录不存、现读 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
 | D-20261207-case-file-schema-accepted | 2026-12-07 | C | active | human | true | 案卷表 `mail_case_entries` 与 `mail_events.facts` / `placement` 两列按已实现的形状接受（取代 D-20261207-case-file-schema） | docs/iterations/2026-12-07-mail-case-files/decisions.md |
 | D-20261207-facts-in-same-call | 2026-12-07 | C | active | human | true | 事实在 triage 的同一次模型调用里读出（取代 D-20261207-facts-in-triage） | docs/iterations/2026-12-07-mail-case-files/decisions.md |
-| D-20261207-facts-in-triage | 2026-12-07 | C | superseded | agent | false | 第一步的事实并入 triage 的同一次模型调用，定性的第二次调用只在案卷改变含义时发生 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
-| D-20261207-hint-only-without-candidates | 2026-12-07 | B | active | agent | false | 保留 `mail.model_match_hint`，只在案卷没有任何候选（`no_candidate`）时调用，结果只用于排序 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
-| D-20261207-keys-disagree-ask | 2026-12-07 | B | active | agent | false | 确定的键指向不同申请（会话 vs 编号，或任意两个键）时不挂、不问模型，带着两个候选和理由 `conflict` 去问申请人 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
+| D-20261207-facts-in-triage | 2026-12-07 | C | superseded | agent | true | 第一步的事实并入 triage 的同一次模型调用，定性的第二次调用只在案卷改变含义时发生 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
+| D-20261207-hint-only-without-candidates | 2026-12-07 | B | active | agent | true | 保留 `mail.model_match_hint`，只在案卷没有任何候选（`no_candidate`）时调用，结果只用于排序 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
+| D-20261207-keys-disagree-ask | 2026-12-07 | B | active | agent | true | 确定的键指向不同申请（会话 vs 编号，或任意两个键）时不挂、不问模型，带着两个候选和理由 `conflict` 去问申请人 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
 | D-20261207-parent-table-removed | 2026-12-07 | C | active | human | true | 删除 `_RECRUITING_PARENTS` / `recruiting_parent` / related 分支；改写 `test_parent_and_provider_mail_lists_subsidiary_beyond_sixty_choices` 的 4 处断言为经案卷达到同样效果；测试和 `mail_identity.py` 里的真实雇主名换成虚构名 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
-| D-20261207-party-overrides-name | 2026-12-07 | B | active | agent | false | 另一个案卷把发件方列为第三方（或正在等它）、而旧匹配器的选择只靠雇主名时，不直接采用旧答案，交给模型在候选里选 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
+| D-20261207-party-overrides-name | 2026-12-07 | B | active | agent | true | 另一个案卷把发件方列为第三方（或正在等它）、而旧匹配器的选择只靠雇主名时，不直接采用旧答案，交给模型在候选里选 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
 | D-20261207-receipt-completes-step | 2026-12-07 | C | active | human | true | 第三方的“已收到你的材料”= 申请人在该轮的这一步已完成、等结果，并关闭要求这一步的卡片；申请状态不变 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
 | D-20261207-replay-both-modes | 2026-12-07 | C | active | human | true | 回放报告 oracle 和 self 两种口径 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
 | D-20261207-replay-threshold | 2026-12-07 | C | active | human | true | 回放验收：原本挂对的邮件 0 封挂到别的申请；15 封手动挂的至少 10 封被新逻辑挂对 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
