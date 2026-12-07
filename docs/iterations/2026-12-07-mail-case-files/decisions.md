@@ -183,7 +183,7 @@
 ### D-20261208-characterise-on-late-placement 事后归属的邮件（手动挂、`rematch_unplaced`、网站查到）在改状态、记轮次之前按所属申请定性；不调用模型，只用收据规则
 - tier: B
 - decided_by: agent
-- reviewed: false
+- reviewed: true
 - status: active
 - why: PR #190 评审发现：两个申请都在等同一家供应商时，它的“Received!”先不归属、保留初读的 `confirmation`；之后由申请人或 `rematch_unplaced` 挂上时只有案卷学到，`_record` 把它当成雇主的确认（写确认证据、可能 submitted → confirmed），背景调查轮次仍开着。`mail.link` 里调用 `_characterise_stored`：以这封信之前的案卷（`CaseIndex.load(exclude_mail=...)`，等待还开着）调 `context_for` + `characterise`，改写 category/event/招聘信号，再走原来的轮次/状态路径。卡片上的点击不应等一次 AI 调用，收据规则（初读为确认 = 收据）已覆盖这个错误；模型只在到达时用。
 - rejected: 调用小模型（点击卡片时多一次 AI 调用、可能失败）；只在 `by == "user"` 时定性（`rematch_unplaced` 走同一个 `link`，同样会错）
@@ -192,7 +192,7 @@
 ### D-20261208-wait-recomputed-on-forget 取下一封信时，等待是否结束按仍挂在该申请上的信重新算
 - tier: B
 - decided_by: agent
-- reviewed: false
+- reviewed: true
 - status: active
 - why: PR #190 评审发现：雇主的信建立 `waiting_for`，误挂的供应商来信把它关闭；取下或移走那封信后，等待行的 `source_mail_id` 是雇主的信，不会被撤回，`_upsert` 也只在更新的邀请晚于 `closed_at` 时重开，于是一直是关闭的。`forget_mail` 在把其余信重新记一遍之后，对每条已关闭的等待检查是否还有一封挂在该申请上的、被等一方在等待开始后发来的信（与 `record_placed` 关闭时的条件相同，抽成 `_ends_wait`）；没有就重开。
 - rejected: 记下是哪封信关闭的（要加列，数据模型属 C 档）
@@ -201,7 +201,7 @@
 ### D-20261208-thread-before-party-round 第三方的信先按会话找轮次，“该类型唯一未关闭的轮次”只在会话找不到时才用
 - tier: B
 - decided_by: agent
-- reviewed: false
+- reviewed: true
 - status: active
 - why: PR #190 评审发现：一轮测评已结束、同类型的新一轮已邀请时，供应商在旧一轮会话里发来的结果带 `via_party`，被放到唯一未关闭的新一轮上，跳过了能找到旧一轮的会话检查。`_identity` 里把 `via_party` 分支移到会话检查之后；编号、标识符仍在最前。
 - rejected: 只在 `via_party` 分支里另查会话（同一检查写两遍）
@@ -210,7 +210,7 @@
 ### D-20261208-latest-message-for-keys 编号、职位名和模型引文只按最新一封（引用的旧信截掉）核对；事实里的编号也只保留最新一封里有的
 - tier: B
 - decided_by: agent
-- reviewed: false
+- reviewed: true
 - status: active
 - why: PR #190 评审发现：`CaseIndex.reasons` 把整封正文（含引用的旧信）接回 `mail.text` 去找编号，只出现在引用旧信里的另一个申请的编号成了确定的键，把会话给出的正确答案变成 `conflict`。`reasons`、`titled` 改为只看 `mail.text`；`decide` 的引文按给模型看的 `mail.text[:3000]` 核对。事实在 triage 里按整封核对（contract），模型可能从引用部分抄出编号，所以 `mail.track` 在 `facts_from` 之后只保留在最新一封里出现的 `identifiers`（第三方、等待等其余事实不变）。
 - rejected: 在 `facts_from` 里整体改为只按最新一封核对（改变 contract 规定的核对文本，第三方名常在被转述的旧信里）
@@ -219,7 +219,7 @@
 ### D-20261208-replay-sent-threads-in-time 回放中程序自己发出的信的会话，到了发出时间才加入案卷
 - tier: B
 - decided_by: agent
-- reviewed: false
+- reviewed: true
 - status: active
 - why: PR #190 评审发现：`CaseIndex.load(as_of=None, learned=False)` 在回放开始前就加入了所有已发 `Outgoing` 的会话，11 月 3 日发的回复决定了 11 月 1 日的信（未来信息）。回放脚本把这些 `source="application"` 的会话条目从载入的索引里取出，按 `sent_at` 排序，在回放到收到时间晚于它的信之前再加回（`mail_cases.py` 不改，contract 规定 C 不改它）。
 - rejected: `load(as_of=最早一封)`（同时截掉了状态变更记录，`status_at`、发送区间会变）
