@@ -10,7 +10,7 @@
     "i18n:status": "node scripts/i18n-status.mjs"
   },
   "dependencies": {
-    "@codemirror/commands": "6.11.1",
+    "@codemirror/commands": "6.11.2",
     "@codemirror/lang-cpp": "6.0.3",
     "@codemirror/lang-java": "6.0.2",
     "@codemirror/lang-javascript": "6.2.5",
@@ -18,18 +18,18 @@
     "@codemirror/lang-sql": "6.10.0",
     "@codemirror/language": "6.13.1",
     "@codemirror/state": "6.7.6",
-    "@codemirror/view": "6.43.15",
+    "@codemirror/view": "6.44.2",
     "@lezer/highlight": "1.2.5",
     "@novnc/novnc": "1.7.0",
     "pdfjs-dist": "^6.5.438",
-    "vue": "^3.5.13",
-    "vue-i18n": "11.4.23",
-    "vue-router": "^5.5.1"
+    "vue": "^3.5.47",
+    "vue-i18n": "11.4.25",
+    "vue-router": "^5.6.1"
   },
   "devDependencies": {
-    "@vitejs/plugin-vue": "^6.0.11",
-    "vite": "^8.3.8",
-    "vitest": "^5.1.1"
+    "@vitejs/plugin-vue": "^6.1.1",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
   },
   "overrides": {
     "@lezer/common": "1.5.5",

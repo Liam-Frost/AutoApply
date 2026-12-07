@@ -95,6 +95,7 @@ When the user asks you to explain a technical choice and the answer would run pa
 
 - Commit messages follow `commit` in the config (Conventional Commits unless changed). Pull request titles use the same format.
 - Merging follows `delivery.merge`; tagging, publishing and deploying follow `release.mode`. Read the value; do not assume one.
+- Whoever merges a pull request deletes its branch right away, on GitHub and locally (`gh pr merge <number> --squash --delete-branch`). `gh` skips the remote branch when the local one cannot be deleted (for example because a worktree has it checked out), so check with `git ls-remote --heads origin <branch>` and, if it is still there, run `git push origin --delete <branch>`. Never delete `master`, `legacy-v0`, or the owner's local-only branches.
 - A failing check is fixed in the code. Changing an assertion, skipping a test, loosening a check, editing CI configuration or dismissing a scanning alert is tier C.
 - Act on a review finding or a tool's suggestion only when it describes a failure that can really happen here. Validate where data enters the system; do not add defence against what internal callers already rule out.
 
