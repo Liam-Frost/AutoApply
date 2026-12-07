@@ -4,6 +4,226 @@
 
 All notable changes to AutoApply, newest first. Versions follow [Semantic Versioning](https://semver.org/); changes not released yet are pending fragments in `changes/fragments/`.
 
+## [2.2.0] - 2026-12-08
+
+2.2.0 adds Preparation: for each interview or assessment, AutoApply researches the round with sources, helps you plan
+and study, lets you practise answering likely questions in place with feedback, and keeps a debrief. Mail is now placed
+by a case file kept for each application - the addresses, conversations, references and third parties (a testing
+centre, a background-check vendor) seen so far - so mail from someone other than the employer finds its application, a
+vendor's "received" completes that step of the round, and when two applications fit, the card lists both with the
+reasons. After an interview or an assessment, a card asks whether it took place and how it went.
+
+### Added
+
+- **Preparation: research each interview or assessment with sources, plan, practise with feedback, keep a debrief**
+
+  A new page, **Preparation**, turns each interview or assessment you are invited to into a preparation of its own. The
+  rounds on your calendar are listed there with one next step each; a round can also be started from an application or
+  typed in by hand.
+
+  - **What is known about the round.** The invitation's own facts come first (its date, platform, duration). A research
+    (quick or standard, with a time limit, cancellable) then looks for what the employer, the assessment platform and
+    earlier candidates say, and lists each statement with its status - confirmed, reported, inferred or unknown - and the
+    source it came from. The program reads the pages itself and marks a quote "verified in the source" only when it found
+    it there; a page it could not read stays a source, shown as seen in search results only, blocked or unreadable,
+    with its link for you to open. A page behind a bot check or a sign-in is recorded as blocked and never worked
+    around. Reports that disagree are shown side by side, and "unknown" is said plainly - it is the common outcome. You
+    can correct any statement; the original is kept beside your correction.
+  - **A plan that fits your time**, with why each task is there and how long it takes, and the material it needs: each
+    piece can be opened, edited (a new version), written again, and its answers stay hidden until you ask for them.
+    Practice questions made from a reported topic say so; nothing claims to be the real questions, and material built
+    from your stories asks for a figure you can stand behind rather than inventing one.
+  - **Practice** - text answers, optionally timed or video-style (a time to prepare, then a time to answer). The AI's
+    feedback quotes your own answer point by point, says "not shown" where the answer does not cover a point and says it
+    is the AI's judgement; earlier evaluations are kept.
+  - **Debrief** after the round: a line or a longer account, which the AI drafts into what happened, how it felt, what
+    the employer said and advice for next time. You edit and confirm it, and choose whether later rounds may use it -
+    the same company first, then the same kind of round or job. Your experiences are listed on their own tab.
+
+  Work that takes the AI or the web runs in a queue lane of its own, so it never holds up an application. When it fails,
+  the page says why at once and offers to try again. Practising or writing a debrief never changes an application's
+  stage. AI usage is counted under its own features on the analysis page.
+
+- **After an interview or an assessment, a card asks whether it took place and how it went, and moves the application on**
+
+  An hour after an interview began, or at an assessment's deadline, a card on the to-do page asks whether it took place. Saying yes marks it done on the calendar and moves the application to that stage when it was not there yet; you can also say how it went (well, so-so, not well) and add a word for later. The answer shows on the application's time line, for your own look back. Interviews and assessments that were already over before (read back from old mail) are not asked about.
+
+- **Start preparing from a calendar interview, write a debrief from the check-in card, see the rounds on an application**
+
+  - An interview or assessment on the calendar has "Start preparing" (or "Continue preparing") in its details.
+  - After you answer the check-in card that the round took place, the notice offers "Write a debrief", which opens that
+    round's preparation on its Review tab (made from the calendar item if there was none yet).
+  - An application's page has a Preparation block listing its rounds and where each stands, with "Prepare for a round";
+    its time line shows when a round was researched and when a debrief was confirmed.
+
+- **Choose how preparation searches the web: the AI's own search, the program's browser on Bing or Google, Brave or SearXNG**
+
+  Settings → Files → Preparation chooses how the research of a round searches the web:
+
+  - **Automatic** (the default): the AI's own web search when your AI is the Claude subscription; otherwise the
+    program's browser; otherwise Brave Search or SearXNG when you set one up. When the AI's own search cannot be used
+    (its sign-in, its command line, its limit), the research falls back to the program's own search and says so.
+  - **The program's browser** on Bing or Google: a fresh window with none of your sign-ins, a few searches per research,
+    paced like a person. An engine that shows a check page is not used again in that research.
+  - **Brave Search** with your API key, or **SearXNG** at an address you trust.
+
+  What leaves your computer: search queries made of the employer, the job title and the kind of round only - never your
+  name, email, résumé or the invitation's text - and requests for the public pages found. With the AI's own search the
+  same queries go to the AI service, which searches and opens the pages. With no way of searching, preparation still
+  works from the invitation, the posting and your own material, and says so.
+
+  "Research new invitations automatically" (off by default) starts a quick research of a round as soon as an invitation
+  to an interview or assessment arrives.
+
+  When a source needs manual access, open it from Action Required, postpone it, skip it or supply a public excerpt you can read. Research continues on its other sources. Evidence shows when a claim came from a search snippet or an excerpt you supplied.
+
+  When the preparation browser encounters a verification page, its window stays available briefly in Action Required. After completing the site's verification yourself, resume that source in the same window. Other sources continue while the window is open.
+
+- **A stored token, key or password in the settings can be removed with a button beside its field**
+
+  A field left blank keeps what is stored, so a value saved by mistake (for example an API key pasted as the Claude subscription's long-lived token) could not be taken out. The button is beside the long-lived token, the Telegram and Discord tokens, the Discord webhook, the proxy password and the Brave search key; it asks first and removes at once.
+
+- **Preparation: structured study modules, question sets with practice and timed mocks, checklists; the plan ticks itself**
+
+  Questions have an identity and versions; choice questions are scored by the program, open answers get AI feedback (code is read, never run). A mock shows no solution or score until it is finished and refuses answers after its time. Each round shows what to do next. Older Markdown material and free-text answers are kept and read as before.
+
+- **Practise question sets on their own page: each question type answered its own way, drafts kept, instant scores**
+
+  Choices, a most/least-effective grid, drag-to-rank, a code editor (CodeMirror) with starter code per language, SQL beside its tables, timed video answers. Learning mode shows the score, the reference and AI feedback at once; a timed mock shows nothing until the end, then a result with redo-wrong. Code and SQL are never run: the feedback is an AI review of the text and says so. The situational judgement reference is the AI's model judgement, not the employer's key. Free-text practice stays as custom practice.
+
+- **A study page for each piece of preparation: contents, one section at a time, cited sources, checklists**
+
+  Study view at /preparation/sessions/:id/learn/:artifactId: a renderer per content type (module, question set, interview guide, checklist, company brief, link, older documents) with a safe fallback; the round's date and format shown live from the session; edit by structure, versions and details in the piece's menu.
+
+### Changed
+
+- **An application's time line reads as one: grouped by day, each event's kind by its icon, what moved it on stands out**
+
+  The Timeline tab of an application was a list of lines with the same weight, each beginning with "Email:" and a long subject. It is now a time line: the days it happened on, one line with a node per event, its kind by its icon (mail, a stage, an interview, an assessment, documents asked for, the agent's runs), and in a quiet colour what moved the application on - a stage, an invitation, an offer, a request, a rejection - while confirmations and runs stay quiet. Each event says what it was in a few words, with the email's summary below; click one for its subject and sender, and to show it on the Mail tab.
+
+- **A site's notes are distilled into one account of how it is worked, instead of losing the oldest at twelve**
+
+  The agent writes down what it learns about each site. Those notes used to stop at twelve, the oldest dropped - often what still held, such as how the form goes. Now, at twelve, the model writes them (with what was distilled before) into one account of how the site is worked, by stage, without personal details; what holds for every site on its recruiting system goes up to that system's notes. The agent reads the account first, then what was noted since. Analytics → Site notes shows the account, the notes that went into it, and lets you reword it. Sites with many notes from before are distilled after the update, in the background.
+
+- **Runs that stopped for you are counted by what they waited for; scheduled work that keeps failing says so**
+
+  Analytics → Automation: under how each run ended, the runs that stopped for you are split by what they waited for - a sign-in only you can do, a code, something in the window, your confirmation, an answer. A task that failed because this computer had no connection (the network or the proxy) is counted as that, no longer as an error in the program. And when checking your mail or scanning postings fails three times in a row, a card says so on the to-do page; it closes by itself when it works again.
+
+- **Preparation: each round is a workspace - overview, intelligence, learning path, study and practice, review**
+
+  The hub has tabs for active rounds, rounds to review and archived ones, with the plan's progress and one next action per row. In a round, the head shows one main action that follows where the preparation stands; the overview starts with the next step. Every claim and source of the research opens in a drawer; the research is a compact bar. The plan's steps open the module, question set, mock test or checklist directly; practice results are shown apart from the plan's progress. Older documents can be converted to structured content. The review sets what was known before the round beside the confirmed debrief; the notes for the day are on the overview.
+
+- **Preparation: a plan that links each task to a short, focused piece; research summed up by part; help on one question**
+
+  The research is summed up into an overview of the round and its parts, each value citing its sources; one part or one claim can be researched again without losing what was found. Planning keeps finished and locked tasks, reuses general modules from other rounds and never writes the same objective twice. Pieces are written from only what they need: short titles with a summary and objectives, no dates or 'today', recruiting facts cited where used, questions stored one by one for practice. Older Markdown pieces can be converted to the new format; a hint, an explanation, similar questions, an analysis of an answer or deeper sections are written for just that item.
+
+  Learning activities keep their intended format. When a task needs content, upgrade its original document or generate the missing format from the plan. Converted practice sets start directly in the runner and retain any recorded timing. Draft STAR stories from your materials, review their sources and confirm them for reuse.
+
+  The preparation overview joins the recommended activity and task completion in one progress panel, with an evidence-aware assessment brief and direct learning shortcuts. Follow the recommended learning path, see section and checklist progress on resource cards, and resume the same timed attempt from the path or practice history.
+
+- **Track recruitment rounds, schedules and outcomes within each application**
+
+  Expired assessments and employer-paused applications have explicit states. Record a confirmed renewal on the existing round to keep preparation and restore its schedule. When messages provide different deadlines, compare their original wording and confirm the right date from the recruitment pipeline. Application tabs stay in place during navigation, and new browser uploads with submission confirmation can be downloaded from Materials when a snapshot was recorded.
+
+  The recruitment pipeline shows dated milestones on a timeline and keeps active rounds independently actionable. Open a round's next action from the pipeline, and read the action title alongside the short status in the application header.
+
+- **After an unanswered submit the agent no longer waits for you to sign in or fix the mailbox: it sends the form again**
+
+  Finding out whether an unanswered submit went through is limited to what the agent can see itself. A look that would need the applicant (a sign-in only they can make, a mailbox that cannot be read) is skipped and the form is sent again; applications sent by e-mail are not affected. Decision record: docs/decisions/briefs/D-20261206-resend-unanswered-form.md.
+
+- **An unanswered submit is sent again; one opening listed twice is one application; windows stay out of the way**
+
+  (1) A submit press that brought no answer no longer ends as 'outcome not known' for a form: the next run looks and sends it again (three times at most before the applicant is asked). Applications sent by e-mail keep the earlier caution. (2) Two postings from one source with the same employer, title, place and description are one posting; two applications of one employer and title that are made on the very same form are one application - the other is set aside and says of which. (3) A browser window nobody has to look at no longer opens in front of what the person is doing: the automated browser's opens minimized, the ordinary browser's behind every other window without taking the keyboard; it comes to the front when something in it is the person's to do.
+
+- **Mail from a background-check or testing company goes to the application that named it; a hand link teaches it**
+
+  Each application now keeps a case file built from the emails placed on it and from your corrections: the addresses
+  and organisations that wrote about it, the reference numbers it was given, the third parties its emails name (a
+  background-check company, a testing centre, a booking service) with what they do, and what it is waiting for.
+
+  - An email is read in the same AI call as before, which now also states who wrote it, for whom and which third
+    parties it names. It is then placed by the case files: the old matching first, then a key only one application holds
+    (a reference number, a conversation, an address of an employer you applied to once), then - when several files fit -
+    the small model chooses with a quote from the email that the chosen file must support. When two such keys point at
+    different applications (the conversation of one, the posting number of another), you are asked.
+  - A parent company's testing department writing about its subsidiary's application is placed through the subsidiary's
+    case file (its emails name the parent as a third party), no longer through a fixed list of one company pair.
+  - After it is placed, an email from a third party the application's file names is read again for that application:
+    "We received your application" from the background-check company is the applicant's part of the check received (an
+    event of its background-check round, which is marked done and waiting for its result; the card that asked for it
+    closes), not an application confirmation, and the application does not move to "confirmed". The same holds when
+    such an email is placed later, by you on the card or when the program places it again at start. In the conversation
+    of an earlier round, the third party's email goes to that round, not to a newer one of the same kind.
+  - When no key places it, the applications' own record does: a "thanks for applying" that came while the program was
+    sending one of that employer's applications (the site sends it at the click, minutes before the program records the
+    sending) goes to that one - two sent minutes apart are asked; and an email that gives one of the employer's postings'
+    titles (what the title has in brackets may be left out) goes to that posting's application. A rejection is not
+    placed on an application that had already ended while another one fits.
+  - An application recorded by hand without a date of sending is a choice for its older emails too, a posting number
+    filed with a prefix ("ACME-482913") is found in an email that writes only its digits, and an organisation named in
+    brackets in a posting's title counts as its employer.
+  - Placing an email by hand teaches the application's file: the next email from that sender places itself (while that
+    employer has no other application). Taking it off takes that back, and an application whose wait for a third party
+    that email had ended waits again.
+  - A reference number that appears only in the earlier email quoted below a reply no longer counts as the reply's own.
+  - The "Which application is this email about?" card lists the applications whose files fit first, with why (a second
+    line under each choice in the list), and says why the email was not placed by itself.
+  - AI usage: each AI call of reading email has its own feature under "Email:" - sorting and reading facts, which
+    application it is about, reading it with the application's file, suggesting an application, reading dates.
+
+### Fixed
+
+- **Your mail is read back to before your first application, once: replies that came earlier are on your applications**
+
+  The program read only the last three days of mail, every hour - so what came before it first read your mailbox was never read: assessments, interviews and rejections of your earliest applications were in your inbox and not in the program. Now, once, the mail is read back to two weeks before your first application (and again if older applications are brought in). What it finds goes on the applications - their stages and their mails, dated when the mails came, for the analysis - without notices, without cards for what is over, and nothing on the calendar for dates that have passed. An old email about an interview, an assessment or an offer that matches no application gets a card to place it. Settings → Mailbox → *Mail from before* also reads it again from your first application that is not put away, or for dates you choose.
+
+- **A mail is placed by its posting's number or its own title when the employer's name in it is not the one on record**
+
+  An email was placed on an application only when its employer's name matched the one on record - an abbreviation, the university's name for one of its centres or a recruiting agency's name put it on "which application is this?", even with the posting's number in the subject or its exact title. Now, when the name does not match, the posting's own number in the email places it, or a title that is this posting's and no other's (words every title has - intern, co-op, a term - do not count). The card's choices come likeliest first, with that one already chosen, and cards from before are placed again at start.
+
+- **Research of a round no longer runs out of time with nothing kept; "Started" replaces a status that read as still working**
+
+  The quick research was stopped after about a minute, before the AI had answered, and everything it had found was dropped. It now has the time a real research takes (usually one to three minutes, six at most; standard up to about fourteen), and when the AI still runs out of time the program reads the pages it had opened and takes the statements from them. A preparation that is under way now says "Started" - nothing is running when it shows. A quote that only repeats its statement is no longer shown twice.
+
+- **A paused AI service says why; an account out of credit is no longer retried every two minutes**
+
+  Settings > AI now shows what took a service out (no credit, usage limit, too many requests, sign-in, connection) with the service's own words under it. "Credit balance is too low" from a Claude subscription is named as such in the page and in the notification, and the service rests half an hour instead of two minutes. A usage bar whose window has reset since it was read no longer shows the old figure as current. A résumé written during an application that waits for the applicant's approval is no longer also put to them as a question.
+
+- **A restart no longer falls back to the previous release because a busy server answered slowly**
+
+  The tray asked /api/overview with a two-second limit to tell whether a server was up; a busy instance took two to three seconds, so a restart into a new release judged it dead after a minute and started the previous release again - on every restart, the new page for a minute, then the old one. The tray now asks /api/health (no work), allows ten seconds per answer and three minutes for a server to come up; a release from before /api/health is asked for its overview.
+
+- **Make clicks and hover reliable in the ordinary browser when pages scroll or move**
+
+- **Match hiring email across employer names and keep ambiguous same-title applications separate**
+
+- **Use saved employer sign-ins when applications redirect to their recorded login site**
+
+- **Surface subsidiary applications and keep all choices for unmatched recruiting email**
+
+  When deterministic matching leaves a recruitment email unlinked, the configured small model can recommend a candidate using the email and submitted applications. The recommendation changes ordering for manual review without updating the application or its timeline.
+
+- **A site that refuses the automated browser stays in the ordinary one; files upload into embedded forms there**
+
+  Two causes of applications that used up their budget without being sent. (1) Every run saves the site's cookies, so the first run in the automated browser marked the site as signed in there, and that mark outranked the rule written when the site refused that browser: each later run began in the refused browser again, the send was never tried in the one that worked, and what was signed in to there was not kept. A rule for the site now comes first, and moving a site also moves its sign-in. (2) In the ordinary browser a file field inside a frame of the same site (an embedded application form) was listed but the upload timed out waiting for it; it is now reached like every other control.
+
+- **You are told when Gmail has to be authorized again**
+
+  When Google rejects the stored authorization, a card and a notification say so once, whoever finds it - until now only an application that needed the mailbox did, and the background reading of confirmations and invitations stopped without a word.
+
+- **A run no longer ends on a page picture that is too large, and a cut-off run keeps the browser that worked**
+
+  A picture of the page is made small before it is sent to the model (a window as large as the screen on a page with a photograph gave more than a megabyte, and the run ended with a buffer error). After the agent moves a site to the other browser, the site stays there even if that run is cut off; before, the next run began in the refused browser again.
+
+- **Open questions stay with the application; twin listings are one; mail finds the form it was sent on**
+
+  (1) A question the agent asked stays open for later runs until it is answered: a record no longer says that questions wait while showing none to answer. (2) Two applications of one employer and title that turn out to be made on the same form are found by the program's regular check, without either being run again; the other is set aside and takes no mail. (3) A confirmation that names the company whose form the application was made on (a subsidiary's board under a parent's posting) is placed on that application. (4) A card asking to sign in on a site is closed when the application went out and nothing waits for the sign-in. (5) A scan no longer tells you to approve a second factor on your phone when the page goes on by itself.
+
+### Known limits
+
+- The packages are not code-signed.
+- The English and French text was written with an AI's help and has not been read by a native speaker yet; corrections are welcome (see CONTRIBUTING).
+
 ## [2.1.2] - 2026-11-25
 
 2.1.2 keeps your calendar and your to-do page apart: an item of your own calendar, an interview and an assessment from an
@@ -1631,6 +1851,7 @@ Why it was rewritten, and what is done differently, is in the README under *What
 - The macOS and Linux packages are exercised by CI only.
 - The English interface is machine-translated.
 
+[2.2.0]: https://github.com/Liam-Frost/AutoApply/releases/tag/v2.2.0
 [2.1.2]: https://github.com/Liam-Frost/AutoApply/releases/tag/v2.1.2
 [2.1.1]: https://github.com/Liam-Frost/AutoApply/releases/tag/v2.1.1
 [2.1.0]: https://github.com/Liam-Frost/AutoApply/releases/tag/v2.1.0

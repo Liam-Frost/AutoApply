@@ -1,10 +1,10 @@
 ---
 id: 2026-12-07-mail-case-files
 title: 邮件按申请的案卷归属
-phase: reviewing
-updated: 2026-12-07
+phase: done
+updated: 2026-12-08
 executor: claude-code / opus
-prs: []
+prs: [190]
 ---
 
 <!-- 这是一份“现状”文档：直接重写，不要越积越长。之后的会话只靠这一份文件接着干。 -->
