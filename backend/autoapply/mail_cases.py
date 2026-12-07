@@ -7,7 +7,7 @@ Fictional Checks wrote "Received! We have your online application, tracking numb
 application confirmation from an employer the program did not know, went to "which application is this?", and the
 applicant placed it by hand - it never became part of the background check. The same happened with a parent company's
 testing department and its booking service; one such pair was written into a table by hand
-(mail_identity._RECRUITING_PARENTS) and every other one stayed unplaced.
+(a table in mail_identity, gone with case files) and every other one stayed unplaced.
 
 So each application keeps a case file, built from the mails placed on it and from the applicant's corrections:
 
@@ -520,6 +520,9 @@ class CaseIndex:
         for m in session.query(MailEvent).filter(MailEvent.application_id.isnot(None)).order_by(MailEvent.received_at, MailEvent.id):
             if m.message_id != exclude_mail and idx._known(m.received_at):
                 idx.mails[m.application_id].append(_note(m))
+                if m.thread_id:     # (a conversation is the application's its placed mails are on - as mail.of_thread reads it)
+                    idx.add(Entry(m.application_id, THREAD, m.thread_id, source="user" if m.linked_by == "user" else "mail",
+                                  source_mail_id=m.message_id, seen_at=m.received_at))
         return idx
 
     @classmethod
@@ -651,6 +654,17 @@ class CaseIndex:
                 return True
         return False
 
+    def foreign(self, application_id: int, mail: MailInput, facts: MailFacts | None) -> bool:
+        """Does the mail name an employer, and none that is this application's (its employer, the form it was made on, an
+        organisation or third party of its file)? A shared sender (jobs@ a recruiting agency) writing about an employer
+        the program has no application for says nothing about this one (added by Agent B: an address placed such mail)."""
+        named = _named_employers(mail, facts)
+        a = self.apps.get(application_id)
+        if not named or a is None:
+            return False
+        mine = [a.employer, *a.made_to] + [e.label for e in self.entries.get(application_id, {}).values() if e.kind in (ORGANISATION, THIRD_PARTY, WAITING_FOR)]
+        return not any(same_party(n, m) or same_employer(n, m) for n in named for m in mine if m)
+
     def party_elsewhere(self, application_id: int, mail: MailInput, facts: MailFacts | None) -> bool:
         """Is the sender a third party another application's file names (so its address says nothing about which)?"""
         names = _sender_names(mail, facts)
@@ -666,24 +680,37 @@ class CaseIndex:
 
     def decisive(self, mail: MailInput, facts: MailFacts | None, reasons: dict[int, list[str]] | None = None) -> tuple[int, str] | None:
         """A key that only one application holds and nothing in the mail speaks against: (application, which key)."""
-        reasons = self.reasons(mail, facts) if reasons is None else reasons
+        keys = self.keys(mail, facts, reasons)
+        if len({a for a in keys.values() if a is not None}) > 1:
+            return None       # the keys disagree (a thread of one application, the posting number of another): the applicant says
         for kind in (IDENTIFIER, THREAD, ADDRESS, DOMAIN):
-            apps = [a for a, rs in reasons.items() if kind in rs]
-            if not apps:
+            if kind not in keys:
                 continue
-            if len(apps) > 1:
-                if kind in (IDENTIFIER, THREAD):
-                    return None       # the mail's own identifier or conversation points at two: nothing weaker settles it
-                continue
-            a = apps[0]
-            if self.contradicted(a, mail, facts):
-                return None
-            # An address or a domain says which employer, and which application only when that employer has one. And
-            # a third party writes for several employers: its address is no key while another file names it.
-            if kind in (ADDRESS, DOMAIN) and (self.siblings(a) or self.party_elsewhere(a, mail, facts)):
-                continue
+            a = keys[kind]
+            if a is None or self.contradicted(a, mail, facts):
+                return None       # (the mail's own identifier or conversation points at two: nothing weaker settles it)
             return a, kind
         return None
+
+    def keys(self, mail: MailInput, facts: MailFacts | None, reasons: dict[int, list[str]] | None = None) -> dict[str, int | None]:
+        """The deterministic keys this mail gives, each with the one application that holds it (None: an identifier or a
+        conversation two applications hold). Added by Agent B, for ``decisive`` and for keys that disagree."""
+        reasons = self.reasons(mail, facts) if reasons is None else reasons
+        out: dict[str, int | None] = {}
+        for kind in (IDENTIFIER, THREAD, ADDRESS, DOMAIN):
+            apps = [a for a, rs in reasons.items() if kind in rs]
+            if len(apps) > 1 and kind in (IDENTIFIER, THREAD):
+                out[kind] = None
+            if len(apps) != 1:
+                continue
+            a = apps[0]
+            # An address or a domain says which employer, and which application only when that employer has one. And
+            # a third party writes for several employers: its address is no key while another file names it.
+            if kind in (ADDRESS, DOMAIN) and (self.contradicted(a, mail, facts) or self.siblings(a) or self.party_elsewhere(a, mail, facts)
+                                              or self.foreign(a, mail, facts)):
+                continue
+            out[kind] = a
+        return out
 
     def legacy(self, mail: MailInput) -> int | None:
         """The old matcher's answer (mail._match_mail), with the conversation as this index knows it - as the mail
@@ -857,16 +884,19 @@ def associate(mail: MailInput, facts: MailFacts | None = None, *, index: CaseInd
        with the old choice among the candidates.
     2. A mail about no application (category other, no recruitment signal, facts saying so) goes only where its
        conversation goes - the old matcher's answer.
-    3. A key only one application holds (CaseIndex.decisive).
+    3. A key only one application holds (CaseIndex.decisive). Keys that point at different applications (the
+       conversation of one, the posting number of another): not placed, reason conflict - the applicant is asked.
     4. The candidates whose files fit, to ``model`` (None: none is asked, and the applicant is).
     ``index``: the files to look in (default: loaded now from ``session`` or a session of its own)."""
     index = index if index is not None else CaseIndex.load(session)
     reasons = index.reasons(mail, facts)
     old = index.legacy(mail) if legacy else None
     key = index.decisive(mail, facts, reasons)
+    keys = index.keys(mail, facts, reasons)
     cands = index.candidates(mail, facts, reasons, first=old)
     if old is not None:
-        if key is not None and key[1] == IDENTIFIER and key[0] != old:
+        ident = keys.get(IDENTIFIER)
+        if ident is not None and ident != old and not index.contradicted(ident, mail, facts):
             return Association(None, "none", cands, reason="conflict", suggested=old)
         party = {THIRD_PARTY, WAITING_FOR}
         if not (STRONG & set(reasons.get(old, []))) and any(a != old and party & set(rs) for a, rs in reasons.items()):
@@ -876,6 +906,12 @@ def associate(mail: MailInput, facts: MailFacts | None = None, *, index: CaseInd
         return Association(old, "legacy", cands)
     if not mail.about and not (facts and facts.about_application):
         return Association(None, "none", cands, reason="not_about_an_application")
+    if len({a for a in keys.values() if a is not None}) > 1:
+        # Keys that disagree - the conversation is one application's, the posting number another's (two postings of one
+        # employer): not placed, and no model settles it; the applicant is asked, with both first.
+        held = {a for a in keys.values() if a is not None}
+        return Association(None, "none", [c for c in cands if c.application_id in held] + [c for c in cands if c.application_id not in held],
+                           reason="conflict")
     if key is not None:
         return Association(key[0], key[1], cands)
     cands = [c for c in cands if c.from_file] or cands

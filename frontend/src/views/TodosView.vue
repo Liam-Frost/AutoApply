@@ -147,6 +147,22 @@ const FIX = {
 }
 const view = (t) => VIEW[t.kind] || { icon: 'bell', tone: '', title: (x) => x.title, what: (x) => x.explained.message }
 
+// "Which application is this?": why each choice may be the one (its case file), and why none was taken by itself
+const MAIL_REASON = {
+  identifier: 'todos.mailReason.identifier', thread: 'todos.mailReason.thread', address: 'todos.mailReason.address', domain: 'todos.mailReason.domain',
+  organisation: 'todos.mailReason.organisation', third_party: 'todos.mailReason.third_party', waiting_for: 'todos.mailReason.waiting_for',
+  employer: 'todos.mailReason.employer', made_to: 'todos.mailReason.made_to',
+}
+const MAIL_WHY = {
+  not_about_an_application: 'todos.mailWhy.not_about_an_application', no_candidate: 'todos.mailWhy.no_candidate', no_model: 'todos.mailWhy.no_model',
+  model_unavailable: 'todos.mailWhy.model_unavailable', model_declined: 'todos.mailWhy.model_declined', evidence_not_found: 'todos.mailWhy.evidence_not_found',
+  not_supported: 'todos.mailWhy.not_supported', ambiguous: 'todos.mailWhy.ambiguous', conflict: 'todos.mailWhy.conflict',
+}
+const mailReasons = (c) => {
+  const said = (c.reasons || []).filter((r) => MAIL_REASON[r]).slice(0, 2).map((r) => T(MAIL_REASON[r]))
+  return said.length ? ` · ${said.join(' · ')}` : ''
+}
+
 async function read() {
   todos.value = await api.get('/todos')
   // (a mail that says something about its posting - its number, its title: that application offered as chosen; the
@@ -446,6 +462,8 @@ onMounted(() => { load(); loadRang() })
       <p v-if="view(t).what(t)" class="what">{{ view(t).what(t) }}</p>
       <p v-if="t.kind === 'mail_unmatched' && t.payload && t.payload.site && t.payload.site.length" class="callout"><Icon name="info" /><span>{{ $t('todos.siteCouldNotTell', { shown: listed(t.payload.site) }) }}</span></p>
       <p v-else-if="t.kind === 'mail_unmatched' && t.candidates && !t.candidates_near" class="t-secondary">{{ $t('todos.theSendingEmployerWas') }}</p>
+      <!-- (why the program did not place it by itself, as the case files said when it came) -->
+      <p v-if="t.kind === 'mail_unmatched' && MAIL_WHY[t.why] && (t.candidates_near || t.why !== 'no_candidate')" class="t-secondary">{{ $t(MAIL_WHY[t.why]) }}</p>
       <!-- (the date the mail gives, on the applicant's clock: what "Add to my calendar" puts there) -->
       <p v-if="t.kind === 'mail_unmatched' && t.mail_when" class="t-secondary todo-when"><Icon name="calendar" /><span class="t-primary">{{ $t('todos.theEmailGivesThisTime', { when: mailWhen(t.mail_when) }) }}</span>
         <span v-if="t.mail_when.said" class="meta">{{ $t('todos.asTheEmailWrote', { said: t.mail_when.said }) }}</span></p>
@@ -477,7 +495,7 @@ onMounted(() => { load(); loadRang() })
       <div class="actions todo-acts">
         <input v-if="t.kind === 'code'" v-model="codes[t.id]" class="w-short" :placeholder="$t('todos.enterTheCodeHere')" :aria-label="$t('todos.enterTheCodeHere')" inputmode="numeric" autocomplete="one-time-code" @keyup.enter="codes[t.id] && giveCode(t)" />
         <AaSelect v-if="acts(t).pick" v-model="picked[t.id]" class="todo-pick" :placeholder="$t('todos.whichApplicationIsThis')" :aria-label="$t('todos.whichApplicationIsThis')">
-          <option v-for="c in t.candidates || []" :key="c.id" :value="c.id">{{ c.label }}{{ c.site_status ? ' ' + $t('todos.onTheSite', { status: c.site_status }) : '' }}</option>
+          <option v-for="c in t.candidates || []" :key="c.id" :value="c.id">{{ c.label }}{{ mailReasons(c) }}{{ c.site_status ? ' ' + $t('todos.onTheSite', { status: c.site_status }) : '' }}</option>
         </AaSelect>
         <template v-for="(a, i) in acts(t).shown" :key="i">
           <router-link v-if="a.to" :to="a.to" class="btn" :class="{ primary: a.primary }"><Icon v-if="a.icon" :name="a.icon" />{{ a.label }}</router-link>

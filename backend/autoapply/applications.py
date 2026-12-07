@@ -586,6 +586,11 @@ def unlink_mail(application_id: int, message_id: str) -> bool:
         m = s.query(MailEvent).filter_by(message_id=message_id, application_id=application_id).first()
         if m is None:
             return False
+        from . import mail_cases
+
+        # (what it taught the application's file is taken back in this same write, and its address marked as not this
+        # application's - unless another of its mails came from there)
+        mail_cases.forget_mail(s, m, application_id)
         m.application_id, m.linked_by, m.round_id = None, "user", None
         if m.recruitment_signal:
             signal = dict(m.recruitment_signal)

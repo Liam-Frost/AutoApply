@@ -156,35 +156,65 @@ def test_old_messages_do_not_follow_a_thread_across_requisitions(app_env):
 
 
 def test_parent_and_provider_mail_lists_subsidiary_beyond_sixty_choices(app_env):
+    """A parent company's testing centre writes about the subsidiary's application. That used to be a hand-written table
+    of one parent and its subsidiary (mail_identity._RECRUITING_PARENTS, removed 2026-12-07 with the owner's approval);
+    now the subsidiary's case file names the parent as a third party of its application (mail_cases)."""
     from fastapi.testclient import TestClient
 
-    from autoapply import db, mail
+    from autoapply import db, mail, mail_cases
     from autoapply.api.main import app
     from autoapply.models import Application, Job, MailEvent
 
-    target = _sent("Powertech Labs Inc.", "Systems Developer Co-op", "701001", datetime(2026, 10, 1))
-    parent = _sent("BC Hydro", "Grid Designer", "701002", datetime(2026, 11, 1))
+    target = _sent("Fictional Grid Labs Inc.", "Systems Developer Co-op", "701001", datetime(2026, 10, 1))
+    parent = _sent("Northgrid Power", "Grid Designer", "701002", datetime(2026, 11, 1))
+    # the subsidiary's own mail, on its application: the parent's testing department does the pre-employment testing
+    said = "Your pre-employment testing will be run by Northgrid Power."
+    facts = mail_cases.facts_from({"about_application": True, "sender_organisation": "Fictional Grid Labs", "sender_role": "employer",
+                                   "third_parties": [{"name": "Northgrid Power", "role": "pre-employment testing", "evidence": said}]}, said)
     with db.session() as s:
         for i in range(65):
             posting = Job(source="manual", source_id=f"unrelated-{i}", company="Other Employer", title="Other Role")
             s.add(posting)
             s.flush()
             s.add(Application(job_id=posting.id, status="submitted", submitted_at=datetime(2026, 11, 1)))
-        for mid, sender in (("parent", "recruiting@parent.example"), ("provider", "screening@provider.example")):
-            s.add(MailEvent(message_id=mid, company_guess="BC Hydro", sender=sender, subject="Pre-employment testing",
-                            received_at=datetime(2026, 11, 28), category="info_request"))
+        own = MailEvent(message_id="subsidiary", sender="hr@fictionalgridlabs.example", subject="Next steps", summary=said, received_at=datetime(2026, 11, 20),
+                        category="info_request", company_guess="Fictional Grid Labs", application_id=target, facts=facts.to_json(), thread_id="grid-thread")
+        s.add(own)
+        s.flush()
+        mail_cases.record_placed(s, own, target)
+    for mid, sender in (("parent", "recruiting@parent.example"), ("provider", "screening@provider.example")):
+        e = MailEvent(message_id=mid, company_guess="Northgrid Power", sender=sender, subject="Pre-employment testing",
+                      received_at=datetime(2026, 11, 28), category="info_request")
+        placed = mail_cases.associate(mail_cases.MailInput.from_event(e))      # (as the mail reader does when it comes)
+        assert placed.application_id is None and placed.reason == "ambiguous"
+        with db.session() as s:
+            e.placement = placed.to_json()
+            s.add(e)
     for mid in ("parent", "provider"):
         mail.ask_which(mid, "Pre-employment testing", "info_request", "new", "Screening", push=False)
     cards = [t for t in TestClient(app).get("/api/todos").json() if t["kind"] == "mail_unmatched"]
     assert len(cards) == 2
     for card in cards:
         assert len(card["candidates"]) == 67
-        assert [c["id"] for c in card["candidates"][:2]] == [parent, target]
+        assert [c["id"] for c in card["candidates"][:2]] == [parent, target] and "third_party" in card["candidates"][1]["reasons"]
         assert card["suggested"] is None
     when = datetime(2026, 11, 28)
-    assert mail.match_recruitment_application("BC Hydro", "", when, "Pre-employment testing", thread_application=target) == target
-    assert mail.match_recruitment_application("BC Hydro", "Systems Developer Co-op", when, "Interview") == target
-    assert mail.match_recruitment_application("BC Hydro", "", when, "Requisition 701001") == target
+
+    def mail_from_parent(mid: str, subject: str, body: str = "", *, thread: str = "", title: str = "") -> mail_cases.MailInput:
+        return mail_cases.MailInput(mid, "recruiting@parent.example", subject, body, when, thread, company="Northgrid Power", job_title=title,
+                                    category="interview", recruitment=True)
+
+    # in the subsidiary's conversation: its application
+    assert mail_cases.associate(mail_from_parent("in-thread", "Pre-employment testing", thread="grid-thread")).application_id == target
+    # naming the subsidiary's posting: the model's choice, with the quote that the subsidiary's file bears out
+    quote = "Interview for Systems Developer Co-op"
+
+    def stand_in(prompt, schema, system):
+        return {"application_id": target, "evidence": quote, "basis": "title"}
+
+    assert mail_cases.associate(mail_from_parent("titled", quote, title="Systems Developer Co-op"), model=stand_in).application_id == target
+    # its posting's number: the subsidiary's alone
+    assert mail_cases.associate(mail_from_parent("numbered", "Interview", "Requisition 701001")).application_id == target
 
 
 def test_small_model_can_suggest_an_unresolved_mail_without_applying_it(app_env, monkeypatch):
