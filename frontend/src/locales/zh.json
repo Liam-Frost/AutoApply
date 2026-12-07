@@ -201,6 +201,30 @@
       "noted": "已记下，申请状态已更新",
       "notedNot": "已记下",
       "debrief": "记录复盘"
+    },
+    "mailReason": {
+      "identifier": "编号相同",
+      "thread": "同一会话",
+      "address": "发件人写过这份申请",
+      "domain": "发件域名相同",
+      "organisation": "发件机构写过这份申请",
+      "third_party": "雇主邮件提到过发件方",
+      "waiting_for": "正在等发件方的邮件",
+      "employer": "邮件提到该雇主",
+      "made_to": "邮件提到投递表单所属雇主",
+      "title": "邮件写了它的职位名称",
+      "sending": "在它提交的那几分钟里收到"
+    },
+    "mailWhy": {
+      "not_about_an_application": "这封邮件看起来与你的申请无关。",
+      "no_candidate": "邮件里没有指向任何一份申请的信息。",
+      "no_model": "可能属于几份申请；未询问 AI。",
+      "model_unavailable": "可能属于几份申请，且无法连接 AI 来判断。",
+      "model_declined": "AI 无法判断这封邮件属于哪份申请。",
+      "evidence_not_found": "AI 选了一份申请，但无法引用邮件原文作证据。",
+      "not_supported": "AI 选了一份申请，但这份申请的记录不支持这个判断。",
+      "ambiguous": "这封邮件和不止一份申请同样对得上。",
+      "conflict": "邮件里的编号属于另一份申请，与雇主名指向的申请不一致。"
     }
   },
   "language": {

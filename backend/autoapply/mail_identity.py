@@ -67,24 +67,12 @@ def same_employer(left: str, right: str) -> bool:
         department = short[1:]
         if expanded[:1] == short[:1]:
             expanded = expanded[1:]
-        # A suffix can be another brand (for example, Hydro), rather than an organizational unit.
+        # A suffix can be another brand (for example, Power), rather than an organizational unit.
         if department and not expanded and not set(department).intersection(_UNITS):
             continue
         if _same_department(department, expanded):
             return True
     return False
-
-
-# Verified organizations that may handle recruitment for a subsidiary. Keep their applicants separate.
-# https://powertechlabs.com/about-us/board-of-directors/
-_RECRUITING_PARENTS = ((frozenset({("bc", "hydro"), ("british", "columbia", "hydro", "and", "power", "authority")}),
-                        frozenset({("powertech",), ("powertech", "labs")})),)
-
-
-def recruiting_parent(sender_employer: str, posting_employer: str) -> bool:
-    sender, posting = _company_tokens(sender_employer), _company_tokens(posting_employer)
-    return any(sender in parent and posting in subsidiary
-               for parent, subsidiary in _RECRUITING_PARENTS)
 
 
 def hiring_terms(text: str) -> set[tuple[str, str]]:

@@ -30,6 +30,7 @@ L = {  # text the program (or its AI) would have written, in the two interface l
                   "why": "根据简历里的 Lumen Health 实习和岗位说明写的，没有添加简历以外的经历", "start": "个人资料：2027 年 5 月毕业，6 月可以到岗"},
         "why": "Northwind 把运营数据直接用来改善门店体验，这正是我在 Lumen Health 实习时最喜欢做的事：我搭的周报看板把预约爽约率的分析时间从两天缩短到两小时。我想在一个数据会被真正用起来的团队里继续做这件事。",
         "mail": ["Harbor Bank 确认已收到你对 Junior Data Analyst 的申请，会在两周内回复。", "Kestrel Systems 邀请你参加 11 月 20 日上午 10 点的线上面试（45 分钟）。", "Pinecrest Labs 表示这次不再推进你的申请。"],
+        "unplaced": "Clearpath Screening 代 Harbor Bank 招聘团队请你在 5 天内登录并填写背景调查资料，否则这次核查会被取消。",
         "todo_login": "这个网站登录时要输入发到手机上的验证码，Agent 做不了这一步。请登录一次，程序会记住登录状态，之后它接着做。",
         "unresolved": "第 2 步“Compensation”，必填。资料里没有写期望薪资。",
         "answer_body": "1 个问题需要你回答：\n· What are your salary expectations?",
@@ -52,6 +53,7 @@ L = {  # text the program (or its AI) would have written, in the two interface l
                   "why": "Written from the Lumen Health internship on the résumé and the posting; nothing added that is not on the résumé", "start": "Profile: graduates May 2027, can start in June"},
         "why": "Northwind uses its operations data to improve what happens in stores, which is the part of my Lumen Health internship I enjoyed most: the weekly dashboard I built cut the no-show analysis from two days to two hours. I want to keep doing that on a team where the numbers actually get used.",
         "mail": ["Harbor Bank confirmed it received your application for Junior Data Analyst and will reply within two weeks.", "Kestrel Systems invites you to a 45-minute online interview on 20 November at 10:00.", "Pinecrest Labs is not moving forward with your application this time."],
+        "unplaced": "Clearpath Screening asks you to sign in and complete your background check profile within 5 days, on behalf of the Harbor Bank recruiting team; otherwise the check is cancelled.",
         "todo_login": "Signing in to this site asks for a code sent to your phone, which the agent cannot enter. Sign in once; the program keeps the sign-in and the agent goes on from there.",
         "unresolved": "Step 2, “Compensation”, required. The profile does not state a salary expectation.",
         "answer_body": "1 question needs your answer:\n· What are your salary expectations?",
@@ -249,6 +251,21 @@ def seed(lang: str) -> None:
             apps[company].last_event = f"{cat}: {t['mail'][k]}"
             s.add(MailEvent(message_id=f"demo-mail-{k}", sender=f"careers@{company.split()[0].lower()}.example", subject=subj, received_at=now - timedelta(hours=5 + 20 * k), category=cat,
                             application_id=apps[company].id, company_guess=company, summary=t["mail"][k]))
+        # A mail the case files could not place by themselves: a screening company that Kestrel's file names (and waits
+        # for), writing on behalf of Harbor Bank - both fit as well, so the applicant is asked (the card "which
+        # application is this?" with each candidate's reasons and why none was taken).
+        from autoapply import messages
+        from autoapply.i18n import tr
+
+        kestrel, harbor = apps["Kestrel Systems"].id, apps["Harbor Bank"].id
+        subj = "Action required: complete your background check profile"
+        s.add(MailEvent(message_id="demo-mail-unplaced", sender="Clearpath Screening <noreply@clearpath-screening.example>", subject=subj,
+                        received_at=now - timedelta(hours=3), category="info_request", company_guess="Clearpath Screening", summary=t["unplaced"],
+                        placement={"application_id": None, "how": "none", "evidence": "", "reason": "ambiguous", "suggested": kestrel,
+                                   "candidates": [{"application_id": kestrel, "score": 9.0, "reasons": ["third_party", "waiting_for"], "label": "Kestrel Systems"},
+                                                  {"application_id": harbor, "score": 3.0, "reasons": ["employer"], "label": "Harbor Bank"}]}))
+        s.add(Todo(kind="mail_unmatched", ref="mail:demo-mail-unplaced", title=subj, body=f"{tr(messages.mail_label('info_request')[1], lang)}：{t['unplaced']}",
+                   payload={"message_id": "demo-mail-unplaced", "category": "info_request"}))
         s.flush()
         seed_prep(s, now, apps)
         seed_history(s, now, lang)

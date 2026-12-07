@@ -12,6 +12,7 @@ frontend/node_modules
 frontend/dist
 scripts/package
 scripts/demo.py
+scripts/mail_replay.py
 scripts/workflow
 **/__pycache__
 **/*.pyc

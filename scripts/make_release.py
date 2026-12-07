@@ -21,7 +21,7 @@ LEAVE_OUT = re.compile(r"^(changes/|docs/images/|docs/private/|\.github/|"
                        # the development workflow and the agent tools' own folders: for whoever works on the program
                        r"\.agents/|\.claude/|\.codex/|\.opencode/|CLAUDE\.md$|scripts/workflow/|"
                        r"docs/(governance|spec|workflow|decisions|iterations|releases|adr|archive)/|"
-                       r"scripts/demo\.py|scripts/make_[a-z]+\.(py|sh)|scripts/fetch_uv\.py|scripts/package/|Dockerfile$|\.dockerignore$|docker-compose\.yml$|tests/|eval/|\.gitattributes|\.gitignore|frontend/src/(?!locales/.+\.json$)|frontend/public/|frontend/tests/|frontend/[^/]+$)")
+                       r"scripts/demo\.py|scripts/mail_replay\.py|scripts/make_[a-z]+\.(py|sh)|scripts/fetch_uv\.py|scripts/package/|Dockerfile$|\.dockerignore$|docker-compose\.yml$|tests/|eval/|\.gitattributes|\.gitignore|frontend/src/(?!locales/.+\.json$)|frontend/public/|frontend/tests/|frontend/[^/]+$)")
 PERSONAL = re.compile(r"^(data/|knowledge/|docs/screens/|\.venv/|node_modules/)")
 
 

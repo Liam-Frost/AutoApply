@@ -56,13 +56,23 @@ CALLERS: dict[tuple[str, str], str] = {
     ("sources.watch", ""): "careers_page", ("api.main", ""): "connection_test", ("chat", ""): "assistant",
     ("prep.research", ""): "prep_research", ("prep.search", ""): "prep_research", ("prep.materials", ""): "prep_materials", ("prep.practice", ""): "prep_practice",
     ("prep.experience", ""): "prep_debrief",
+    # reading mail (mail.py, mail_cases.py): each model call of the pipeline is its own feature
+    ("mail", "triage"): "mail_triage", ("mail", "characterise"): "mail_characterise", ("mail", "model_match_hint"): "mail_match_hint",
+    ("mail", "when"): "mail_dates", ("mail_cases", "decide"): "mail_association", ("mail_cases", "extract_facts"): "mail_facts",
+    ("mail_cases", ""): "mail_association",
 }
+# Callers that only pass a call on (a model function handed to the code that decides what to ask): the feature is
+# that of the function that called them.
+RELAYS: frozenset[tuple[str, str]] = frozenset({("mail_cases", "small_model")})
 FEATURES: dict[str, str] = {
     "scoring": T("server.metering.scoreJobs"), "apply": T("server.metering.workingAnApplication"), "scan": T("server.metering.readingASourceOf"), "site_status": T("server.metering.checkApplicationStatusOn"), "mail_triage": T("server.metering.mailTriage"), "cover_letter": T("server.metering.writeCoverLetter"),
     "tailor_resume": T("server.metering.tailorRSum"), "intake_rules": T("server.metering.intakeRules"), "profile_setup": T("server.metering.profileSetUp"), "careers_page": T("server.metering.readingCareersPages"), "connection_test": T("server.metering.connectionTest"), "assistant": T("server.metering.chatInTelegramDiscord"), "": T("server.metering.noFeatureRecorded"),
     # preparation for a hiring round (prep/)
     "prep_research": T("server.metering.prepResearch"), "prep_materials": T("server.metering.prepMaterials"), "prep_practice": T("server.metering.prepPractice"),
     "prep_debrief": T("server.metering.prepDebrief"),
+    # reading mail
+    "mail_association": T("server.metering.mailAssociation"), "mail_characterise": T("server.metering.mailCharacterise"),
+    "mail_facts": T("server.metering.mailFacts"), "mail_match_hint": T("server.metering.mailMatchHint"), "mail_dates": T("server.metering.mailDates"),
     # (what earlier versions asked the model for: in the history)
     "answers": T("server.metering.answeringFormQuestions"), "explore_form": T("server.metering.exploringAForm"), "sign_in": T("server.metering.signingInOrRegistering"), "take_over": T("server.metering.aiTakeOverOf"), "navigate": T("server.metering.movingBetweenFormSteps"), "revise_draft": T("server.metering.reviseDraftsOnRequest"),
 }
@@ -123,8 +133,12 @@ def stage(name: str) -> None:
 def caller_feature(frame: Any) -> str:
     """The feature a call belongs to, from the module and function that made it."""
     try:
-        mod = str(frame.f_globals.get("__name__", "")).removeprefix("autoapply.")
-        fn = frame.f_code.co_name
+        for _ in range(4):
+            mod = str(frame.f_globals.get("__name__", "")).removeprefix("autoapply.")
+            fn = frame.f_code.co_name
+            if (mod, fn) not in RELAYS or frame.f_back is None:
+                break
+            frame = frame.f_back
     except Exception:  # noqa: BLE001
         return ""
     return CALLERS.get((mod, fn)) or CALLERS.get((mod, "")) or mod

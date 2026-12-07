@@ -17,7 +17,7 @@ from .say import say as T
 from typing import Any
 
 from . import db, knowledge, lifecycle, materials, notify
-from .models import SENT, Application, ApplicationEvent, Draft, DraftComment, MailEvent, now
+from .models import SENT, Application, ApplicationEvent, Draft, DraftComment, MailCaseEntry, MailEvent, now
 
 NOT_TO_ANSWER = "(the applicant says this is not to be answered: leave it as the form has it)"
 
@@ -238,11 +238,13 @@ def reject(draft_id: int, *, withdraw: bool = False) -> None:
 def undo(app_id: int) -> None:
     """An application for which nothing was recorded is taken away again, so that the posting reads "not applied". The
     record of its status changes goes with it (it only says "work began"), and mail that was linked to it is kept
-    without the link."""
+    without the link. Its case file (mail_cases) goes too: what its mails taught it is about an application that is no
+    more - not mail_cases.forget_mail, which records that the applicant said a mail was not that application's."""
     with db.session() as s:
         a = s.get(Application, app_id)
         if a is None or a.drafts:
             return
         s.query(ApplicationEvent).filter_by(application_id=app_id).delete()
         s.query(MailEvent).filter_by(application_id=app_id).update({"application_id": None})
+        s.query(MailCaseEntry).filter_by(application_id=app_id).delete()
         s.delete(a)

@@ -201,6 +201,30 @@
       "noted": "Noté : la candidature est à jour",
       "notedNot": "Noté",
       "debrief": "Rédiger un bilan"
+    },
+    "mailReason": {
+      "identifier": "même numéro de référence",
+      "thread": "même conversation",
+      "address": "l’expéditeur a déjà écrit à son sujet",
+      "domain": "même domaine d’expéditeur",
+      "organisation": "l’organisation de l’expéditeur a déjà écrit",
+      "third_party": "nommé par son employeur",
+      "waiting_for": "en attente de cet expéditeur",
+      "employer": "nomme son employeur",
+      "made_to": "nomme l’employeur du formulaire",
+      "title": "donne l’intitulé de son offre",
+      "sending": "arrivé pendant son envoi"
+    },
+    "mailWhy": {
+      "not_about_an_application": "Ce courriel ne semble concerner aucune de vos candidatures.",
+      "no_candidate": "Rien dans ce courriel ne désigne l’une de vos candidatures.",
+      "no_model": "Plusieurs candidatures peuvent correspondre ; l’IA n’a pas été consultée.",
+      "model_unavailable": "Plusieurs candidatures peuvent correspondre, et l’IA n’a pas pu être jointe pour trancher.",
+      "model_declined": "L’IA n’a pas pu dire de quelle candidature parle ce courriel.",
+      "evidence_not_found": "L’IA a choisi une candidature sans pouvoir citer le courriel à l’appui.",
+      "not_supported": "L’IA a choisi une candidature, mais rien dans son dossier ne le confirme.",
+      "ambiguous": "Plusieurs candidatures correspondent aussi bien à ce courriel.",
+      "conflict": "Le numéro de référence du courriel appartient à une autre candidature que celle de l’employeur nommé."
     }
   },
   "language": {

@@ -65,7 +65,9 @@ SPECS: dict[str, Spec] = {s.key: s for s in [
           "Never silently replace a value in the current profile: list disagreements under 'Conflicts to review'.", DATA_RULE),
          group=T("server.prompts.profile"), requires=("Identity & contact", "Conflicts to review")),
     Spec("mail_triage", T("server.prompts.readEmailsTrackProgress"), T("server.prompts.whenCheckingEmailDecides"),
-         ("mail", "TRIAGE_RULES"), (DATA_RULE,), group=T("server.prompts.email")),
+         ("mail", "TRIAGE_RULES"),
+         ("In `facts`, copy names, titles and identifiers exactly as the e-mail writes them; never name an employer or a third party the e-mail does not name.",
+          DATA_RULE), group=T("server.prompts.email")),
 ]}
 
 

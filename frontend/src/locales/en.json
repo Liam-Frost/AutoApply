@@ -201,6 +201,30 @@
       "noted": "Noted - the application is up to date",
       "notedNot": "Noted",
       "debrief": "Write a debrief"
+    },
+    "mailReason": {
+      "identifier": "same reference number",
+      "thread": "same conversation",
+      "address": "sender wrote about it before",
+      "domain": "same sender domain",
+      "organisation": "sender’s organisation wrote before",
+      "third_party": "named by its employer",
+      "waiting_for": "waiting for this sender",
+      "employer": "names its employer",
+      "made_to": "names the employer whose form it was",
+      "title": "gives its posting title",
+      "sending": "came while it was being sent"
+    },
+    "mailWhy": {
+      "not_about_an_application": "This email does not look like it is about one of your applications.",
+      "no_candidate": "Nothing in this email points to one of your applications.",
+      "no_model": "Several applications may fit; the AI was not asked.",
+      "model_unavailable": "Several applications may fit, and the AI could not be reached to tell which.",
+      "model_declined": "The AI could not tell which application this email is about.",
+      "evidence_not_found": "The AI chose an application but could not quote the email to support it.",
+      "not_supported": "The AI chose an application, but nothing on record about it supports that.",
+      "ambiguous": "More than one application fits this email equally well.",
+      "conflict": "The email’s reference number belongs to a different application than its employer’s name suggests."
     }
   },
   "language": {

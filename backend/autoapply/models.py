@@ -254,6 +254,37 @@ class MailEvent(Base):
     company_guess: Mapped[str] = mapped_column(String, default="")
     summary: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    # What the mail itself says about who wrote it and about whom (mail_cases.MailFacts, checked against its text): the
+    # sender's organisation and role, the employers, identifiers and third parties it names, what it says comes next.
+    # None for a mail read before case files.
+    facts: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    # How the mail came to its application, or why it did not (mail_cases.Association.to_json): the key or the model's
+    # quoted evidence, and the ranked candidates with their reasons - what the "which application is this?" card shows.
+    placement: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+
+
+class MailCaseEntry(Base):
+    """One thing an application's case file knows (mail_cases.py): an address or domain that wrote about it, a thread,
+    an identifier it was given, a third party its mails name with that party's role, what it waits for. Learned from the
+    mails placed on it and from the applicant's own corrections; the application's own record (employer, posting number,
+    the form it was made on) is read live and not kept here."""
+
+    __tablename__ = "mail_case_entries"
+    __table_args__ = (UniqueConstraint("application_id", "kind", "value"), Index("ix_mail_case_entries_key", "kind", "value"))
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    application_id: Mapped[int] = mapped_column(ForeignKey("applications.id"))
+    kind: Mapped[str] = mapped_column(String)            # mail_cases.KINDS
+    value: Mapped[str] = mapped_column(String)           # normalised, what lookups compare
+    label: Mapped[str] = mapped_column(String, default="")    # as the mail wrote it (a name, an address)
+    role: Mapped[str] = mapped_column(String, default="")     # the sender's role, or what a third party does for the application
+    detail: Mapped[str] = mapped_column(Text, default="")     # a verbatim quote it was learned from (third parties, what it waits for)
+    source: Mapped[str] = mapped_column(String, default="mail")   # mail | user | application
+    source_mail_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)   # when the mail it came from was received (replay: as of)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)   # a wait that is over: the party it waited for wrote
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
 
 class Task(Base):

@@ -33,7 +33,7 @@ mimetypes.add_type("text/javascript", ".mjs")
 mimetypes.add_type("text/javascript", ".js")
 
 from .. import net, persona, prompts
-from .. import auth, config, context, db, discover, drafts, handlers, humanize, knowledge, lifecycle, llm, mail, messages, notify, secrets, stages, tasks
+from .. import auth, config, context, db, discover, drafts, handlers, humanize, knowledge, lifecycle, llm, mail, mail_cases, messages, notify, secrets, stages, tasks
 from ..models import Contact
 from ..models import SENT, UNKNOWN, Application, Document, Draft, Job, MailEvent, Notification, Run, Task, Todo, now
 
@@ -89,6 +89,12 @@ def _start_up() -> None:
         _sites.queue_due()
     except Exception:  # noqa: BLE001 - never a reason not to start
         logging.getLogger("autoapply").exception("could not queue the distilling of the sites' notes")
+    try:      # the case files of the mails already placed (mail_cases.py): built once, before anything is placed again
+        from .. import mail_cases as _mail_cases
+
+        _mail_cases.backfill()
+    except Exception:  # noqa: BLE001 - never a reason not to start; built at the next start
+        logging.getLogger("autoapply").exception("could not build the mail case files")
     try:      # mails on a "which application is this?" card: placed again, by their posting's number or title
         mail.rematch_unplaced()
     except Exception:  # noqa: BLE001 - never a reason not to start
@@ -1442,24 +1448,39 @@ def list_todos(status: str = "open") -> list[dict[str, Any]]:
                     r["mail_when"] = {k: when[k] for k in ("start", "all_day", "end", "said")}
                     own = _own_from_mail(s) if own is None else own
                     r["on_calendar"] = own.get(me.message_id)
-                near_ids = mail.candidates(me.company_guess, include_related=True) if me is not None else []
-                near = bool(near_ids)
-                # Keep every submitted application available. Related employers and a known thread only change ordering.
+                near_ids = mail.candidates(me.company_guess) if me is not None else []
+                # What the case files said when the mail came (mail_cases.Association): the applications that fit, each
+                # with why, and why none was taken by itself.
+                placement = (me.placement or {}) if me is not None and isinstance(me.placement, dict) else {}
+                filed = [(c.get("application_id"), [x for x in c.get("reasons") or [] if isinstance(x, str)])
+                         for c in placement.get("candidates") or [] if isinstance(c, dict)]
+                why = {i: rs for i, rs in filed if isinstance(i, int)}
+                near = bool(near_ids) or any(x in mail_cases.FILE_REASONS for rs in why.values() for x in rs)
+                # Keep every submitted application available. The files' candidates come first, then the rest as ranked.
                 text = f"{me.subject or ''}\n{me.summary or ''}" if me is not None else ""
                 mail_title = ((me.recruitment_signal or {}).get("job_title") or me.subject or "") if me is not None else ""
                 thread_app = mail.of_thread(me.thread_id or "") if me is not None else None
                 order = mail.ranked(me.company_guess or "", mail_title, text, thread_application=thread_app) if me is not None else []
-                ids = [app_id for app_id, _ in order]
-                suggested = mail.match_stored(me, thread_application=thread_app) if me is not None and order else None
+                ranked_ids = [app_id for app_id, _ in order]
+                ids = [i for i in why if i in ranked_ids] + [i for i in ranked_ids if i not in why]
+                # Chosen for them: only what the old matcher says of the stored mail. A choice the case files held back
+                # (placement.suggested: the model's, or the old matcher's where another file names the sender) is not
+                # chosen for the applicant - it was held back because another application fits as well; it is listed
+                # first (the files' candidates are in that order) with its reasons beside it.
+                # (and not where the files held the old matcher back: another file names the sender, or a number says otherwise)
+                held = placement.get("reason") in ("ambiguous", "conflict")
+                suggested = mail.match_stored(me, thread_application=thread_app) if me is not None and order and not held else None
                 model_hint = (me.asks or {}).get("match_hint") if me is not None and me.linked_by != "user" else None
                 if suggested is None and model_hint in ids:
                     ids.remove(model_hint)
                     ids.insert(0, model_hint)
                 jobs_by_app = {a.id: a for a in s.query(Application).options(joinedload(Application.job)).filter(Application.id.in_(ids))} if ids else {}
                 r["candidates"] = [{"id": a.id, "label": f"{a.job.company} · {a.job.title}", "status": a.status,
-                                    "site_status": ((a.evidence or {}).get("site_status") or {}).get("text", "")}
+                                    "site_status": ((a.evidence or {}).get("site_status") or {}).get("text", ""),
+                                    "reasons": [x for x in why.get(a.id, []) if x in mail_cases.FILE_REASONS]}
                                    for a in (jobs_by_app[i] for i in ids if i in jobs_by_app)]
                 r["candidates_near"] = near
+                r["why"] = str(placement.get("reason") or "") if me is not None and me.application_id is None else ""
                 r["suggested"] = suggested if suggested in jobs_by_app else None
             # cards made before "blocked" existed: a sign-in card whose reason is not about signing in
             m = re.match(r"^\w+: (\w+) required", r["body"] or "")

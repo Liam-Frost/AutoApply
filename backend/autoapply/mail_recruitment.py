@@ -261,6 +261,16 @@ def _identity(rows: list[RecruitmentRound], linked: list[MailEvent], mail: MailE
         if matches:
             return None, "ambiguous_round"
 
+    if not opening and signal.get("via_party"):
+        # A third party the application's file names writes about the step it does, in a conversation of its own: the
+        # one open round of that step is the one. None yet: its own mail says the step is under way - the round is made.
+        # (Only when nothing above ties it to a round: in the conversation of a finished round, it is that round's.)
+        open_ = [row for row in compatible if row.execution_status not in CLOSED]
+        if len(open_) == 1:
+            return open_[0], ""
+        if not compatible and signal.get("round_type"):
+            return None, ""
+
     if not opening:
         return (None, "") if not compatible and signal["kind"] == "schedule_confirmation" else (None, "unidentified_round")
     if not compatible or signal["kind"] == "next_round":
@@ -336,6 +346,12 @@ def apply(s: Any, application: Application, mail: MailEvent, *, decision: str = 
         row, doubt = _identity(rows, linked, mail, signal)
     if doubt:
         return _record(mail, signal, "review", doubt)
+    if signal.get("acknowledged_only") and not decision:
+        # (mail.receipt_completes_step: a third party's receipt only joins the round of its step, which stays as it was)
+        if row is None:
+            return _record(mail, signal, "review", "unidentified_round")
+        mail.round_id = row.id
+        return _record(mail, signal, "associated")
 
     kind, received = signal["kind"], mail.received_at
     asks = dict(mail.asks or {})
