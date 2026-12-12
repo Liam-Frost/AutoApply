@@ -3000,14 +3000,19 @@ def list_documents() -> list[dict[str, Any]]:
 def upload_document(kind: str = Form(...), file: UploadFile = File(...), profile_init: str = Form("auto"),
                     replace_id: int | None = Form(None), expected_revision: str = Form(""), request_id: str = Form("")) -> dict[str, Any]:
     from uuid import uuid4
-    from .. import profile_init as initialize
+    from .. import latex_project, profile_init as initialize
 
-    if kind not in DOC_KINDS:
+    # Use the catalog entry as the directory. Reject path components and Windows device aliases on every OS.
+    folder = next((key for key in DOC_KINDS if key == kind), None)
+    if folder is None:
         raise HTTPException(400, "invalid_document_kind")
-    name = Path((file.filename or "upload").replace(chr(92), "/")).name
-    if not name or name in (".", "..") or ":" in name or name.rstrip(" .") != name:
+    name = file.filename or "upload"
+    units = len(name.encode("utf-16-le")) // 2 if os.name == "nt" else len(os.fsencode(name))
+    if (not name.strip() or "/" in name or latex_project.CONTROL.search(name)
+            or name.rstrip(" .") != name or latex_project.is_device_name(name)
+            or units > 255):
         raise HTTPException(422, "invalid_document_name")
-    dest = config.FILES / kind / uuid4().hex / name
+    dest = config.FILES / folder / uuid4().hex / os.path.basename(name)
     dest.parent.mkdir(parents=True, exist_ok=False)
     try:
         with dest.open("xb") as f:
@@ -3120,18 +3125,22 @@ def document_preview(doc_id: int, version_id: int | None = None):
     if ext in (".png", ".jpg", ".jpeg", ".gif", ".webp"):
         return FileResponse(path, content_disposition_type="inline", filename=name)
     if ext in (".docx", ".doc"):
-        out = config.DATA / "tmp" / "preview" / f"{doc_id}_{version.sha256}.pdf"
+        import tempfile
+
+        from .. import convert
+
+        # Derive the key from the verified row. Concurrent requests must never convert or serve a partial PDF.
+        out = config.DATA / "tmp" / "preview" / f"v{version.id}_{version.sha256}.pdf"
         if not out.exists():
             out.parent.mkdir(parents=True, exist_ok=True)
-            tmp = out.with_suffix(ext)
-            shutil.copyfile(path, tmp)  # convert a copy: Word writes the PDF next to its input
-            from .. import convert
-
             try:
-                convert.docx_to_pdf(tmp, timeout=120)
-            except Exception:  # noqa: BLE001 - no converter or a failed export: fall through to the text view below
+                with tempfile.TemporaryDirectory(dir=out.parent) as work:
+                    tmp = Path(work) / ("source.docx" if ext == ".docx" else "source.doc")
+                    shutil.copyfile(path, tmp)
+                    converted = convert.docx_to_pdf(tmp, timeout=120)
+                    converted.replace(out)
+            except Exception:  # noqa: BLE001 - a failed conversion falls back to the text view below
                 pass
-            tmp.unlink(missing_ok=True)
         if out.exists():
             return FileResponse(out, media_type="application/pdf", content_disposition_type="inline", filename=Path(name).stem + ".pdf")
     from fastapi.responses import PlainTextResponse

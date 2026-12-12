@@ -41,3 +41,65 @@ def test_derived_reference_protects_original_and_both_files_are_independent(app_
     for row, expected in [(source, b"first"), (copy, b"second")]:
         res = c.get(f"/api/documents/{row['id']}/versions/{row['version_id']}/file")
         assert res.content == expected
+
+
+def test_upload_uses_catalog_and_rejects_nonportable_names(app_env):
+    import os
+    from pathlib import Path
+    from autoapply import config
+
+    c = TestClient(app)
+
+    def upload(name, kind="source"):
+        return c.post("/api/documents", data={"kind": kind, "profile_init": "off"},
+                      files={"file": (name, b"Local material", "text/plain")})
+
+    assert upload("notes.txt", "missing-kind").status_code == 400
+    for name in ("nested/name.txt", "aux.txt", "COM1.notes.txt", "a:b.txt", "note.", "a" * 256):
+        assert upload(name).status_code == 422
+    name = "Résumé 2026.txt"
+    stored = upload(name)
+    assert stored.status_code == 200 and stored.json()["name"] == name
+    with db.session() as s:
+        path = Path(s.query(Document).one().path)
+        assert path.name == name and path.parent.parent == config.FILES / "source"
+        assert path.read_bytes() == b"Local material"
+    # Windows counts UTF-16 units, so a valid CJK name can exceed 255 UTF-8 bytes.
+    long_name = "例" * 84 + ".txt"
+    assert upload(long_name).status_code == (200 if os.name == "nt" else 422)
+
+
+def test_preview_cache_never_publishes_a_partial_conversion(app_env, monkeypatch):
+    from io import BytesIO
+    from docx import Document as Word
+    from autoapply import config, convert
+    from hashlib import sha256
+
+    content = BytesIO()
+    document = Word()
+    document.add_paragraph("Synthetic document for a preview")
+    document.save(content)
+    c = TestClient(app)
+    result = c.post("/api/documents", data={"kind": "resume_docx", "profile_init": "off"},
+                    files={"file": ("Original.docx", content.getvalue())}).json()
+    url = f"/api/documents/{result['id']}/preview"
+    legacy = config.DATA / "tmp" / "preview" / f"{result['id']}_{sha256(content.getvalue()).hexdigest()}.pdf"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_bytes(b"truncated legacy cache")
+    inputs = []
+
+    def render(tmp, **kwargs):
+        inputs.append(tmp)
+        assert tmp.read_bytes() == content.getvalue()
+        output = tmp.with_suffix(".pdf")
+        if len(inputs) == 1:
+            output.write_bytes(b"unfinished")
+            raise RuntimeError("interrupted")
+        output.write_bytes(b"%PDF-complete")
+        return output
+
+    monkeypatch.setattr(convert, "docx_to_pdf", render)
+    assert "Synthetic document" in c.get(url).text
+    assert c.get(url).content == c.get(url).content == b"%PDF-complete"
+    assert len(inputs) == 2 and inputs[0].parent != inputs[1].parent
+    assert all(not path.parent.exists() for path in inputs)

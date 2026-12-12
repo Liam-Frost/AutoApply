@@ -213,3 +213,38 @@ def test_manual_company_removed_after_approval_cannot_lift_the_queued_restrictio
     agent.ends.append({"outcome": "ready", "record": {"answers": []}})
     assert tasks.drain() == 1
     assert [r["mode"] for r in agent.seen] == ["hand_over", "hand_over"]
+
+
+@pytest.mark.parametrize("action,operation", [("approve", "approve"), ("withdraw", "reject"), ("rebuild", "reanswer")])
+def test_draft_batch_returns_only_public_error_codes(app_env, monkeypatch, action, operation):
+    from autoapply.api.main import app
+
+    def fail(did, **kwargs):
+        if did == 4:
+            raise review.Conflict("version_changed")
+        raise {1: ValueError, 2: TypeError, 3: KeyError}[did]("private-attachment-detail")
+
+    monkeypatch.setattr(drafts, operation, fail)
+    endpoint = "/api/drafts/approve" if action == "approve" else "/api/drafts/batch"
+    batch = {"action": action, "request_id": "check-error-codes", "items": [{"draft_id": i} for i in range(1, 5)]}
+    response = TestClient(app).post(endpoint, json=batch)
+    assert response.status_code == 200 and "private-attachment-detail" not in response.text
+    result = response.json()
+    assert result["errors"] == {"1": "invalid_draft", "2": "invalid_draft", "3": "invalid_draft", "4": "version_changed"}
+    assert [(r["status"], r["reason"]) for r in result["results"]] == [
+        (400, "invalid_draft"), (400, "invalid_draft"), (400, "invalid_draft"), (409, "version_changed")]
+
+
+def test_batch_prompts_for_unanswered_questions_without_queueing_delivery(app_env):
+    from autoapply.api.main import app
+
+    aid, _ = _make()
+    record = {"asked": [{"question": "Available date?", "about": "job", "why": "required"}]}
+    did = work.keep_record(aid, record, {}, "https://example.invalid/form")
+    item = {"draft_id": did, **_seen(did, "open-question")}
+    response = TestClient(app).post("/api/drafts/approve", json={"request_id": "pending", "items": [item]})
+    assert response.json()["approved"] == []
+    assert response.json()["results"] == [{"id": did, "status": 400, "reason": "unanswered"}]
+    with db.session() as s:
+        assert s.get(Draft, did).review_status == "pending"
+        assert not s.query(Task).filter_by(status="queued", kind="apply").count()

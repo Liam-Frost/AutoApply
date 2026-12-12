@@ -20,7 +20,9 @@ BODY = re.compile(r"\\begin\s*\{document\}")
 END = re.compile(r"\\end\s*\{document\}")
 HEADING = re.compile(r"\\(?:section|subsection|chapter|cvsection|resumesection|sectiontitle)\*?\s*(?:\[[^]]*\])?\{([^{}]{1,140})\}")
 LINK = re.compile(r"\\(input|include|subfile|includegraphics|bibliography|documentclass|usepackage|addbibresource)\*?\s*(?:\[[^]]*\])?\{([^{}]+)\}")
-DEVICE = re.compile(r"(?i)(?:con|nul|aux|prn|com[1-9]|lpt[1-9])(?:\..*)?$")
+_DEVICE_NAMES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
+    prefix + digit for prefix in ("COM", "LPT") for digit in "123456789¹²³"
+}
 CONTROL = re.compile(r"[\x00-\x1f\x7f<>:\"|?*\\]")
 TOKENS = {"\\": r"\textbackslash{}", "&": r"\&", "%": r"\%", "$": r"\$", "#": r"\#", "_": r"\_",
           "{": r"\{", "}": r"\}", "~": r"\textasciitilde{}", "^": r"\textasciicircum{}"}
@@ -30,10 +32,15 @@ def _hash(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def is_device_name(name: str) -> bool:
+    """Check one path component using Windows rules, even when importing on another OS."""
+    return name.partition(".")[0].rstrip(" ").upper() in _DEVICE_NAMES
+
+
 def _validate(name):
     if not name or len(name) > 220 or CONTROL.search(name) or len(name.split("/")) > 12:
         raise ValueError("unsafe_path")
-    if any(p in ("", ".", "..") or p.endswith((" ", ".")) or DEVICE.fullmatch(p) or p.startswith(".") for p in name.split("/")):
+    if any(p in ("", ".", "..") or p.endswith((" ", ".")) or is_device_name(p) or p.startswith(".") for p in name.split("/")):
         raise ValueError("unsafe_path")
 
 

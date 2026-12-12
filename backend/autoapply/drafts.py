@@ -274,6 +274,8 @@ def approve(draft_id: int, *, seen: dict | None = None) -> int:
         if seen is not None and d.review_status != "pending":
             raise review.Conflict("version_changed")
         if d.unresolved:
+            if seen is not None:
+                raise review.Conflict("unanswered", 400)
             raise ValueError(T("server.applications.questionsOpen", n=len(d.unresolved)))
         if d.review_status not in ("pending",):
             raise ValueError(f"draft is {d.review_status}")
@@ -364,7 +366,7 @@ def batch(action: str, body: dict) -> dict:
             done.append(did)
             results.append({"id": did, "status": 200})
         except (KeyError, TypeError, ValueError, review.Conflict) as e:
-            message = str(e) if isinstance(e, (ValueError, review.Conflict)) else "invalid_draft"
+            message = e.reason if isinstance(e, review.Conflict) else "invalid_draft"
             errors[str(did)] = message
             results.append({"id": did, "status": getattr(e, "status_code", 400), "reason": message})
     return {"approved" if action == "approve" else "done": done, "errors": errors, "results": results}

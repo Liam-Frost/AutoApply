@@ -149,3 +149,17 @@ def test_template_cannot_remove_the_applicant_name_even_if_identity_insertion_is
     result = tex.render(path, tmp_path / "out", entry="cv.tex", fields={"body": region["id"]},
                         projects=[{"title": "SQL reports", "bullets": []}], identity={"name": "Synthetic Applicant"})
     assert result["problems"] == ["missing_text"]
+
+
+@pytest.mark.parametrize("name", ["cOn", "NUL.tex", "aux .sty", "Prn.test.tex", "Com1.tex", "Lpt9.tex",
+                                  "CONIN$.tex", "conout$.cls", "COM¹.tex", "LPT².sty", "com³.foo.tex"])
+def test_windows_device_components_are_rejected_inside_projects(name):
+    assert tex.is_device_name(name)
+    with pytest.raises(ValueError, match="unsafe_path"):
+        tex._validate(f"parts/{name}/body.tex")
+
+
+def test_windows_device_names_only_match_the_whole_stem():
+    for name in ("context.tex", "non.aux.tex", "com10.tex", "lpt1a.tex"):
+        assert not tex.is_device_name(name)
+        tex._validate(name)
