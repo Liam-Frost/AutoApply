@@ -347,7 +347,12 @@ def finish():
     ctx = current.get()
     if not ctx or ctx["mode"] == "verify":
         return None
-    blocked, rejected, delay = evidence(ctx.get("diagnostic", {}))
+    diagnostic = ctx.get("diagnostic", {})
+    blocked, rejected, delay = evidence(diagnostic)
+    if diagnostic.get("handoff_decision") == "awaiting_receipt":
+        if remember("unknown"):
+            return {"status": ctx["phase"]}
+        return {"skipped": "recovery superseded"}
     if blocked:
         ctx["pinned"] = True
     result = ctx.get("handoff")

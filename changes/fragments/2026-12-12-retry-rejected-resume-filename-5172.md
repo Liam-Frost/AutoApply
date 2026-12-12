@@ -20,3 +20,5 @@ On Windows, unattended Chrome sessions start minimized without requesting focus.
 On Windows, open the waiting Chrome window from the application or task list. Refresh checks handoff status without reloading the form.
 
 Submission diagnostics link each response to a redacted route and explain verification handoff decisions. Check for verification before the final click and when a rejection appears.
+
+After an application request completes without an error, background verification traffic alone no longer prompts a takeover. The agent checks for a receipt before marking the application as delivered.

@@ -168,6 +168,51 @@ def test_retry_header():
     assert not r.retry_seconds({"retry-after": "bad"})
 
 
+@pytest.mark.parametrize("path,visible,status,body,expected", [
+    ("/api/jobs/123/apply", False, 200, "{}", "awaiting_receipt"),
+    ("/api/jobs/123/apply", True, 200, "{}", "visible_challenge"),
+    ("/api/jobs/123/apply", False, 401, "{}", "stalled_challenge"),
+    ("/api/jobs/123/apply", False, 200, '{"error":"verification failed"}', "stalled_challenge"),
+    ("/api/application/save", False, 200, "{}", "stalled_challenge"),
+])
+def test_background_challenge_after_application_response(scenario, monkeypatch, path, visible, status, body, expected):
+    from autoapply.agent import submission, verification
+
+    ctx, _ = scenario
+    calls = []
+    monkeypatch.setattr(submission, "_STALL_SECONDS", 0)
+    monkeypatch.setattr(verification, "probe", lambda page: (visible, False, False))
+    monkeypatch.setattr(verification, "handoff", lambda *args, **kw: calls.append(kw) or "timeout")
+
+    class Page:
+        url = "https://example.invalid/apply"
+
+        def evaluate(self, code):
+            return (True, False, "") if code == submission._STATE else ""
+
+        def wait_for_timeout(self, ms):
+            pass
+
+    trace = submission.Observation(Page(), lambda kind, **event: ctx.update(diagnostic=event))
+    for key, route, code, payload in [(1, path, status, body),
+                                      (2, "/cdn-cgi/challenge-platform/abc", 200, "{}")]:
+        trace.begin(key, "POST", "https://example.invalid" + route)
+        trace.headers(key, code)
+        trace.complete(key, payload)
+    trace.wait(timeout=1)
+    assert trace.decision == expected
+    if expected == "awaiting_receipt":
+        assert not calls and not trace.receipt_seen
+        ctx.update(mode="auto", intent=True)
+        assert r.finish()["status"] == "unknown"
+        with db.session() as s:
+            assert s.get(Application, ctx["app_id"]).status == UNKNOWN
+            assert s.query(Task).filter_by(kind="mail", ref=f"confirm:{ctx['app_id']}").count() == 1
+            assert not s.query(Task).filter_by(kind="apply", status="queued").count()
+    else:
+        assert len(calls) == 1 and calls[0]["pressed"]
+
+
 def test_real_handoff_timeout(scenario, monkeypatch):
     from types import SimpleNamespace
     from autoapply.agent import verification, work

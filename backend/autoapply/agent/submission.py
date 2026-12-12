@@ -353,6 +353,16 @@ class Observation:
                 self.decision = "visible" if active else "clear" if state else "probe_unavailable"
                 visible_since = (visible_since or now) if active else None
                 stalled = not terminal and self.challenge_activity and now - start >= _STALL_SECONDS and clicked is True
+                if stalled and state and not active and not self.reason and not self.dropped:
+                    # A background challenge can finish after the application POST. A 2xx
+                    # calls for a receipt check, never proof of delivery or another click.
+                    writes = [w for w in self.writes if w["role"] in ("possible_submission", "unknown")]
+                    if (any(w["candidate"] and w["route"].endswith(("/apply", "/submit")) for w in writes)
+                            and all(w["state"] == "finished" and 200 <= w["status"] < 300
+                                    and not w.get("reason") for w in writes)):
+                        self.decision = "awaiting_receipt"
+                        self.outcome = "settled"
+                        break
                 if not rejected and ((active and (terminal or denied or now - visible_since >= 2)) or stalled):
                     self.decision = "visible_challenge" if active else "stalled_challenge"
                     self.handed = True
