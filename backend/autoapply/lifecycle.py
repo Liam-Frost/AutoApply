@@ -221,6 +221,8 @@ def settle(application_id: int) -> dict[str, int]:
         a = s.get(Application, application_id)
         if a is None or a.status not in SENT:
             return closed
+        from . import verification_recovery
+        verification_recovery.clear(s, a)
         job = a.job
         # (When it was sent is set by whoever knows - the run that submitted, the mail that confirmed. An application that
         # was sent at an unknown time keeps no date: giving it "now" once dated 59 old applications to one afternoon.)

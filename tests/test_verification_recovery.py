@@ -1,0 +1,556 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy import text
+
+from autoapply import db, lifecycle, tasks, verification_recovery as r
+from autoapply.agent import approval
+from autoapply.models import Application, Draft, Job, Task, UNKNOWN
+
+
+@pytest.fixture
+def scenario(app_env, monkeypatch):
+    clock = [datetime(2030, 1, 1, tzinfo=timezone.utc)]
+    monkeypatch.setattr(r, "now", lambda: clock[0])
+    db.set_setting("browser.nodriver_enabled", True)
+    with db.session() as s:
+        job = Job(source="manual", source_id="mock", apply_url="https://example.invalid/apply")
+        a = Application(job=job, status="approved")
+        draft = Draft(application=a, review_status="approved")
+        s.add(draft)
+        s.flush()
+        draft.schema = dict(submission_authorization=approval.authorization(draft))
+        ctx = dict(app_id=a.id, task=None, backend="playwright", mode="send", snapshot=r.signature(a))
+        token = r.current.set(ctx)
+    yield ctx, clock
+    r.current.reset(token)
+
+
+def state():
+    with db.session() as s:
+        return r.view(s, s.get(Application, r.current.get()["app_id"]))
+
+
+def take(ctx):
+    with db.session() as s:
+        s.execute(text("BEGIN IMMEDIATE"))
+        a = s.get(Application, ctx["app_id"])
+        task = s.query(Task).filter_by(kind="apply", status="queued").one()
+        if not r.claim(s, a, task, "send"):
+            return False
+        task.status = "running"
+        return True
+
+
+def test_network_limits_and_restart(scenario):
+    ctx, clock = scenario
+    for seconds in (900, 3600):
+        assert r.remember("network")
+        due = clock[0] + timedelta(seconds=seconds)
+        db.reset_engine()
+        assert state()["due"] == due.isoformat()
+        with db.session() as s:
+            job_id = s.get(Application, ctx["app_id"]).job_id
+        tasks.enqueue("apply", ref=f"job:{job_id}", payload={"job_id": job_id})
+        assert not take(ctx)
+        clock[0] = due
+        assert take(ctx)
+    r.remember("network")
+    assert state()["phase"] == "paused"
+
+
+def test_timeout_recheck_once_and_pinned(scenario):
+    ctx, clock = scenario
+    assert r.handoff(False, False)
+    ctx.update(handoff="timeout")
+    assert r.finish()["status"] == "cooldown"
+    assert state()["next_backend"] == "nodriver"
+    clock[0] += timedelta(hours=1)
+    assert take(ctx)
+    assert ctx["check"]
+    assert not r.handoff(False, False)
+    assert r.finish()["status"] == "blocked"
+    assert not state()["can_continue"]
+
+
+def test_disabled_driver_never_falls_back(scenario):
+    ctx, clock = scenario
+    ctx.update(pinned=True)
+    r.remember("cooldown", 3600)
+    clock[0] += timedelta(hours=1)
+    db.set_setting("browser.nodriver_enabled", False)
+    assert not take(ctx)
+    assert state()["phase"] == "unavailable"
+    with db.session() as s:
+        other = Application(job=Job(source="manual", source_id="other"))
+        s.add(other)
+        s.flush()
+        assert r.view(s, other) is None
+
+
+def test_cancel_and_stale_card(scenario):
+    ctx, clock = scenario
+    r.remember("network")
+    version = state()["generation"]
+    with ThreadPoolExecutor(2) as pool:
+        assert sum(pool.map(lambda _: r.action(ctx["app_id"], version, "pause"), range(2))) == 1
+    assert not r.action(ctx["app_id"], version + 1, "continue")
+    clock[0] += timedelta(hours=1)
+    assert r.action(ctx["app_id"], version + 1, "continue")
+    assert not r.action(ctx["app_id"], version + 1, "continue")
+    assert take(ctx)
+
+
+def test_deadline(scenario):
+    ctx, clock = scenario
+    with db.session() as s:
+        s.get(Application, ctx["app_id"]).job.deadline = (clock[0] + timedelta(minutes=80)).isoformat()
+    r.remember("cooldown", 3600)
+    assert state()["phase"] == "deadline"
+    assert state()["due"] is None
+
+
+def rejection():
+    return dict(role="possible_submission", candidate=True, reason="verification", error_code="CAPTCHA_FAILED",
+                status=401, state="finished", retry_after=4500)
+
+
+@pytest.mark.parametrize("risk", ["prior", "exposed", "missing", "mixed", "partial"])
+def test_uncertain_never_replays(scenario, risk):
+    ctx, _ = scenario
+    writes = [rejection()]
+    if risk == "mixed":
+        writes.append(dict(rejection(), state="pending"))
+    if risk == "partial":
+        writes[0].pop("error_code")
+    ctx.update(intent=True, diagnostic=dict(click_seen=True, writes=writes))
+    ctx[risk] = True
+    assert r.finish()["status"] == "unknown"
+    assert not r.action(ctx["app_id"], state()["generation"], "continue")
+    with db.session() as s:
+        assert s.get(Application, ctx["app_id"]).status == UNKNOWN
+        assert not s.query(Task).filter_by(kind="apply").count()
+
+
+def test_complete_rejection_waits_for_user(scenario):
+    ctx, clock = scenario
+    token = (ctx["app_id"], ctx["snapshot"]["draft"], "approved")
+    approval.reserve(token, {})
+    ctx.update(diagnostic=dict(click_seen=True, writes=[rejection()]))
+    assert r.finish()["status"] == "rejected"
+    clock[0] += timedelta(hours=1)
+    assert not take(ctx)
+    clock[0] += timedelta(minutes=15)
+    assert not take(ctx)
+    assert state()["phase"] == "ready"
+    assert r.action(ctx["app_id"], state()["generation"], "continue")
+    assert take(ctx)
+    approval.reserve(token, {})
+    with pytest.raises(ValueError):
+        approval.reserve(token, {})
+    tasks.recover()
+    assert state()["phase"] == "unknown"
+
+
+def test_receipt_cancels_pending_once(scenario):
+    ctx, _ = scenario
+    r.remember("network")
+    for _ in range(2):
+        lifecycle.move(ctx["app_id"], "submitted", source="site")
+    assert state() is None
+    with db.session() as s:
+        assert not s.query(Task).filter_by(kind="apply", status="queued").count()
+
+
+def test_retry_header():
+    assert r.retry_seconds({"Retry-After": "5400"}) == 5400
+    assert not r.retry_seconds({"retry-after": "bad"})
+
+
+def test_real_handoff_timeout(scenario, monkeypatch):
+    from types import SimpleNamespace
+    from autoapply.agent import verification, work
+    from autoapply import remote
+
+    ctx, _ = scenario
+    calls = []
+    monkeypatch.setattr(remote, "announce", lambda w: calls.append(w.id))
+
+    class Writer:
+        folder = work.folder_of(ctx["app_id"])
+
+        def write(self, kind, **kwargs):
+            pass
+
+    page = SimpleNamespace(context=SimpleNamespace(_native_handoff=True), is_closed=lambda: False,
+                           wait_for_timeout=lambda ms: None)
+    assert verification.handoff(page, Writer().write, pressed=False, seconds=0) == "timeout"
+    assert len(calls) == 1
+    assert r.finish()["status"] == "cooldown"
+
+
+@pytest.mark.parametrize("already_shown", [False, True])
+def test_direct_native_control_without_card_click(scenario, monkeypatch, already_shown):
+    from types import SimpleNamespace
+    from autoapply import remote
+    from autoapply.agent import verification, native_handoff as native, work
+
+    ctx, _ = scenario
+    events = []
+    monkeypatch.setattr(remote, "announce", lambda w: None)
+    monkeypatch.setattr(verification, "probe", lambda page: (False, True, False))
+    monkeypatch.setattr(native, "_ForegroundWatch", lambda pid: SimpleNamespace(active=lambda: pid == 123, close=lambda: None))
+
+    class Writer:
+        folder = work.folder_of(ctx["app_id"])
+
+        def write(self, kind, **event):
+            events.append(event["state"])
+
+    def give_back(ms):
+        card, = native.windows()
+        assert card["phase"] == "shown"
+        assert native.command(card["id"], "finish")
+        monkeypatch.setattr(native.time, "time", lambda: start + 1)
+
+    start = native.time.time()
+    context = SimpleNamespace(_native_handoff=True, _native_shown=already_shown,
+                              browser=SimpleNamespace(_process=SimpleNamespace(pid=123)))
+    page = SimpleNamespace(context=context, is_closed=lambda: False, wait_for_timeout=give_back)
+    assert verification.handoff(page, Writer().write, pressed=False, seconds=5) == "check_result"
+    assert events == ["waiting", "native_control", "check_result"]
+    assert r.finish()["status"] == "unknown"
+    with db.session() as s:
+        assert not s.query(Task).filter_by(kind="apply", status="queued").count()
+
+
+@pytest.mark.parametrize("pinned", [True, False])
+def test_manual_scheduled_check_preserves_handoff_window(scenario, monkeypatch, pinned):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from autoapply import browser, nodriver_backend
+    from autoapply.agent import work, run
+
+    ctx, clock = scenario
+    db.set_setting("submit.policy", "hand_over")
+    db.set_setting("agent.show_window", True)
+    db.set_setting("browser.executable", "mock")
+    with db.session() as s:
+        app = s.get(Application, ctx["app_id"])
+        ctx["snapshot"] = r.signature(app)
+        jid = app.job_id
+    if pinned:
+        assert r.handoff(False, False)
+        ctx["handoff"] = "timeout"
+        assert r.finish()["status"] == "cooldown"
+    else:
+        assert r.remember("network")
+    clock[0] += timedelta(hours=1)
+    with db.session() as s:
+        task = s.query(Task).filter_by(kind="apply", status="queued").one()
+        task.status = "running"
+        tid = task.id
+
+    calls, transfers, modes = [], [], []
+    monkeypatch.setattr(browser, "open_page", browser.real_open_page)
+    monkeypatch.setattr(browser, "no_screen", lambda: False)
+    monkeypatch.delenv("AUTOAPPLY_ORDINARY_HIDDEN", raising=False)
+    monkeypatch.delenv("AUTOAPPLY_WINDOWS_IN_FRONT", raising=False)
+    monkeypatch.setattr(browser, "load_state", lambda site: transfers.append("load"))
+    monkeypatch.setattr(browser, "save_state", lambda *args: transfers.append("save"))
+
+    def opened(state, **kwargs):
+        calls.append((state, kwargs["away"], kwargs["profile"]))
+        return nullcontext(SimpleNamespace(context=object()))
+
+    def ordinary(site, **kwargs):
+        calls.append((kwargs["headless"], kwargs["native_profile_only"]))
+        return nullcontext(SimpleNamespace(context=object()))
+
+    def apply(*args, **kwargs):
+        modes.append(kwargs["mode"])
+        return run.Result(stopped="timeout")
+
+    monkeypatch.setattr(nodriver_backend, "open_page", opened)
+    if not pinned:
+        monkeypatch.setattr(browser, "open_page", ordinary)
+    monkeypatch.setattr(run, "apply", apply)
+    monkeypatch.setattr(work, "_after", lambda *args: {"status": "tested"})
+    assert work.work(jid, task_id=tid)["status"] == "tested"
+    assert modes == ["hand_over"]
+    if not pinned:
+        assert calls == [(False, False)]
+        assert transfers == ["save"]
+        return
+    assert not transfers
+    (state_used, away, profile), = calls
+    assert state_used is None and away and profile
+
+
+def test_queue_priority_and_concurrent_claim(scenario):
+    ctx, clock = scenario
+    r.remember("network")
+    with db.session() as s:
+        tid = s.query(Task).filter_by(kind="apply").one().id
+    tasks.first(tid)
+    with db.session() as s:
+        assert s.get(Task, tid).due_at is not None
+    clock[0] += timedelta(minutes=15)
+
+    def acquire(_):
+        token = r.current.set({})
+        try:
+            with db.session() as s:
+                s.execute(text("BEGIN IMMEDIATE"))
+                return r.claim(s, s.get(Application, ctx["app_id"]), s.get(Task, tid), "send")
+        finally:
+            r.current.reset(token)
+
+    with ThreadPoolExecutor(2) as pool:
+        assert sum(pool.map(acquire, range(2))) == 1
+
+
+def test_unknown_write_and_receipt():
+    for extra in (dict(receipt_seen=True), dict(handoff_decision="receipt_signal"),
+                  dict(writes=[rejection(), dict(role="unknown", candidate=False, status=200)])):
+        event = {"click_seen": True, "writes": [rejection()], **extra}
+        assert not r.evidence(event)[1]
+
+
+def test_verification_with_missing_listener_blocks_replay(scenario):
+    from autoapply.agent import run, work
+    ctx, _ = scenario
+    with db.session() as s:
+        app = s.get(Application, ctx["app_id"])
+        app.drafts[-1].review_status = "superseded"
+        ctx.update(snapshot=r.signature(app), mode="auto")
+        job_id = app.job_id
+    approval.reserve((ctx["app_id"], ctx["snapshot"]["draft"], "superseded"), {})
+    ctx.update(missing=True, handoff="timeout", pinned=True)
+    folder = work.folder_of(ctx["app_id"])
+    folder.mkdir(parents=True, exist_ok=True)
+    result = work._after(ctx["app_id"], job_id, "", "", "auto", run.Result(stopped="timeout"),
+                         folder, None, False, "playwright")
+    assert result["status"] == "unknown"
+    with db.session() as s:
+        assert not s.query(Task).filter_by(kind="apply").count()
+
+
+def test_ordinary_auto_retries_after_no_response(scenario):
+    from autoapply.agent import run, work
+    ctx, _ = scenario
+    with db.session() as s:
+        app = s.get(Application, ctx["app_id"])
+        app.drafts[-1].review_status = "superseded"
+        ctx.update(snapshot=r.signature(app), mode="auto", prior=True)
+        jid = app.job_id
+    approval.reserve((ctx["app_id"], ctx["snapshot"]["draft"], "superseded"), {})
+    folder = work.folder_of(ctx["app_id"])
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "journal.jsonl").write_text('{"kind":"sending"}\n')
+    result = work._after(ctx["app_id"], jid, "", "", "auto", run.Result(stopped="timeout"),
+                         folder, None, False, "playwright")
+    assert result["status"] == "pressed_no_answer"
+    assert state() is None
+    with db.session() as s:
+        assert s.query(Task).filter_by(kind="apply", status="queued").one().due_at
+
+
+def test_rejected_history_survives_fresh_context(scenario):
+    from autoapply.agent import work
+    ctx, clock = scenario
+    folder = work.folder_of(ctx["app_id"])
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "journal.jsonl"
+    path.write_text('{"kind":"sending"}\n')
+    approval.reserve((ctx["app_id"], ctx["snapshot"]["draft"], "approved"), {})
+    ctx.update(diagnostic=dict(click_seen=True, writes=[rejection()]))
+    assert r.finish()["status"] == "rejected"
+    clock[0] += timedelta(hours=2)
+    assert not take(ctx)
+    assert r.action(ctx["app_id"], state()["generation"], "continue")
+    db.reset_engine()
+    fresh = dict(app_id=ctx["app_id"])
+    token = r.current.set(fresh)
+    try:
+        assert take(fresh)
+        assert not r.history(folder, fresh["settled"])
+        with path.open("a") as f:
+            f.write('{"kind":"sending"}\n')
+        assert r.history(folder, fresh["settled"])
+    finally:
+        r.current.reset(token)
+
+
+def test_receipt_settles_and_notifies_once(scenario, monkeypatch):
+    from autoapply.agent import run, work
+    ctx, _ = scenario
+    sent = []
+    monkeypatch.setattr(work, "_sent", lambda *args: sent.append(args))
+    monkeypatch.setattr(work, "_sign_in_not_needed", lambda site: None)
+    with db.session() as s:
+        jid = s.get(Application, ctx["app_id"]).job_id
+    r.remember("network")
+    result = run.Result(outcome="submitted", record={"confirmation": dict(
+        words="Thank you for applying", url="https://example.invalid/apply", ties_to_posting="same posting")})
+    for _ in range(2):
+        work.settle(ctx["app_id"], jid, "", "", "send", result, work.folder_of(ctx["app_id"]))
+    assert len(sent) == 1
+    assert state() is None
+
+
+def test_wrong_posting_cannot_settle(scenario):
+    from autoapply.agent import run, work
+    ctx, _ = scenario
+    with db.session() as s:
+        jid = s.get(Application, ctx["app_id"]).job_id
+    r.remember("running")
+    result = run.Result(outcome="submitted", record={"confirmation": dict(
+        words="Received", url="https://example.invalid/jobs/other", ties_to_posting="different position")})
+    work.settle(ctx["app_id"], jid, "", "", "send", result, work.folder_of(ctx["app_id"]))
+    assert state()["phase"] == "unknown"
+
+
+def test_native_exposure_after_click(scenario, monkeypatch):
+    from autoapply.agent import verification, native_handoff, work
+    from autoapply import remote
+    from types import SimpleNamespace
+    ctx, _ = scenario
+    ctx.update(intent=True, diagnostic=dict(click_seen=True, writes=[rejection()]))
+    monkeypatch.setattr(remote, "announce", lambda w: None)
+    monkeypatch.setattr(verification, "probe", lambda _: (False, True, False))
+
+    def show(owner, *args):
+        owner.exposed = True
+        return "check_result"
+
+    monkeypatch.setattr(native_handoff.Owner, "tick", show)
+
+    class Writer:
+        folder = work.folder_of(ctx["app_id"])
+
+        def write(self, *args, **kw):
+            pass
+
+    page = SimpleNamespace(context=SimpleNamespace(_native_handoff=True), is_closed=lambda: False,
+                           wait_for_timeout=lambda ms: None)
+    assert verification.handoff(page, Writer().write, pressed=True) == "check_result"
+    assert r.finish()["status"] == "unknown"
+    assert state()["phase"] == "unknown"
+
+
+def test_card_and_detail_share_recovery(scenario):
+    from autoapply.api.main import list_todos, get_application, recovery_action
+    from fastapi import HTTPException
+    ctx, _ = scenario
+    r.remember("network")
+    card = next(t for t in list_todos() if t.get("recovery"))
+    data = get_application(ctx["app_id"])["recovery"]
+    assert data == card["recovery"]
+    payload = dict(command="pause", generation=data["generation"])
+    assert recovery_action(ctx["app_id"], payload)["ok"]
+    with pytest.raises(HTTPException) as conflict:
+        recovery_action(ctx["app_id"], payload)
+    assert conflict.value.status_code == 409
+    assert state()["phase"] == "paused"
+
+
+def test_success_clears_cards(scenario):
+    ctx, _ = scenario
+    r.remember("network")
+    lifecycle.move(ctx["app_id"], "submitted", source="site")
+    assert state() is None
+
+
+@pytest.mark.skipif(__import__("sys").platform != "win32", reason="Windows desktop ownership")
+def test_windows_desktop_isolation(monkeypatch):
+    import os
+    import runpy
+    from pathlib import Path
+
+    desktop = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts" / "windows_test_desktop.py"))
+    name = os.environ["AUTOAPPLY_TEST_DESKTOP"]
+    assert desktop["check_desktop"](name) == name
+    with pytest.raises(RuntimeError):
+        desktop["check_desktop"](name + "-other")
+    monkeypatch.setattr(desktop["win32service"], "OpenInputDesktop",
+                        lambda *args: desktop["win32service"].GetThreadDesktop(desktop["win32api"].GetCurrentThreadId()))
+    with pytest.raises(RuntimeError):
+        desktop["check_desktop"](name)
+
+
+@pytest.mark.skipif(__import__("sys").platform != "win32", reason="Windows foreground events")
+def test_brief_activation_between_checks():
+    import ctypes
+    import os
+    import time
+    from ctypes import wintypes
+    import win32con
+    import win32gui
+    from autoapply.agent.native_handoff import _ForegroundWatch
+
+    # Use an invisible window to exercise event delivery without moving keyboard focus.
+    window = win32gui.CreateWindow("STATIC", "", 0, 0, 0, 1, 1, 0, 0, 0, None)
+    try:
+        import win32process
+        import win32service
+        thread, pid = win32process.GetWindowThreadProcessId(window)
+        desktop = win32service.GetThreadDesktop(thread)
+        assert pid == os.getpid()
+        assert win32service.GetUserObjectInformation(desktop, win32con.UOI_NAME) == os.environ["AUTOAPPLY_TEST_DESKTOP"]
+        watch = _ForegroundWatch(os.getpid())
+        try:
+            assert not watch.active()
+            ctypes.windll.user32.NotifyWinEvent(win32con.EVENT_SYSTEM_FOREGROUND, wintypes.HWND(window), 0, 0)
+            until = time.monotonic() + 2
+            while not watch.active() and time.monotonic() < until:
+                time.sleep(0.01)
+            assert watch.active()
+            assert not win32gui.IsWindowVisible(window)
+        finally:
+            watch.close()
+    finally:
+        win32gui.DestroyWindow(window)
+
+
+@pytest.mark.skipif(__import__("sys").platform != "win32", reason="Windows desktop ownership")
+def test_chrome_stays_on_test_desktop_during_handoff():
+    import os
+    import win32api
+    import win32con
+    import win32gui
+    import win32process
+    import win32service
+
+    from autoapply.browser import find_chrome, show_window
+    from autoapply.nodriver_backend import open_page
+
+    pytest.importorskip("nodriver")
+    executable = find_chrome()
+    if not executable:
+        pytest.skip("Chrome or Edge is required")
+    expected = os.environ["AUTOAPPLY_TEST_DESKTOP"]
+
+    def desktop_name(desktop):
+        return win32service.GetUserObjectInformation(desktop, win32con.UOI_NAME)
+
+    def check_windows(pid):
+        desktops = set()
+
+        def visit(hwnd, _):
+            tid, owner = win32process.GetWindowThreadProcessId(hwnd)
+            if owner == pid and win32gui.IsWindowVisible(hwnd):
+                desktops.add(desktop_name(win32service.GetThreadDesktop(tid)))
+            return True
+
+        win32gui.EnumWindows(visit, None)
+        assert desktops == {expected}
+        assert expected != desktop_name(win32service.OpenInputDesktop(0, False, win32con.DESKTOP_READOBJECTS))
+
+    assert expected == desktop_name(win32service.GetThreadDesktop(win32api.GetCurrentThreadId()))
+    with open_page(None, headless=False, executable=executable, args=["--no-proxy-server"], away=True) as page:
+        pid = page.context.browser._process.pid
+        check_windows(pid)
+        assert show_window(page)
+        check_windows(pid)

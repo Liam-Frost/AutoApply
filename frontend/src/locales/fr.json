@@ -1,4 +1,18 @@
 {
+  "recovery": {
+    "next": "Prochain contrôle · {time}",
+    "pause": "Annuler l’attente",
+    "remind": "Me rappeler dans une heure",
+    "continue": "Reprendre la candidature",
+    "approved": "Brouillon approuvé",
+    "unapproved": "Aucun brouillon approuvé",
+    "backend": "Navigateur · {name}",
+    "later": "Prochain navigateur · {name}",
+    "unknown": "Échéance ou fuseau inconnu",
+    "help": "Consulter l’offre pour obtenir de l’aide",
+    "updated": "Reprise mise à jour",
+    "detail": "Voir la reprise"
+  },
   "time": {
     "today": "Aujourd’hui {time}",
     "yesterday": "Hier {time}",
@@ -2527,6 +2541,20 @@
     "noMatch": "Aucun contact correspondant"
   },
   "remote": {
+    "phase": {
+      "waiting": "Agent en pause. Ouvrez la fenêtre initiale.",
+      "show": "Ouverture en cours…",
+      "shown": "Si la fenêtre reste masquée, sélectionnez Chrome dans la barre des tâches.",
+      "unavailable": "Impossible d’afficher la fenêtre. Réessayez.",
+      "finish": "Reprise et vérification en cours…"
+    },
+    "takeControl": "Prendre la main",
+    "updated": "État actualisé",
+    "onlyVerify": "Terminez uniquement la vérification. Ne rechargez pas le formulaire et ne l’envoyez pas. Revenez ici pour vérifier le résultat.",
+    "showChrome": "Ouvrir Chrome en local",
+    "checkResult": "Terminer et vérifier le résultat",
+    "refreshStatus": "Actualiser l’état",
+    "noNative": "Fenêtre locale indisponible. Seul l’état est actualisé.",
     "window": "Fenêtre",
     "remoteWindow": "Fenêtre à distance",
     "back": "Retour",
@@ -2877,7 +2905,33 @@
       "coverLetter": "lettre de motivation",
       "handOver": "Après l’approbation : l’agent s’arrête à la dernière étape et vous envoyez",
       "agentSubmits": "Après l’approbation : l’agent envoie"
-    }
+    },
+    "pdfUpload": "Joindre la copie caviardée",
+    "pdfSkip": "Omettre la pièce jointe",
+    "pdfOther": "Choisir un autre document",
+    "pdfRedact": "Masquer cette zone",
+    "pdfPreview": "Extrait du document à vérifier",
+    "pdfChoose": "Choisir une action",
+    "pdfRemember": "Mémoriser pour ce site, cette version et ces champs",
+    "pdfKeep": "Garder cette zone visible",
+    "pdfReviewQuestion": "Masquer {field} à la page {page} ?",
+    "pdfUploadQuestion": "Joindre {file} après avoir masqué ces champs : {fields} ?",
+    "pdfFormat": "Le formulaire exige un document consultable ou signé.",
+    "pdfUnchecked": "Pages à vérifier : {pages}.",
+    "pdfMissing": "Champs introuvables : {fields}.",
+    "pdfFields": {
+      "student_id": "numéro étudiant",
+      "birthdate": "date de naissance",
+      "attendance_years": "années de fréquentation",
+      "graduation_date": "date du diplôme",
+      "image": "image intégrée"
+    },
+    "pdfConfirmAbsent": "J’ai vérifié l’original : les champs introuvables sont absents. Préparer la copie.",
+    "pdfCheckOriginal": "Vérifiez dans l’original {file} si ces champs sont présents : {fields}.",
+    "pdfUnreviewable": "La copie expurgée de {file} ne peut pas encore être préparée.",
+    "pdfPendingReview": "Pièce jointe PDF à vérifier",
+    "pdfReviewHow": "Vérifiez le document, puis choisissez une action sur sa ligne.",
+    "pdfRetryWhen": "Relancez la vérification après avoir remplacé le document."
   },
   "journal": {
     "title": "Activité de l’agent",

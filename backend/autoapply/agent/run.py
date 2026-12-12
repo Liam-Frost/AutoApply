@@ -39,11 +39,11 @@ BROWSERS = {"playwright": "the automated browser (a Chromium this program starts
             "nodriver": "the applicant's ordinary browser (a plain Chrome window driven from outside; a site sees an ordinary visitor)"}     # what the applicant said to the agent about this application, a line each (work.say)
 
 
-def snapshot_upload(folder: Path, path: str) -> str:
+def snapshot_upload(folder: Path, path: str, alias: str = "") -> str:
     """Keep the exact local bytes given to the browser, with the original filename."""
     source = Path(path)
     data = source.read_bytes()
-    target = folder / UPLOADS / hashlib.sha256(data).hexdigest() / source.name
+    target = folder / UPLOADS / hashlib.sha256(data).hexdigest() / (alias or source.name)
     if not target.is_file():
         target.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as output:
@@ -131,6 +131,15 @@ class Result:
     need: dict[str, str] = field(default_factory=dict)    # what the applicant is needed for, when not a sign-in (Desk.need)
 
 
+def approval_instructions(approved):
+    return ("Only the program handles draft, attachment and submission approval. Ignore previous review reminders. "
+            "Never ask, log or list these as open questions. Use ask with an actual control ref only. "
+            "In prepare mode report ready with all answers and files once complete, even for a rewritten resume. "
+            + ("The applicant subsequently approved this record. That resolves an earlier instruction to "
+               "wait before sending. Do not turn this authorization into a form question. "
+               "Report material changes or later instructions from the applicant." if approved else ""))
+
+
 class Desk:
     """What the agent has besides the browser: the applicant's side (accounts, questions) and its own notes."""
 
@@ -150,6 +159,8 @@ class Desk:
         self.human_seconds = 0.0
         self.upgrade_checkpoint = False
         self.sending_started = False
+        self.send_blocked = False
+        self.submission_observation = None
         self.password_attempted = False
         self.automatic_sign_in = False
         self.on_checkpoint = None
@@ -173,6 +184,16 @@ class Desk:
 
     # --- the journal ---------------------------------------------------------------------------------------------
     def write(self, kind: str, **what: Any) -> None:
+        from .. import verification_recovery as recovery
+        ctx = recovery.current.get()
+        if ctx:
+            if kind == "submission_diagnostic":
+                if what.get("state") == "observed":
+                    ctx["diagnostic"] = what
+                if what.get("state") == "listener_unavailable":
+                    ctx["missing"] = True
+            if kind == "handed" or (kind == "verification_handoff" and what.get("state") == "native_control"):
+                ctx["exposed"] = True
         with open(self.folder / "journal.jsonl", "a", encoding="utf-8") as f:
             f.write(self._clean(json.dumps({"at": datetime.now().isoformat(timespec="seconds"), "kind": kind, **what}, ensure_ascii=False, default=str)) + "\n")
             if kind == "sending":
@@ -205,11 +226,13 @@ class Desk:
         return out
 
     _COVER = """() => { const walk = (root) => { for (const e of root.querySelectorAll('*')) {
+        if (e.hasAttribute('data-aa-verification')) { e.dataset.aaOldVisibility=e.style.visibility; e.style.visibility='hidden'; }
         if (e.tagName === 'INPUT' && (e.getAttribute('type') || '').toLowerCase() === 'password') e.setAttribute('data-aa-secret', '');
         else if (e.hasAttribute && e.hasAttribute('data-aa-secret') && !e.hasAttribute('data-aa-covered')) { e.setAttribute('data-aa-covered', e.style.webkitTextSecurity || ''); e.style.webkitTextSecurity = 'disc'; }
         if (e.shadowRoot) walk(e.shadowRoot);
         if (e.tagName === 'IFRAME') { try { if (e.contentDocument) walk(e.contentDocument); } catch (err) {} } } }; walk(document); }"""
     _UNCOVER = """() => { const walk = (root) => { for (const e of root.querySelectorAll('*')) {
+        if (e.hasAttribute('data-aa-old-visibility')) { e.style.visibility=e.dataset.aaOldVisibility; delete e.dataset.aaOldVisibility; }
         if (e.hasAttribute && e.hasAttribute('data-aa-covered')) { e.style.webkitTextSecurity = e.getAttribute('data-aa-covered'); e.removeAttribute('data-aa-covered'); }
         if (e.shadowRoot) walk(e.shadowRoot);
         if (e.tagName === 'IFRAME') { try { if (e.contentDocument) walk(e.contentDocument); } catch (err) {} } } }; walk(document); }"""
@@ -265,8 +288,44 @@ class Desk:
 
         def kept(t: llm.Tool) -> llm.Tool:
             def run(**kw: Any) -> Any:
+                if getattr(self.hands.page, "_verification_private", False) and t.name not in ("log", "report"):
+                    raise ValueError("Verification incomplete. Stop and report without another action.")
+                if self.mode == "verify" and t.name not in ("read", "look", "controls", "log", "report", "wait", "tabs", "mail", "scroll"):
+                    raise ValueError("Verification is read-only. Report the available evidence.")
+                if self.send_blocked and t.name not in ("log", "report", "look", "read", "controls", "wait", "tabs"):
+                    raise ValueError("The send is blocked. Report the change that needs review.")
                 if self.on_checkpoint is not None and not self.on_checkpoint(t.name):
                     raise RuntimeError("This worker no longer owns the task")
+                if (not self.sending_started and not self.send_blocked and self.mode in ("prepare", "auto", "send", "hand_over")
+                        and t.name not in ("log", "wait", "report", "mail", "done")):
+                    from . import verification
+                    state = verification.probe(self.hands.page)
+                    if state and state[0]:
+                        start = time.monotonic()
+                        try:
+                            result = verification.handoff(self.hands.page, self.write, pressed=False,
+                                                          checkpoint=self.on_checkpoint)
+                        finally:
+                            self.human_seconds += time.monotonic() - start
+                        if result != "recheck":
+                            self.send_blocked = True
+                        raise ValueError("Verification handoff ended: " + result + ". Read the page again. Do not replay the action.")
+                if self.sending_started and self.mode in ("send", "auto") and t.name not in ("read", "look", "controls", "log", "report", "wait", "tabs"):
+                    from . import approval, work
+                    self.send_blocked = True
+                    if t.name != "click" or kw.get("double") or len(self._said()) != self.before_send:
+                        raise ValueError("Use one click after sending. Check any new applicant instruction.")
+                    try:
+                        approval.reserve(work._initial_draft.get(), self.hands.uploaded, page=self.hands.page)
+                    except ValueError:
+                        self.write("submission_diagnostic", state="local_block")
+                        raise
+                if self.sending_started and t.name == "click" and self.submission_observation is None:
+                    from .submission import Observation
+                    self.submission_observation = Observation(self.hands.page, self.write)
+                    self.submission_observation.checkpoint = self.on_checkpoint
+                    self.submission_observation.start()
+                    self.hands.final_observation = self.submission_observation
                 if self.on_checkpoint is not None and not self.sending_started:
                     from .. import db, tasks
                     if tasks.retiring() or db.get_setting("runtime.upgrade_requested"):
@@ -308,7 +367,18 @@ class Desk:
             return "The required cover letter is pending. Do not submit."
         if self.mode in ("prepare", "hand_over", "verify"):
             return "This run does not send the application (see Mode). Do not press it."
+        from . import approval, work
+
+        if self.asked:
+            return "A required question remains open. Do not submit."
+        try:
+            approval.reserve(work._initial_draft.get(), self.hands.uploaded)
+        except ValueError:
+            self.send_blocked = True
+            self.write("submission_diagnostic", state="local_block")
+            raise
         self.sending_started = True
+        self.before_send = self.heard
         self.write("sending", button=str(button)[:120], url=self.hands.page.url)
         return "noted. Press it now, then report what the site answers."
 
@@ -366,6 +436,12 @@ class Desk:
         return brief.about(about) or f"nothing is written down about {about!r}."
 
     # --- the applicant ---------------------------------------------------------------------------------------------
+    def _approval_message(self):
+        if self.mode == "send":
+            return "This version already has submission approval. Check for changes before sending."
+        return ("The program handles approval. No question was created. Follow Mode. "
+                "For review, finish the form and report ready with the complete record.")
+
     def _still_open(self) -> list[dict[str, Any]]:
         """What earlier runs of this application asked (questions.json) and the applicant has not answered since."""
         try:
@@ -373,10 +449,71 @@ class Desk:
         except (OSError, ValueError):
             return []
         answered = {" ".join(str(k).split()).lower() for k in self.answers}
+        from .work import submission_question
         return [q for q in kept if isinstance(q, dict) and str(q.get("question") or "").strip()
-                and " ".join(str(q["question"]).split()).lower() not in answered]
+                and " ".join(str(q["question"]).split()).lower() not in answered
+                and not (self.mode == "send" and not (q.get("origin") or q.get("options") or q.get("pdf"))
+                         and submission_question(q["question"]))]
 
     def ask(self, question: str, about: str = "applicant", options: list[str] | None = None, why: str = "", suggest: str = "") -> str:
+        from .work import legacy_permission
+        if legacy_permission(question):
+            return self._approval_message()
+        return self._question(question, about, options, why, suggest, "fact")
+
+    def ask_field(self, question="", ref="", about="applicant", options=None, why="", suggest=""):
+        """Use the site's own label and choices. Model text cannot create an arbitrary required field."""
+        if not ref:
+            for key, label in self.FACTS.items():
+                if question == label:
+                    return self.ask_fact(key)
+            return self._approval_message() + " For an actual form field, call controls and supply its ref."
+        self.hands.controls()
+        line = self.hands._seen.get(str(ref), "")
+        parts = line.split(" ", 2)
+        if len(parts) != 3 or parts[1] not in ("text", "textbox", "radio", "checkbox", "select", "textarea", "combobox",
+                                              "email", "number", "date", "tel", "url", "search", "spinbutton", "switch"):
+            return "Use the current input's ref from controls. No question recorded."
+        decoder = json.JSONDecoder()
+        label, end = decoder.raw_decode(parts[2])
+        if not label.strip():
+            return "No field label. Use a supported applicant fact or report a site issue."
+        tail = parts[2][end:]
+        choices = decoder.raw_decode(tail.split(" options=", 1)[1])[0] if " options=" in tail else []
+        if parts[1] == "radio":
+            group = self.hands.page.evaluate("""ref => {
+                const input = document.querySelector('[data-aa="' + ref + '"]');
+                const root = input?.closest('fieldset,[role=radiogroup]');
+                if (!root) return null;
+                const title = root.querySelector('legend')?.innerText || root.getAttribute('aria-label') ||
+                    document.getElementById(root.getAttribute('aria-labelledby'))?.innerText;
+                const choices = [...root.querySelectorAll('input[type=radio],[role=radio]')]
+                    .filter(e => e.name === input.name)
+                    .map(e => e.labels?.[0]?.innerText || e.getAttribute('aria-label') || e.innerText);
+                return title && choices.length > 1 && choices.every(Boolean) ? [title, choices] : null;
+            }""", str(ref))
+            if not group:
+                return "Cannot identify the radio group. Report the missing field context, never assume consent."
+            label, choices = group
+        if parts[1] == "checkbox":
+            choices = ["Yes", "No"]
+        return self._question(label, about, choices, why, suggest, "field")
+
+    FACTS = {"start_date": "When can you start?", "work_authorization": "What is your work authorization?",
+             "salary": "What are your salary expectations?", "relocation": "Are you willing to relocate?"}
+
+    def ask_fact(self, fact):
+        if fact not in self.FACTS:
+            return self._approval_message()
+        return self._question(self.FACTS[fact], "job", [], "", "", "fact")
+
+    def material_choice(self, files):
+        choices = sorted(set(files) & self.hands.files.keys())
+        if len(choices) < 2:
+            return "Choose between at least two available filenames. For approval follow Mode."
+        return self._question("Which file should be used? " + " / ".join(choices), "job", choices, "", "", "material")
+
+    def _question(self, question, about, options, why, suggest, origin):
         q = " ".join(str(question).split())
         for known, answer in self.answers.items():
             if " ".join(known.split()).lower() == q.lower():
@@ -385,7 +522,7 @@ class Desk:
             return ("This question is already on the record for the applicant, and not answered yet. Leave what it is for as it is, go on with everything else, "
                     "and list it as open in your report. Do not send the application while it is open.")
         self.asked.append({"question": q, "about": "job" if str(about).lower().startswith("job") else "applicant", "options": [str(o) for o in (options or [])], "why": str(why)[:400],
-                           "suggest": " ".join(str(suggest).split())[:400]})
+                           "origin": origin, "suggest": " ".join(str(suggest).split())[:400]})
         (self.folder / "questions.json").write_text(json.dumps(self.asked, ensure_ascii=False, indent=1), encoding="utf-8")
         self.write("ask", question=q, about=about)
         return ("The question is on the record for the applicant; there is no answer yet. Leave what it is for as it is (empty, or the form's own default), "
@@ -602,6 +739,8 @@ class Desk:
         unknown = [f for f in files if f not in self.hands.files]
         if unknown:
             raise ValueError(f"not among the files: {', '.join(repr(f) for f in unknown)} (there are: {', '.join(repr(f) for f in self.hands.files) or 'none'})")
+        for file in files:
+            self.check_attachment(file)
         got = self.mail_out(str(to), str(cc), str(subject), str(body), {f: self.hands.files[f] for f in files})
         self.mailed = dict(got)
         self.write("mailed", id=got.get("id"), to=str(to)[:300], subject=str(subject)[:300], files=files, sent=bool(got.get("sent")))
@@ -609,6 +748,129 @@ class Desk:
             return "The e-mail has been sent from the applicant's mailbox and is on record with the application. This run is over: stop here, no report is needed."
         return ("The e-mail is on record and with the applicant, who looks at it and sends it" + (f" ({got['why']})" if got.get("why") else "")
                 + ". This run is over: stop here, no report is needed.")
+
+    def _pdf_requirement(self, file):
+        from .pdf_redaction import requirement_path
+        return requirement_path(self.folder, file)
+
+    def check_attachment(self, file):
+        """Validate the current source, requested fields and output immediately before use."""
+        from . import pdf_redaction as pdf
+
+        if self._pdf_requirement(file).exists():
+            raise ValueError("This source requires redaction for this application. Select its verified copy.")
+        path = Path(self.hands.files[file])
+        if path.parent != self.folder / "redacted":
+            return
+        meta = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
+        requirement = json.loads(self._pdf_requirement(meta["source"]).read_text(encoding="utf-8"))
+        if (requirement.get("allowed") != file or requirement["fields"] != meta["fields"]
+                or pdf.digest(Path(self.hands.files[meta["source"]]).read_bytes()) != meta["version"]
+                or pdf.digest(path.read_bytes()) != meta["output"]):
+            raise ValueError("This redacted attachment changed or is no longer approved. Inspect the current file.")
+
+    def _pdf_question(self, question, options, scope="", preview="", chosen=None, **display):
+        question = " ".join(question.split())
+        for known, answer in self.answers.items():
+            if " ".join(known.split()).lower() == question.lower():
+                return answer if answer in options else "pending"
+        if scope:
+            from .. import db
+            saved = db.get_setting("pdf.choice." + scope)
+            if saved in options:
+                return saved
+        if chosen in options:
+            return chosen
+        if not any(q["question"] == question for q in self.asked):
+            self._question(question, "job", options, "", "", "pdf")
+            self.asked[-1]["pdf"] = {"scope": scope, "preview": preview, **display}
+            (self.folder / "questions.json").write_text(json.dumps(self.asked, ensure_ascii=False), encoding="utf-8")
+        return "pending"
+
+    def inspect_pdf(self, file, fields, optional, image_copy_allowed, upload_chosen):
+        from . import pdf_redaction as pdf
+        import base64
+
+        self._pdf_plan = None
+        source = self.hands.files[file]
+        requirement = self._pdf_requirement(file)
+        requirement.parent.mkdir(exist_ok=True)
+        pdf.atomic_write(requirement, json.dumps({"fields": sorted(set(fields))}).encode())
+        info = pdf.process(source, fields)
+        scope = ", ".join(info["fields"])
+        version = info["version"]
+        blocked = not image_copy_allowed or bool(info["unchecked_pages"])
+        decision = "Upload redacted copy"
+        if blocked or optional or info["missing"]:
+            options = ["Choose another document"] if blocked else [decision]
+            if optional:
+                options.append("Skip attachment")
+            reason = "Image copies are not accepted. " if not image_copy_allowed else ""
+            if info["unchecked_pages"]:
+                reason += f"Unchecked pages: {info['unchecked_pages']}. "
+            if info["missing"]:
+                reason += f"Fields not located: {', '.join(info['missing'])}. "
+            question = f"Provide {file[:75]} with {scope} removed? [{version[:12]}]"
+            preference = pdf.digest(json.dumps([self.home or self.site, version, scope]).encode())
+            if info["missing"] and not blocked:
+                question = "Confirm after checking the original: " + question
+                options = ["Confirm absent and continue", "Choose another document"]
+                if optional:
+                    options.append("Skip attachment")
+            decision = self._pdf_question(reason + question, options, "" if blocked or info["missing"] else preference,
+                                          chosen=decision if upload_chosen and not blocked and not info["missing"] else None,
+                                          file=file, fields=info["fields"], pages=info["unchecked_pages"],
+                                          missing=info["missing"], image_allowed=image_copy_allowed)
+        if decision == "Confirm absent and continue":
+            decision = "Upload redacted copy"
+        kept = []
+        if decision == "Upload redacted copy" and not blocked:
+            for hit in info["regions"]:
+                if hit["review"]:
+                    question = f"Redact the highlighted {hit['field']} on page {hit['page']}? [{hit['id']}]"
+                    crop = pdf.process(source, fields, version, [hit["id"]], preview=True)
+                    options = ["Redact region", "Choose another document"]
+                    if optional:
+                        options.append("Skip attachment")
+                    if hit.get("repeated") or hit["field"] == "image":
+                        options.append("Keep region")
+                    answer = self._pdf_question(question, options,
+                                                preview=base64.b64encode(crop).decode("ascii"),
+                                                field=hit["field"], page=hit["page"])
+                    if answer == "Keep region":
+                        kept.append(hit["id"])
+                    elif answer in ("Choose another document", "Skip attachment"):
+                        decision = answer
+                        break
+                    elif answer != "Redact region":
+                        decision = answer
+        ready = decision == "Upload redacted copy" and not blocked
+        if ready:
+            self._pdf_plan = (file, version, info["fields"])
+            self._pdf_kept = kept
+            self._pdf_absent = info["missing"]
+            info["regions"] = [h for h in info["regions"] if h["id"] not in kept]
+        return json.dumps({**info, "decision": decision, "ready": ready})
+
+    def redact_pdf(self, file, version, fields, regions):
+        from . import pdf_redaction as pdf
+
+        if getattr(self, "_pdf_plan", None) != (file, version, sorted(set(fields))):
+            raise ValueError("Inspect this file and resolve the attachment choice first.")
+        data = pdf.process(self.hands.files[file], fields, version, regions, kept=self._pdf_kept,
+                           confirmed_absent=self._pdf_absent)
+        name = f"Redacted-{pdf.digest(data)[:16]}.pdf"
+        folder = self.folder / "redacted"
+        folder.mkdir(exist_ok=True)
+        target = folder / name
+        if name in self.hands.files and Path(self.hands.files[name]) != target:
+            raise ValueError("Output filename conflicts with another application file.")
+        pdf.atomic_write(target, data)
+        meta = {"source": file, "version": version, "output": pdf.digest(data), "fields": sorted(set(fields))}
+        pdf.atomic_write(target.with_suffix(".json"), json.dumps(meta).encode())
+        pdf.atomic_write(self._pdf_requirement(file), json.dumps({"fields": sorted(set(fields)), "allowed": name}).encode())
+        self.hands.files[name] = str(target)
+        return f"Verified image PDF: upload {name!r} for this field."
 
     def make_file(self, name: str, parts: list[dict[str, Any]]) -> str:
         """One PDF out of the applicant's files: several in a row, some pages of one, or one under another name. Only
@@ -634,6 +896,7 @@ class Desk:
             file = str((part or {}).get("file") or "")
             if file not in self.hands.files:
                 raise ValueError(f"{file!r} is not one of the files ({', '.join(repr(f) for f in self.hands.files) or 'there are none'})")
+            self.check_attachment(file)
             path = Path(self.hands.files[file])
             kind = path.suffix.lower()
             if kind == ".pdf":
@@ -692,6 +955,8 @@ class Desk:
     def tailor_resume(self, instructions: str = "") -> str:
         """Have the applicant's résumé rewritten for this posting (the program's own writer: within what the applicant's
         settings allow, checked against the original) and add it to the files that may be uploaded."""
+        if self.mode in ("verify", "send"):
+            return "Use only the reviewed files. Report a material change if a new resume is required."
         from .. import db, tailor
         from ..models import Job
 
@@ -902,6 +1167,14 @@ class Desk:
     # --- the browser -----------------------------------------------------------------------------------------------
     def change_browser(self, why: str) -> str:
         from .. import browser, db
+        from ..verification_recovery import current
+        ctx = current.get()
+        if ctx and (ctx.get("pinned") or re.search(
+                r"automation (?:is )?(?:not allowed|prohibited|forbidden)|automated (?:access|browsers?) (?:is |are )?(?:not (?:allowed|supported)|prohibited|forbidden)",
+                why, re.I)):
+            ctx["handoff"] = "repeat"
+            self.send_blocked = True
+            return "Browser changes are disabled for this application. Stop and report."
 
         now = browser.in_use()[0] or "playwright"
         other = "playwright" if now == "nodriver" else "nodriver"
@@ -967,14 +1240,20 @@ class Desk:
                open: list[str] | None = None, confirmation: dict[str, Any] | None = None, sent: bool = False, not_sent: str = "") -> str:  # noqa: A002
         if outcome not in OUTCOMES:
             raise ValueError(f"outcome is one of {OUTCOMES}")
-        if outcome == "needs_you" and self._try_saved_sign_in():
+        private = getattr(self.hands.page, "_verification_private", False)
+        if private:
+            outcome, confirmation, sent, not_sent = "needs_you", None, False, ""
+            answers, files, open = [], [], []
+            from ..say import say as T
+            summary = T("server.remote.verifyOnly" if self.sending_started else "server.remote.verifyBefore")
+        if not private and not self.send_blocked and outcome == "needs_you" and self._try_saved_sign_in():
             return "The program tried the saved sign-in. Read the page again before reporting or handing it over."
         if outcome == "needs_you" and self.automatic_sign_in and self.waiting:
             summary = self.waiting
         if outcome == "submitted" and not (confirmation and str(confirmation.get('words') or '').strip() and str(confirmation.get('ties_to_posting') or '').strip()):
             raise ValueError("an application that went out is reported with its confirmation: the page's own words, its address, and what ties it to this posting")
         try:
-            at = str(self.hands.page.url)
+            at = "" if private else str(self.hands.page.url)
         except Exception:  # noqa: BLE001
             at = ""
         shot = ""
@@ -987,9 +1266,11 @@ class Desk:
         self.reported = {"outcome": outcome, "summary": str(summary)[:3000], "url": at, "answers": list(answers or []), "files": list(files or []), "open": [str(x) for x in (open or [])],
                          "confirmation": dict(confirmation or {}), "sent": bool(sent or outcome == "submitted"), "asked": list(self.asked),
                          "at": datetime.now().isoformat(timespec="seconds"), "mode": self.mode}
+        if self.send_blocked and not self.sending_started:
+            self.reported["review_change"] = True
         (self.folder / "record.json").write_text(json.dumps(self.reported, ensure_ascii=False, indent=1), encoding="utf-8")
         self.reported["not_sent"], self.reported["shot"] = str(not_sent)[:600], shot
-        if outcome == "submitted":
+        if outcome in ("submitted", "ready", "needs_you"):
             self.reported["material_snapshots"] = [
                 {"name": str(f.get("file") or ""), "slot": str(f.get("field") or "")[:200],
                  "upload": Path(self.hands.uploaded[f["file"]]).relative_to(self.folder / UPLOADS).as_posix()
@@ -1019,15 +1300,18 @@ class Desk:
             llm.Tool("note", "Write down something that is true of this site for whoever applies here next. `about`: a recruiting system's name (workday, greenhouse ...) when it is "
                              "true of that system on every employer's site; empty for this site.", spec(["text"], text=s, about=s), self.note),
             llm.Tool("notes", "Read what is written down about a recruiting system.", spec(["about"], about=s), self.notes),
-            llm.Tool("ask", "Put a question to the applicant: something the form needs and you were not given. One call for each thing the form asks - each box, each "
+            llm.Tool("ask_applicant_fact", "A missing fact needed to fill this form. Never for review or approval.",
+                     spec(["fact"], fact={"type": "string", "enum": list(self.FACTS)}), self.ask_fact),
+            llm.Tool("request_material_choice", "Choose between existing files for one slot. Never ask for approval.",
+                     spec(["files"], files=arr), self.material_choice),
+            llm.Tool("ask", "Use the current field ref from controls. The program reads its label and options. One call for each thing the form asks - each box, each "
                             "list, each row of a grid: it becomes one line on their page that they answer with one choice or one entry, and an answer is kept under its "
                             "question for the applications after this one. A section with five skills, each with a list for years and a list for level, is ten calls, "
-                            "not one question that describes the section. `question`: what that one control asks, with what it belongs to (\"Years of experience: C# "
-                            "and .NET\"), in the applicant's language. `options`: that control's own choices, exactly as the form has them - they get a list to pick "
-                            "from. `suggest`: what you would enter from what you know of them, when you have a basis (one of the options, where there are options); "
+                            "not one question that describes the section. Never ask about internal approval. "
+                            "Only suggest a value supported by the applicant's information; "
                             "they see it as your suggestion and can take it with one press. `why`: where the form asks it, and what your suggestion rests on. "
                             "`about`: 'applicant' when it is about them in general, 'job' when it is about this job only.",
-                     spec(["question"], question=s, about=s, options=arr, why=s, suggest=s), self.ask),
+                     spec(["ref"], ref=s, about=s, why=s, suggest=s), self.ask_field),
             llm.Tool("answered", "The applicant answered a question you asked in this run by speaking to you while you worked: close it. `question`: as you asked it; "
                                  "`answer`: what they said.", spec(["question", "answer"], question=s, answer=s), self.answered),
             llm.Tool("account", "What the program has on record for this site: the login name, whether a password is stored.", spec(), self.account),
@@ -1050,6 +1334,8 @@ class Desk:
                                           "language, signed with their name; `files`: what to attach, by the names of the files (make_file first when the posting wants "
                                           "one document or a file name of its own). Ends this run. You never open a webmail site for this.",
                      spec(["to", "subject", "body"], to=s, subject=s, body=s, files=arr, cc=s), self.email_application),
+            llm.Tool("inspect_pdf", "For any PDF requiring redaction, inspect before upload. Supported fields: student_id, birthdate, graduation_date, attendance_years. Set optional from the form, image_copy_allowed false if searchable or signed originals are required, upload_chosen true only with a matching applicant choice for a redacted copy. Respect pending or skipped decisions. Never substitute the original.", spec(["file","fields","optional","image_copy_allowed","upload_chosen"], file=s, fields=arr, optional=b, image_copy_allowed=b, upload_chosen=b), self.inspect_pdf),
+            llm.Tool("redact_pdf", "After inspect_pdf reports ready, provide its file, version, fields and all approved region IDs. Upload the verified output by name.", spec(["file","version","fields","regions"], file=s, version=s, fields=arr, regions=arr), self.redact_pdf),
             llm.Tool("make_file", "Make one PDF out of the applicant's files, when a posting or a form wants them in another shape than you were given them: several "
                                   "put together in the order you give (\"résumé, cover letter and transcript as one document\"), some pages of one, or one under "
                                   "another file name (\"name the file Lastname_Firstname.pdf\"). `parts`: the files in order, each {file, pages} - `pages` like "
@@ -1162,10 +1448,14 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
 
     site = brief.site_key(posting.url)
     hands = Hands(page, files=applicant.files, shots=folder / "shots")
-    hands.snapshot_upload = lambda path: snapshot_upload(folder, path)
+    previous = getattr(page, "_review_uploads", None)
+    if mode == "send" and previous:
+        hands.uploaded.update(previous)
+    hands.snapshot_upload = lambda path, alias="": snapshot_upload(folder, path, alias)
     from urllib.parse import urlparse as _urlparse
 
     desk = Desk(folder, hands, site=site, mode=mode, login=applicant.login, answers=answers, job_id=job_id, home=_urlparse(posting.url).hostname or "", on_hand=on_hand, heard=heard)
+    hands.check_attachment = desk.check_attachment
     desk.on_checkpoint = on_checkpoint
     desk.card, desk.changed_browser, desk.mail_out = card, changed_browser, mail_out
     desk.email_delivery = email_delivery
@@ -1191,25 +1481,47 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
     goal = brief.goal(posting, applicant, mode=mode, site_notes=known, systems=systems, journal="\n\n".join(x for x in (journal_text(folder), scene_text(folder)) if x),
                       record=record, answers=answers, browser=where,
                       account=desk.account(), budget=f"About {budget.steps} tool calls and {int(budget.seconds // 60)} minutes for this run. Log where you are before it runs out.")
+    goal += "\n" + approval_instructions(mode == "send" and record and record.get("approved_by_the_applicant"))
     (folder / "brief.md").write_text(goal, encoding="utf-8")
     desk.write("run", mode=mode, url=posting.url)
     began, res = time.monotonic(), Result()
     navigation_limit = min(60.0, budget.seconds)
     try:
-        page.goto(posting.url, wait_until="domcontentloaded", timeout=int(navigation_limit * 1000))
+        if previous is None or mode != "send":
+            response = page.goto(posting.url, wait_until="domcontentloaded", timeout=int(navigation_limit * 1000))
+            from .. import verification_recovery as recovery
+            ctx = recovery.current.get()
+            if ctx and mode != "verify" and getattr(response, "status", None) in (429, 502, 503, 504):
+                ctx.update(network=True, retry_after=recovery.retry_seconds(getattr(response, "headers", {})))
+                return res
     except Exception as e:  # noqa: BLE001 - the agent sees what the window shows and decides
         from ..errors import SiteDown, unreachable
         if (unreachable(e) or type(e).__name__ == "TimeoutError") and str(page.url or "") in ("", "about:blank", "chrome-error://chromewebdata/"):
+            from ..verification_recovery import current
+            if current.get():
+                current.get()["network"] = True
             raise SiteDown(f"{posting.url}: {type(e).__name__}") from e
         desk.write("log", text=f"(the program could not open the posting's address by itself: {type(e).__name__})")
     navigation = time.monotonic() - began
+    from ..verification_recovery import current
+    if (current.get() or {}).get("check"):
+        from . import verification
+        for i in range(5):
+            if i:
+                page.wait_for_timeout(500)
+            if verification.probe(page) != (False, True, False):
+                current.get()["handoff"] = "repeat"
+                return res
     try:
         out = llm.agent(goal, desk.guard(hands.tools() + desk.tools()), system=brief.manual(), kind="apply", on_step=desk.step, budget=budget)
         res.stopped, res.steps, res.said = out.stopped or "end_turn", len(out.steps), (out.final_text or "")[:2000]
         res.usage = dict(out.budget or {})
     except llm.LLMError as e:
         res.stopped = f"{type(e).__name__}: {str(e)[:300]}"
-    if res.steps:
+    finally:
+        if desk.submission_observation:
+            desk.submission_observation.finish()
+    if res.steps and not getattr(hands.page, "_verification_private", False):
         _keep_scene(folder, hands, desk)
     res.need = dict(desk.need)
     if desk.mailed:
@@ -1236,6 +1548,8 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
     active = max(0, elapsed - desk.human_seconds - max(0, navigation - navigation_limit))
     res.seconds = round(min(budget.seconds, active), 1)
     res.usage.update(navigation_seconds=round(navigation, 1), human_seconds=round(desk.human_seconds, 1), elapsed_seconds=round(time.monotonic() - began, 1))
+    if mode == "prepare" and res.outcome == "ready" and hands.page is page:
+        page._review_uploads = dict(hands.uploaded)
     return res
 
 

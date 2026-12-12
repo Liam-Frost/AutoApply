@@ -55,6 +55,8 @@ class Window:
         self.title, self.purpose, self.tenant = title, purpose, tenant
         self.created = time.time()
         self.context = page.context if page is not None else None      # None: a real window on a virtual screen
+        self.verification_page = page if purpose == "verification" else None
+        self.native = False
         self.tab = -1                               # which page of the context is shown: -1 the newest (a sign-in pop-up)
         self.inputs: deque[dict[str, Any]] = deque(maxlen=2000)
         self.cond = threading.Condition()
@@ -97,6 +99,8 @@ class Window:
     # --- the side of the page (only the thread that owns it) ---
 
     def page(self) -> Any | None:
+        if self.verification_page is not None:
+            return None if self.verification_page.is_closed() else self.verification_page
         if self.context is None:
             return None
         try:
@@ -129,6 +133,8 @@ class Window:
             shot = page.screenshot(type="jpeg", quality=60, timeout=4000, animations="disabled", caret="initial")
             pages = [p for p in self.context.pages if not p.is_closed()]
             state = {"url": page.url, "title": page.title()[:120], "tabs": [{"i": i, "title": (p.title() or p.url)[:60], "on": p is page} for i, p in enumerate(pages)]}
+            if self.verification_page is not None:
+                state = {"url": "", "title": self.title, "tabs": []}
         except Exception as e:  # noqa: BLE001 - between two pages
             log.debug("no picture this time (%s)", type(e).__name__)
             self.shot = now
@@ -142,6 +148,36 @@ class Window:
     def _do(self, page: Any, e: dict[str, Any]) -> None:
         kind = e.get("t")
         x, y = _coord(e.get("x"), VIEWPORT["width"]), _coord(e.get("y"), VIEWPORT["height"])
+        if self.verification_page is not None:
+            if kind == "close":
+                self.closed = True
+                self.inputs.clear()
+                return
+            if kind not in ("down", "up", "move", "wheel", "text", "key"):
+                return
+            width, height = page.evaluate("()=>[innerWidth,innerHeight]")
+            x, y = x * width / VIEWPORT["width"], y * height / VIEWPORT["height"]
+            if kind != "wheel" and not page.evaluate("""args=>{
+                const [x,y,keyboard]=args;
+                const el=keyboard?document.activeElement:document.elementFromPoint(x,y);
+                const frame=el?.closest('iframe');
+                if(frame){
+                    if(!/captcha|turnstile|challenge|human verification/i.test(frame.title+' '+frame.src))return false;
+                    frame.setAttribute('data-aa-verification','');
+                    if(keyboard && frame.contentDocument){
+                        const field=frame.contentDocument.activeElement;
+                        if(!field?.matches('input,textarea'))return false;
+                        field.setAttribute('data-aa-secret','');
+                    }
+                    return true;
+                }
+                const button=el?.closest('button,[role=button],[role=checkbox],input');
+                if(!button||keyboard||button.type==='submit')return false;
+                const label=button.innerText||button.getAttribute('aria-label')||button.labels?.[0]?.innerText||'';
+                return !/submit|apply/i.test(label) && !args.slice(3,5).some(t=>label.includes(t))
+                    && (/verify|captcha|not a robot|human|vérifi/i.test(label)||label.includes(args[5]));
+            }""", [x,y,kind in ("key","text"),T("server.remote.submitLabel"),T("server.remote.applyLabel"),T("server.remote.verifyLabel")]):
+                return
         if kind == "click":
             page.mouse.click(x, y, button="right" if e.get("button") == "right" else "left", click_count=2 if e.get("count") == 2 else 1)
         elif kind == "move":
@@ -272,4 +308,4 @@ def get(window_id: str) -> Window | None:
 
 def windows() -> list[dict[str, Any]]:
     with _lock:
-        return [w.describe() for w in sorted(_windows.values(), key=lambda w: w.created)]
+        return [w.describe() for w in sorted(_windows.values(), key=lambda w: w.created) if not w.native]

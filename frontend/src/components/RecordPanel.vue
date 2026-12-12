@@ -6,6 +6,7 @@ import { t as T } from '../i18n/catalog'
 import { computed, nextTick, ref } from 'vue'
 import { api } from '../api'
 import CardHead from './CardHead.vue'
+import PdfAnswer from './PdfAnswer.vue'
 import IconButton from './IconButton.vue'
 import SectionHead from './SectionHead.vue'
 import Status from './Status.vue'
@@ -13,6 +14,22 @@ import Trunc from './Trunc.vue'
 import { decisions, toDecide } from '../draftsum'
 import { ask, run, toast } from '../ui'
 
+function questionText(a) {
+  const pdf = a.pdf
+  if (!pdf) return a.label
+  const fields = (items) => items.map((key) => T('record.pdfFields.' + key)).join(', ')
+  if (pdf.page) return T('record.pdfReviewQuestion', { page: pdf.page, field: fields([pdf.field]) })
+  if (a.options.includes('Confirm absent and continue')) {
+    return T('record.pdfCheckOriginal', { file: pdf.file, fields: fields(pdf.missing) })
+  }
+  const parts = [pdf.image_allowed && !pdf.pages.length
+    ? T('record.pdfUploadQuestion', { file: pdf.file, fields: fields(pdf.fields) })
+    : T('record.pdfUnreviewable', { file: pdf.file })]
+  if (!pdf.image_allowed) parts.push(T('record.pdfFormat'))
+  if (pdf.pages.length) parts.push(T('record.pdfUnchecked', { pages: pdf.pages.join(', ') }))
+  if (pdf.missing.length) parts.push(T('record.pdfMissing', { fields: fields(pdf.missing) }))
+  return parts.join(' ')
+}
 const props = defineProps({ d: { type: Object, required: true } })
 const emit = defineEmits(['update', 'reload'])
 const editing = ref(null)
@@ -36,7 +53,11 @@ const isUnresolved = (a) => props.d.unresolved.some((u) => u.id === a.id)
 const SURE = { high: ['record.sure.high', 'ok'], medium: ['record.sure.medium', 'warn'], low: ['record.sure.low', 'bad'] }
 
 // What needs a decision, before the table of everything (draftsum.js); each line leads to its row.
-const toLook = computed(() => (pending.value ? decisions(props.d) : []))
+const onlyPdfReview = computed(() => props.d.unresolved.length > 0 && props.d.unresolved.every((row) => row.pdf))
+const toLook = computed(() => pending.value ? decisions({
+  ...props.d,
+  unresolved: props.d.unresolved.map((row) => row.pdf ? { ...row, label: questionText(row) } : row),
+}) : [])
 const lit = ref('')
 const lineOf = (g) => (g.items.length ? g.items.map((i) => i.label).join('; ') : T('record.seeTheWholeFlow'))
 async function goTo(id, where) {
@@ -88,9 +109,10 @@ async function commitEdit(a) {
   if (a.type === 'checkbox') v = String(v).toLowerCase() === 'true'
   if (a.type === 'multiselect') v = String(v).split('||').map((x) => x.trim()).filter(Boolean)
   try {
-    emit('update', await api.patch(`/drafts/${props.d.id}/answers/${encodeURIComponent(a.id)}`, { value: v, save_rule: remember.value ? saveRule.value : '', remember: remember.value }))
+    const updated = await api.patch(`/drafts/${props.d.id}/answers/${encodeURIComponent(a.id)}`, { value: v, save_rule: remember.value ? saveRule.value : '', remember: remember.value })
+    emit('update', updated)
     if (remember.value) toast(T('record.savedToProfile'))
-    else if (approvedOpen.value) toast(T('record.savedStillApproved'))
+    else if (approvedOpen.value && updated.review_status === 'approved') toast(T('record.savedStillApproved'))
     editing.value = null
   } catch (e) { toast(e.message, 'bad') }
 }
@@ -102,11 +124,11 @@ const workAgain = () => run(() => api.post(`/drafts/${props.d.id}/reanswer`), T(
 
 <template>
   <div v-if="d.unresolved.length" class="callout bad rec-block">
-    <div class="t-primary">{{ $t('record.questionsForYou', { n: d.unresolved.length }, d.unresolved.length) }}</div>
-    <div class="t-secondary">{{ $t('record.questionsForYouHow') }}</div>
-    <ul><li v-for="u in d.unresolved" :key="u.id">{{ u.label }}</li></ul>
+    <div class="t-primary">{{ onlyPdfReview ? $t('record.pdfPendingReview') : $t('record.questionsForYou', { n: d.unresolved.length }, d.unresolved.length) }}</div>
+    <div class="t-secondary">{{ $t(onlyPdfReview ? 'record.pdfReviewHow' : 'record.questionsForYouHow') }}</div>
+    <ul><li v-for="u in d.unresolved" :key="u.id">{{ questionText(u) }}</li></ul>
     <div v-if="editable" class="rec-line"><button @click="workAgain">{{ $t('record.workAgain') }}</button>
-      <span class="t-meta">{{ $t('record.workAgainWhen') }}</span></div>
+      <span class="t-meta">{{ $t(onlyPdfReview ? 'record.pdfRetryWhen' : 'record.workAgainWhen') }}</span></div>
   </div>
 
   <div v-if="toLook.length" class="card look" :aria-label="$t('record.lookFirst')">
@@ -132,12 +154,13 @@ const workAgain = () => run(() => api.post(`/drafts/${props.d.id}/reanswer`), T(
       <tbody>
         <tr v-for="a in shown" :id="'ans-' + a.id" :key="a.id" :class="{ lit: lit === a.id }">
           <td>
-            {{ a.label }}<span v-if="a.required" class="rec-req"> *</span>
+            {{ questionText(a) }}<span v-if="a.required" class="rec-req"> *</span>
             <span v-if="isUnresolved(a) && a.about === 'job'" class="meta small"> · {{ $t('record.onlyThisJob') }}</span>
           </td>
           <td>
             <template v-if="editing === a.id">
-              <template v-if="a.options && a.options.length && a.type !== 'multiselect' && !a.searchable && !typeOwn">
+              <PdfAnswer v-if="a.pdf" v-model="editVal" :answer="a" />
+              <template v-else-if="a.options && a.options.length && a.type !== 'multiselect' && !a.searchable && !typeOwn">
                 <AaSelect v-model="editVal"><option v-for="o in a.options" :key="o">{{ o }}</option></AaSelect>
                 <div><button class="ghost sm" @click="typeOwn = true">{{ $t('record.notInList') }}</button></div>
               </template>
@@ -149,8 +172,8 @@ const workAgain = () => run(() => api.post(`/drafts/${props.d.id}/reanswer`), T(
               <AaSelect v-else-if="a.type === 'checkbox'" v-model="editVal"><option value="true">{{ $t('record.tick') }}</option><option value="false">{{ $t('record.dontTick') }}</option></AaSelect>
               <textarea v-else v-model="editVal" rows="3"></textarea>
               <div v-if="a.type === 'multiselect'" class="t-meta">{{ $t('record.multiHint', { options: a.options.join(' / ') }) }}</div>
-              <label class="rec-remember"><input v-model="remember" type="checkbox" /> {{ $t('record.remember') }}</label>
-              <input v-if="remember" v-model="saveRule" :placeholder="$t('record.rulePlaceholder')" />
+              <label v-if="!a.pdf || a.pdf.scope" class="rec-remember"><input v-model="remember" type="checkbox" /> {{ a.pdf ? $t('record.pdfRemember') : $t('record.remember') }}</label>
+              <input v-if="remember && !a.pdf" v-model="saveRule" :placeholder="$t('record.rulePlaceholder')" />
               <div class="actions rec-line"><button class="primary" @click="commitEdit(a)">{{ $t('record.save') }}</button><button @click="editing = null">{{ $t('record.cancel') }}</button>
                 <button v-if="isUnresolved(a) && a.source === 'unresolved'" v-tip="$t('record.notMineHow')" class="ghost" @click="dropQuestion(a)">{{ $t('record.notMine') }}</button></div>
             </template>

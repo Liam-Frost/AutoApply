@@ -1,4 +1,18 @@
 {
+  "recovery": {
+    "next": "下次检查或提醒 · {time}",
+    "pause": "取消等待",
+    "remind": "一小时后提醒我",
+    "continue": "继续申请",
+    "approved": "草稿已批准",
+    "unapproved": "暂无已批准草稿",
+    "backend": "浏览器 · {name}",
+    "later": "下次使用 · {name}",
+    "unknown": "截止时间或时区未知",
+    "help": "打开岗位页寻求帮助",
+    "updated": "恢复安排已更新",
+    "detail": "查看恢复安排"
+  },
   "time": {
     "today": "今天 {time}",
     "yesterday": "昨天 {time}",
@@ -2527,6 +2541,20 @@
     "noMatch": "没有匹配的联系人"
   },
   "remote": {
+    "phase": {
+      "waiting": "Agent 已暂停，等待你打开窗口。",
+      "show": "正在显示原窗口…",
+      "shown": "已请求显示原窗口。若未置前，请从任务栏选择 Chrome。",
+      "unavailable": "无法显示原窗口，请重试。",
+      "finish": "正在交还窗口并核查结果…"
+    },
+    "takeControl": "接管验证",
+    "updated": "已刷新接管状态",
+    "onlyVerify": "只完成验证，请勿提交或重载表单。完成后回到这里核查结果。",
+    "showChrome": "打开原生 Chrome",
+    "checkResult": "结束接管并核查结果",
+    "refreshStatus": "刷新接管状态",
+    "noNative": "原生窗口不可用。此处仅同步状态，不重载表单。",
     "window": "窗口",
     "remoteWindow": "远程窗口",
     "back": "返回",
@@ -2877,7 +2905,33 @@
       "coverLetter": "求职信",
       "handOver": "批准后：Agent 停在最后一步，由你提交",
       "agentSubmits": "批准后：Agent 提交"
-    }
+    },
+    "pdfUpload": "上传脱敏副本",
+    "pdfSkip": "跳过附件",
+    "pdfOther": "选择其他材料",
+    "pdfRedact": "遮盖此区域",
+    "pdfPreview": "待复核的文档局部预览",
+    "pdfChoose": "选择处理方式",
+    "pdfRemember": "记住此网站、文档版本和字段组合的选择",
+    "pdfKeep": "保留这处内容",
+    "pdfReviewQuestion": "是否遮盖第 {page} 页标出的{field}？",
+    "pdfUploadQuestion": "是否提供已遮盖下列字段的 {file}？字段：{fields}。",
+    "pdfFormat": "表单要求可搜索或保留签名的文件。",
+    "pdfUnchecked": "待核查页：{pages}。",
+    "pdfMissing": "未定位到的字段：{fields}。",
+    "pdfFields": {
+      "student_id": "学号",
+      "birthdate": "出生日期",
+      "attendance_years": "在读年份",
+      "graduation_date": "毕业日期",
+      "image": "嵌入图片"
+    },
+    "pdfConfirmAbsent": "我已核对原件：未定位的字段均不存在，继续制作副本",
+    "pdfCheckOriginal": "请核对原件 {file} 中是否有这些未定位的字段：{fields}。",
+    "pdfUnreviewable": "暂时无法为 {file} 制作脱敏副本。",
+    "pdfPendingReview": "PDF 附件待复核",
+    "pdfReviewHow": "核对材料后，在对应行选择处理方式。",
+    "pdfRetryWhen": "更换材料后可重新检查。"
   },
   "journal": {
     "title": "Agent 活动",

@@ -912,6 +912,8 @@ def comment_draft(draft_id: int, body: dict[str, Any] = Body(...)) -> dict[str, 
 def approve_draft(draft_id: int) -> dict[str, Any]:
     try:
         drafts.approve(draft_id)
+    except drafts.AlreadyApproved:
+        pass
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
     return {"ok": True}
@@ -1026,8 +1028,19 @@ def get_application(application_id: int) -> dict[str, Any]:
     from .. import applications
 
     out = _404(applications.detail(application_id))
+    from .. import verification_recovery
+    with db.session() as s:
+        out["recovery"] = verification_recovery.view(s, s.get(Application, application_id))
     out["contacts"] = _contacts_for(out["company"])
     return out
+
+
+@app.post("/api/applications/{application_id}/recovery")
+def recovery_action(application_id: int, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    from .. import verification_recovery
+    if not verification_recovery.action(application_id, body.get("generation"), body.get("command")):
+        raise HTTPException(409, T("server.recovery.stale"))
+    return {"ok": True}
 
 
 @app.post("/api/applications/{application_id}/rounds")
@@ -1245,6 +1258,9 @@ def not_submitted(application_id: int) -> dict[str, Any]:
     agent works the application again (it would be a second application if the first did go through)."""
     with db.session() as s:
         a = _404(s.get(Application, application_id))
+        from .. import verification_recovery
+        if verification_recovery.view(s, a):
+            raise HTTPException(409, T("server.recovery.stale"))
         if a.status != UNKNOWN:
             raise _already_sent(a) if a.status in SENT else HTTPException(409, T("server.api.main.thisApplicationIsNot"))
         job_id, deadline = a.job_id, a.job.deadline
@@ -1353,6 +1369,8 @@ def approve_many(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         try:
             drafts.approve(int(i))
             done.append(i)
+        except drafts.AlreadyApproved:
+            done.append(i)
         except ValueError as e:
             errors[str(i)] = str(e)
     return {"approved": done, "errors": errors}
@@ -1396,6 +1414,9 @@ def reject_draft(draft_id: int, body: dict[str, Any] = Body(default={})) -> dict
 
 @app.get("/api/todos")
 def list_todos(status: str = "open") -> list[dict[str, Any]]:
+    from ..agent import native_handoff
+
+    native_handoff.windows()
     with db.session() as s:
         from .. import reminders as _reminders
 
@@ -1437,6 +1458,10 @@ def list_todos(status: str = "open") -> list[dict[str, Any]]:
             about = j.application if j is not None else None
             if about is not None and (p.get("draft_id") or p.get("application_id") or r["ref"].startswith("application:") or r["kind"] in ("failed", "submit")):
                 r["application"] = {"id": about.id, "status": about.status}
+                if p.get("recovery") or r["kind"] == "captcha":
+                    from .. import verification_recovery
+                    r["recovery"] = verification_recovery.view(s, about)
+                    r["posting"] = about.job.apply_url
                 r["can_retry_nodriver"] = bool(enabled and r["kind"] == "failed" and about.status == "failed" and not p.get("budget"))
             if r["kind"] == "mail_unmatched":      # the applications the applicant can say it belongs to
                 from ..models import MailEvent
@@ -3952,7 +3977,7 @@ def _remote(request: Request, window_id: str):
     if not who["local"] and not who["https"] and not who.get("near"):
         raise HTTPException(403, T("server.api.main.aRemoteWindowMay"))
     win = remote.get(window_id)
-    if win is None:
+    if win is None or getattr(win, "native", False):
         raise HTTPException(404, T("server.api.main.thisWindowHasBeen"))
     return win
 
@@ -3960,12 +3985,25 @@ def _remote(request: Request, window_id: str):
 @app.get("/api/remote")
 def remote_windows():
     from .. import remote
+    from ..agent import native_handoff
 
-    return remote.windows()
+    return remote.windows() + native_handoff.windows()
 
 
 @app.get("/api/remote/{window_id}")
 def remote_window(request: Request, window_id: str):
+    from ..agent import native_handoff
+
+    for info in native_handoff.windows():
+        if info["id"] == window_id:
+            if not access.caller(request.client.host if request.client else "", request.headers)["local"]:
+                raise HTTPException(403, T("server.remote.localOnly"))
+            from .. import verification_recovery
+            with db.session() as s:
+                a = s.get(Application, info["application_id"])
+                if a:
+                    info["recovery"] = verification_recovery.view(s, a)
+            return info
     return _remote(request, window_id).describe()
 
 
@@ -4080,6 +4118,14 @@ def remote_input(request: Request, window_id: str, body: dict[str, Any] = Body(.
     events = body.get("events")
     if not isinstance(events, list):
         raise HTTPException(400, "events")
+    if len(events) == 1 and isinstance(events[0], dict) and events[0].get("t") == "native":
+        from ..agent import native_handoff
+
+        if not access.caller(request.client.host if request.client else "", request.headers)["local"]:
+            raise HTTPException(403, T("server.remote.localOnly"))
+        if not native_handoff.command(window_id, events[0].get("action")):
+            raise HTTPException(404, T("server.api.main.thisWindowHasBeen"))
+        return {"ok": True}
     _remote(request, window_id).send(events)
     return {"ok": True}
 

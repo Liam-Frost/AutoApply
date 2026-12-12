@@ -17,7 +17,7 @@ from .say import say as T
 from typing import Any
 
 from . import db, knowledge, lifecycle, materials, notify
-from .models import SENT, Application, ApplicationEvent, Draft, DraftComment, MailCaseEntry, MailEvent, now
+from .models import SENT, UNKNOWN, Application, ApplicationEvent, Draft, DraftComment, MailCaseEntry, MailEvent, now
 
 NOT_TO_ANSWER = "(the applicant says this is not to be answered: leave it as the form has it)"
 
@@ -30,14 +30,13 @@ def locked(d: Draft) -> str:
     """Why this record cannot be changed ('' when it can).
 
     The applicant can change anything in it for as long as the application has not gone out - before approving it and
-    after. Approving is their word that the answers are right; changing an answer afterwards is their word again, so
-    the record stays approved and the next run sends what it says now. It is closed only when changing it could no
+    after. A change to reviewed answers requires a new approval. It is closed when changing it could no
     longer do what the applicant means: it is an old version, the application was sent (the record is then what was
     sent), or the agent is working from it this moment."""
     if d.review_status not in ("pending", "approved"):
         return T("server.drafts.thisIsAnOld")
     status = d.application.status
-    if status in SENT:
+    if status in SENT or status == UNKNOWN or (d.schema or {}).get("submission_authorization", {}).get("pressed"):
         return T("server.drafts.thisApplicationHasBeen")
     if status == "executing" or _being_worked(d.application.job_id):
         # the run read the record when it began: a change made now would not reach it, and it may send what it read
@@ -95,7 +94,8 @@ def _goes_on(d: Draft) -> bool:
     without another word from the applicant."""
     from .agent import work
 
-    return not d.unresolved and d.review_status == "pending" and work.policy(d.application.job.company) == "auto"
+    return (not d.unresolved and d.review_status == "pending"
+            and work.mode_for(d.application.status, d, d.application.job.company) == "auto")
 
 
 def _settled(s: Any, d: Draft, draft_id: int) -> tuple[bool, bool, int, str]:
@@ -132,13 +132,27 @@ def edit_answer(draft_id: int, qid: str, value: Any, *, save_rule: str = "", rem
         why = locked(d)
         if why:
             raise Locked(why)
-        label = next((a.get("label", "") for a in d.answers if a["id"] == qid), "")
-        if d.review_status == "approved":      # after the approval: kept where the applicant's other words on this record are
+        row = next((a for a in d.answers if a["id"] == qid), {})
+        label = row.get("label", "")
+        pdf = row.get("pdf")
+        if pdf is not None and value not in row.get("options", []):
+            raise Locked("Choose one of the available attachment actions.")
+        if d.review_status == "approved" and row and row.get("value") == value:
+            return
+        if d.review_status == "approved" and row:
             before = next((a.get("value") for a in d.answers if a["id"] == qid), None)
             s.add(DraftComment(draft_id=draft_id, comment=T("server.drafts.changedAfterTheApproval", p0=label.strip()[:120]), result=f"{_shown(before)} → {_shown(value)}"))
+            d.schema = {k: v for k, v in {**d.schema, "review_required": True}.items() if k != "submission_authorization"}
+            d.review_status, d.approved_at = "pending", None
+            lifecycle.move(d.application, "draft_ready", source="user")
         d.answers = [{**a, "value": value, "basis": "edited by user", "confidence": "high", "source": "profile", "dropped": False} if a["id"] == qid else a for a in d.answers]
         d.unresolved = [u for u in d.unresolved if u["id"] != qid or value in ("", None, [])]
         after = _settled(s, d, draft_id)
+    if pdf is not None:
+        if remember and pdf.get("scope"):
+            db.set_setting("pdf.choice." + pdf["scope"], value)
+        _after(draft_id, *after)
+        return
     _after(draft_id, *after)
     shown, note = _shown(value), save_rule.strip()
     if remember or note:
@@ -203,21 +217,37 @@ def use_resume(draft_id: int, which: str) -> None:
         d.schema = sch
 
 
+class AlreadyApproved(ValueError):
+    """This version already has an approval and a queued or completed intent."""
+
+
 def approve(draft_id: int) -> None:
     """The applicant's word that this record is what is to be sent - this version of it. The agent then sends it."""
+    from sqlalchemy import text
+    from . import tasks
+    from .models import Task
+
     with db.session() as s:
+        s.execute(text("BEGIN IMMEDIATE"))
         d = s.get(Draft, draft_id)
+        if d is None or d.application.drafts[-1].id != draft_id:
+            raise ValueError("This draft is no longer current")
+        if d.review_status == "approved":
+            raise AlreadyApproved("This draft was already approved")
+        if d.application.status in SENT or d.application.status in ("withdrawn", UNKNOWN):
+            raise ValueError("This application is closed")
         if d.unresolved:
             raise ValueError("draft still has unanswered required questions")
         if d.review_status not in ("pending",):
             raise ValueError(f"draft is {d.review_status}")
         d.review_status, d.approved_at = "approved", now()
         app, job = d.application, d.application.job
+        from .agent.approval import authorization
+        d.schema = {**(d.schema or {}), "submission_authorization": authorization(d)}
         lifecycle.move(app, "approved", source="user")
-        job_id, deadline = job.id, job.deadline
-    from . import tasks
-
-    _again(job_id, tasks.deadline_priority(deadline))
+        s.add(Task(kind="apply", ref=f"job:{job.id}", priority=tasks.deadline_priority(job.deadline),
+                   payload={"job_id": job.id, "approved_draft": d.id, "_by_hand": True}))
+    tasks._wake.set()
 
 
 def reject(draft_id: int, *, withdraw: bool = False) -> None:

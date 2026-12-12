@@ -8,6 +8,7 @@ import { t as T } from '../i18n/catalog'
 import { nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api, ROOT } from '../api'
+import VerificationRecovery from '../components/VerificationRecovery.vue'
 import { useRefresh } from '../data'
 import { ask, run, toast } from '../ui'
 import HelpPop from '../components/HelpPop.vue'
@@ -26,6 +27,25 @@ const screen = ref(null)
 const researchState = ref('')
 let rfb = null
 let alive = true
+let nativeTimer
+const busyNative = ref(false)
+async function refreshWindow(manual = false) {
+  try {
+    win.value = await api.get('/remote/' + props.id)
+    if (manual) toast(T('remote.updated'))
+  } catch (e) {
+    if (e.status === 404) { st.state = 'closed'; clearInterval(nativeTimer) }
+    else if (manual) toast(e.message, 'bad')
+  }
+}
+async function nativeCommand(action) {
+  busyNative.value = true
+  try {
+    await api.post('/remote/' + props.id + '/input', { events: [{ t: 'native', action }] })
+    await refreshWindow(true)
+  } catch (e) { toast(e.message, 'bad') }
+  finally { busyNative.value = false }
+}
 let seq = 0
 let queue = []
 let flushing = null
@@ -157,13 +177,17 @@ onMounted(async () => {
     st.why = e.message
     return
   }
-  if (win.value.mode === 'screen') { await nextTick(); connectScreen() } else frames()
+  if (win.value.mode === 'native') {
+    st.state = 'live'
+    nativeTimer = setInterval(() => refreshWindow(), 1500)
+  } else if (win.value.mode === 'screen') { await nextTick(); connectScreen() } else frames()
 })
+onBeforeUnmount(() => clearInterval(nativeTimer))
 onBeforeUnmount(() => { alive = false; if (st.src) URL.revokeObjectURL(st.src); if (rfb) rfb.disconnect() })
 </script>
 
 <template>
-  <PageHead :title="win ? $t('remote.titleOf', { what: PURPOSE[win.purpose] || $t('remote.window'), title: win.title }) : $t('remote.remoteWindow')" :sub="$t('remote.thisIsABrowser')">
+  <PageHead :title="win ? $t('remote.titleOf', { what: PURPOSE[win.purpose] || $t('remote.window'), title: win.title }) : $t('remote.remoteWindow')" :sub="win?.mode === 'native' ? '' : $t('remote.thisIsABrowser')">
     <button @click="router.back()"><Icon name="back" />{{ $t('remote.back') }}</button>
     <button v-if="st.state === 'live' && win?.research_todo" class="primary" :disabled="researchState === 'checking'" @click="resumeSource"><Icon name="check" />{{ $t('prep.access.resumeSource') }}</button>
     <button v-else-if="st.state === 'live' && win && win.mode === 'frames'" class="primary" @click="finish"><Icon name="check" />{{ $t('remote.doneCloseTheWindow') }}</button>
@@ -174,6 +198,17 @@ onBeforeUnmount(() => { alive = false; if (st.src) URL.revokeObjectURL(st.src); 
   </div>
   <div v-else-if="st.state === 'refused'" class="callout warn"><Icon name="alert" /><div>{{ st.why }}</div></div>
 
+  <section v-else-if="win?.mode === 'native'" class="card">
+    <p>{{ $t('remote.onlyVerify') }}</p>
+    <VerificationRecovery v-if="win.recovery?.phase === 'handoff'" :state="win.recovery" />
+    <router-link v-if="win.application_id" :to="'/applications/' + win.application_id">{{ $t('recovery.detail') }}</router-link>
+    <p role="status">{{ $t('remote.phase.' + win.phase) }}</p>
+    <div class="rw-bar">
+      <button class="primary" :disabled="busyNative || ['show', 'finish'].includes(win.phase)" @click="nativeCommand('show')">{{ $t('remote.showChrome') }}</button>
+      <button :disabled="busyNative || !['shown', 'unavailable'].includes(win.phase)" @click="nativeCommand('finish')">{{ $t('remote.checkResult') }}</button>
+      <button @click="refreshWindow(true)">{{ $t('remote.refreshStatus') }}</button>
+    </div>
+  </section>
   <template v-else-if="win && win.mode === 'screen'">
     <div class="rw-frame"><div ref="screen" class="rw-screen"></div><div v-if="st.state === 'opening'" class="rw-wait rw-over">{{ $t('remote.connectingToTheVirtual') }}</div></div>
     <p class="rw-note">{{ $t('remote.typedStays') }} <HelpPop :label="$t('remote.how')" :text="$t('remote.thisIsAReal')" /></p>
@@ -181,7 +216,11 @@ onBeforeUnmount(() => { alive = false; if (st.src) URL.revokeObjectURL(st.src); 
 
   <template v-else>
     <p v-if="win?.research_todo" class="callout" role="status">{{ $t(researchState === 'checking' ? 'prep.access.checkingSource' : researchState === 'restricted' ? 'prep.access.stillRestricted' : researchState === 'unavailable' ? 'prep.access.windowUnavailable' : 'prep.access.verifyHelp') }}</p>
-    <div class="rw-bar">
+    <div v-if="win?.purpose === 'verification'" class="rw-bar">
+      <span>{{ $t('remote.noNative') }}</span>
+      <button @click="refreshWindow(true)">{{ $t('remote.refreshStatus') }}</button>
+    </div>
+    <div v-else-if="win" class="rw-bar">
       <IconButton icon="back" :label="$t('remote.back2')" @click="nav('back')" />
       <IconButton icon="refresh" :label="$t('remote.reload')" @click="nav('reload')" />
       <Trunc class="rw-url" data-notr :text="st.page.url" />

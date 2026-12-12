@@ -1,0 +1,215 @@
+"""Synthetic PDFs for the inspection, approval and resume path."""
+from types import SimpleNamespace
+
+import pytest
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+from autoapply.agent import pdf_redaction as pdf
+from autoapply.agent.run import Desk
+
+
+def transcript(path, *, blank=False, rotate=False, ambiguous=False):
+    writer = PdfWriter()
+    for n in range(2):
+        page = writer.add_blank_page(width=300, height=200)
+        font = DictionaryObject({NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"),
+                                 NameObject("/BaseFont"): NameObject("/Helvetica")})
+        page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): DictionaryObject({NameObject("/F"): font})})
+        lines = ["Student ID: TEST-001", "Graduation date: 2026-06-01", "Date issued: 2026-06-02", "Algebra A"]
+        if ambiguous:
+            lines[0] += "  credits"
+        content = "BT /F 10 Tf 10 160 Td " + " 0 -20 Td ".join(f"({s}) Tj" for s in lines) + " ET"
+        stream = DecodedStreamObject()
+        stream.set_data(b"" if blank and n else content.encode())
+        page[NameObject("/Contents")] = writer._add_object(stream)
+        if rotate and n:
+            page.rotate(90)
+    writer.write(path)
+
+
+def desk(tmp_path):
+    obj = object.__new__(Desk)
+    obj.folder = tmp_path
+    obj.home = "example.test"
+    obj.site = obj.home
+    obj.asked, obj.answers = [], {}
+    obj.write = lambda *args, **kwargs: None
+    obj.hands = SimpleNamespace(files={"sample.pdf": str(tmp_path / "sample.pdf")})
+    return obj
+
+
+def test_verified_output_and_resume(tmp_path):
+    import json
+    import pypdfium2 as engine
+
+    path = tmp_path / "sample.pdf"
+    transcript(path, rotate=True)
+    source = path.read_bytes()
+    obj = desk(tmp_path)
+    fields = ["student_id", "graduation_date"]
+    info = json.loads(obj.inspect_pdf("sample.pdf", fields, False, True, True))
+    assert info["ready"] and len(info["regions"]) == 4
+    obj.redact_pdf("sample.pdf", info["version"], fields, [h["id"] for h in info["regions"]])
+    output = next((tmp_path / "redacted").glob("*.pdf"))
+    obj.check_attachment(output.name)
+    with pytest.raises(ValueError, match="requires redaction"):
+        obj.check_attachment("sample.pdf")
+    assert path.read_bytes() == source
+    assert len(PdfReader(output).pages) == 2
+    assert all(not page.extract_text() for page in PdfReader(output).pages)
+    with engine.PdfDocument(path) as orig, engine.PdfDocument(output) as edited:
+        for n in range(2):
+            before = orig[n].render(scale=2).to_pil().convert("RGB")
+            after = edited[n].render(scale=2).to_pil().convert("RGB")
+            assert before.size == after.size
+            from PIL import ImageChops, ImageStat
+            page = orig[n]
+            bitmap = page.render(scale=2)
+            converter = bitmap.get_posconv(page)
+            # The last two lines are the issue date and grade. Neither may be masked.
+            points = [converter.to_bitmap(x, y) for x, y in [(8, 95), (150, 134)]]
+            bounds = tuple(f(p[j] for p in points) for f, j in [(min, 0), (min, 1), (max, 0), (max, 1)])
+            keep = before.crop(bounds)
+            assert keep.convert("L").getextrema()[0] < 60
+            assert max(ImageStat.Stat(ImageChops.difference(keep, after.crop(bounds))).mean) < 3
+            for hit in (h for h in info["regions"] if h["page"] == n + 1):
+                left, top, right, bottom = pdf._pixels(page, bitmap, hit["box"])
+                assert after.crop((left + 1, top + 1, right, bottom)).convert("L").getextrema()[1] < 50
+    assert output.name in pdf.restored(tmp_path, {"sample.pdf": str(path)})
+    transcript(path, blank=True)
+    assert not pdf.restored(tmp_path, {"sample.pdf": str(path)})
+    with pytest.raises(ValueError, match="changed"):
+        obj.redact_pdf("sample.pdf", info["version"], fields, [h["id"] for h in info["regions"]])
+
+
+def test_optional_review_and_incomplete_page(tmp_path, monkeypatch):
+    import json
+    from autoapply import db
+    monkeypatch.setattr(db, "get_setting", lambda key: None)
+    path = tmp_path / "sample.pdf"
+    transcript(path, ambiguous=True)
+    obj = desk(tmp_path)
+    args = ("sample.pdf", ["student_id"], True, True, False)
+    assert not json.loads(obj.inspect_pdf(*args))["ready"]
+    question = obj.asked.pop()
+    assert question["options"] == ["Upload redacted copy", "Skip attachment"]
+    obj.answers[question["question"]] = "Skip attachment"
+    assert json.loads(obj.inspect_pdf(*args))["decision"] == "Skip attachment"
+    obj.answers[question["question"]] = "Upload redacted copy"
+    assert not json.loads(obj.inspect_pdf(*args))["ready"]
+    assert all(q["pdf"]["preview"] for q in obj.asked)
+    transcript(path, blank=True)
+    info = json.loads(obj.inspect_pdf(*args))
+    assert info["unchecked_pages"] == [2] and not info["ready"]
+
+def test_unlabelled_repeat_and_page_with_scanned_content(tmp_path):
+    import io
+    from PIL import Image
+    from pypdf import PdfWriter
+
+    path = tmp_path / "sample.pdf"
+    transcript(path)
+    writer = PdfWriter(path)
+    extra = writer.add_blank_page(width=300, height=200)
+    extra[NameObject("/Resources")] = writer.pages[0]["/Resources"]
+    stream = DecodedStreamObject()
+    stream.set_data(b"BT /F 10 Tf 20 160 Td (TEST-001) Tj ET")
+    extra[NameObject("/Contents")] = writer._add_object(stream)
+    writer.write(path)
+    info = pdf.process(path, ["student_id"])
+    repeat, = [h for h in info["regions"] if h.get("repeated")]
+    assert repeat["review"] and repeat["page"] == 3
+    scan = io.BytesIO()
+    Image.new("RGB", (40, 40), "white").save(scan, "PDF")
+    writer.append(io.BytesIO(scan.getvalue()))
+    writer.write(path)
+    assert pdf.process(path, ["student_id"])["unchecked_pages"] == [4]
+
+
+def test_remembered_choice_is_scoped_and_signature_requirement_wins(tmp_path, monkeypatch):
+    import json
+    from autoapply import db
+
+    path = tmp_path / "sample.pdf"
+    transcript(path)
+    obj = desk(tmp_path)
+    preferences = {}
+    monkeypatch.setattr(db, "get_setting", preferences.get)
+    args = ("sample.pdf", ["student_id"], True, True, False)
+    assert not json.loads(obj.inspect_pdf(*args))["ready"]
+    preferences["pdf.choice." + obj.asked.pop()["pdf"]["scope"]] = "Upload redacted copy"
+    assert json.loads(obj.inspect_pdf(*args))["ready"]
+    assert not json.loads(obj.inspect_pdf("sample.pdf", ["student_id"], True, False, False))["ready"]
+    obj.home = "other.test"
+    assert not json.loads(obj.inspect_pdf(*args))["ready"]
+
+
+def test_skip_during_region_review_revokes_previously_verified_copy(tmp_path, monkeypatch):
+    import json
+    from autoapply import db
+
+    monkeypatch.setattr(db, "get_setting", lambda key: None)
+    source = tmp_path / "sample.pdf"
+    transcript(source, ambiguous=True)
+    obj = desk(tmp_path)
+    fields = ["student_id", "student_id"]
+    args = (source.name, fields, True, True, True)
+    obj.inspect_pdf(*args)
+    for question in obj.asked:
+        assert "Skip attachment" in question["options"]
+        obj.answers[question["question"]] = "Redact region"
+    ready = json.loads(obj.inspect_pdf(*args))
+    obj.redact_pdf(source.name, ready["version"], fields, [hit["id"] for hit in ready["regions"]])
+    files = {source.name: str(source)}
+    copy, = pdf.restored(tmp_path, files)
+    obj.check_attachment(copy)
+    obj.answers[obj.asked[0]["question"]] = "Skip attachment"
+    skipped = json.loads(obj.inspect_pdf(*args))
+    assert skipped["decision"] == "Skip attachment" and not skipped["ready"]
+    assert not pdf.restored(tmp_path, files)
+    with pytest.raises(ValueError, match="no longer approved"):
+        obj.check_attachment(copy)
+
+
+def test_failed_output_verification_does_not_register_a_copy(tmp_path, monkeypatch):
+    import json
+    from PIL import Image
+
+    source = tmp_path / "sample.pdf"
+    transcript(source)
+    obj = desk(tmp_path)
+    fields = ["student_id"]
+    info = json.loads(obj.inspect_pdf(source.name, fields, False, True, False))
+    save = Image.Image.save
+
+    def drop_remaining_pages(image, output, format, **kwargs):
+        return save(image, output, format, resolution=144)
+
+    monkeypatch.setattr(Image.Image, "save", drop_remaining_pages)
+    with pytest.raises(ValueError, match="page count changed"):
+        obj.redact_pdf(source.name, info["version"], fields, [hit["id"] for hit in info["regions"]])
+    assert list(obj.hands.files) == [source.name]
+    assert not (tmp_path / "redacted").exists()
+    with pytest.raises(ValueError, match="requires redaction"):
+        obj.check_attachment(source.name)
+
+def test_session_column_and_unlocated_field_review(tmp_path):
+    source = tmp_path / "sample.pdf"
+    transcript(source)
+    writer = PdfWriter(source)
+    page = writer.pages[0]
+    stream = DecodedStreamObject()
+    stream.set_data(b"BT /F 10 Tf 10 160 Td (Session) Tj 90 0 Td (Course) Tj "
+                    b"-90 -20 Td (2025W) Tj 90 0 Td (2024) Tj ET")
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    writer.write(source)
+    fields = ["attendance_years", "birthdate"]
+    info = pdf.process(source, fields)
+    region, = info["regions"]
+    assert region["field"] == "attendance_years" and region["page"] == 1
+    assert info["missing"] == ["birthdate"]
+    with pytest.raises(ValueError, match="Coverage incomplete"):
+        pdf.process(source, fields, info["version"], [region["id"]])
+    assert pdf.process(source, fields, info["version"], [region["id"]],
+                       confirmed_absent=["birthdate"]).startswith(b"%PDF")
