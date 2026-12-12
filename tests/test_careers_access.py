@@ -294,3 +294,14 @@ def test_late_fetch_disposal_does_not_release_the_request(monkeypatch):
             intercept(route)
     intercept(route)
     route.continue_.assert_not_called()
+
+
+def test_public_hosts_check_dns_labels_separately():
+    from autoapply.sources.careers_access import _public_link
+
+    for host in ("jobs.demo-site.test", "a.example.test", "x" * 63 + ".test", "xn--bcher-kva.test"):
+        url = "https://" + host + "/careers"
+        assert _public_link("", url) == url
+    for host in ("-demo.test", "demo-.test", "demo..test", "demo.123", "demo.internal",
+                 "a" * 64 + ".test", "a." * 126 + "test", "-" * 20000 + ".test"):
+        assert _public_link("", "https://" + host + "/careers") is None

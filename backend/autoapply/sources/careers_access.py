@@ -156,6 +156,18 @@ def _board(url: str) -> tuple[str, ...] | None:
     return None
 
 
+def _public_host(host: str) -> bool:
+    if len(host) > 253:
+        return False
+    labels = host.split(".")
+    if len(labels) < 2 or labels[-1] in {"local", "localhost", "internal"}:
+        return False
+    return bool(re.fullmatch(r"[a-z]{2,63}", labels[-1])) and all(
+        re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+        for label in labels[:-1]
+    )
+
+
 def _public_link(base: str, href: str) -> str | None:
     try:
         url = urljoin(base, href)
@@ -168,8 +180,7 @@ def _public_link(base: str, href: str) -> str | None:
                for k, _ in parse_qsl(u.query, keep_blank_values=True) + parse_qsl(u.fragment, keep_blank_values=True)):
             return None
         if (u.scheme == "https" and u.netloc.lower() == host and "\\" not in url
-                and re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z]{2,63}", host)
-                and not host.endswith((".local", ".localhost", ".internal"))):
+                and _public_host(host)):
             return url
     except ValueError:
         pass
