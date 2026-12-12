@@ -55,7 +55,7 @@ nodriver = ["nodriver==0.50.99"]
 chatgpt = ["openai-codex>=0.174.0"]  # ChatGPT subscription through the official Codex SDK (ships a ~190 MB runtime)
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "nodriver==0.50.99"]
 
 [project.scripts]
 autoapply = "autoapply.cli:main"

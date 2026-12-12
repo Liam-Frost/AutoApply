@@ -117,6 +117,7 @@ nodriver = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "nodriver" },
     { name = "pytest" },
 ]
 
@@ -151,7 +152,10 @@ requires-dist = [
 provides-extras = ["nodriver", "chatgpt"]
 
 [package.metadata.requires-dev]
-dev = [{ name = "pytest", specifier = ">=8" }]
+dev = [
+    { name = "nodriver", specifier = "==0.50.99" },
+    { name = "pytest", specifier = ">=8" },
+]
 
 [[package]]
 name = "certifi"

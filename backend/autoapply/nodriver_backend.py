@@ -976,6 +976,10 @@ def open_page(state, *, headless, executable, args, profile=None, away=False):
     try:
         async def create():
             flags = [*args, *(AWAKE_ARGS if away else [])]
+            # The verification viewer uses a desktop layout. Chrome's small headless
+            # default can switch the form to a different layout under the pointer.
+            if headless and not any(arg.startswith("--window-size=") for arg in flags):
+                flags.append("--window-size=1280,900")
             if background:
                 flags.append("--start-minimized")
             return nodriver.Browser(nodriver.Config(headless=headless, browser_executable_path=executable, browser_args=flags,
