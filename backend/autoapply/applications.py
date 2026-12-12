@@ -341,8 +341,9 @@ def bulk(action: str, ids: list[int], *, seen: dict | None = None) -> dict[str, 
                 results.append({"id": aid, "status": 200})
             except (KeyError, TypeError, ValueError, delivery_review.Conflict) as e:
                 skipped += 1
-                errors[str(aid)] = str(e) if isinstance(e, (ValueError, delivery_review.Conflict)) else "invalid_draft"
-                results.append({"id": aid, "status": getattr(e, "status_code", 400), "reason": errors[str(aid)]})
+                reason = _drafts.batch_reason(e)
+                errors[str(aid)] = T("server.applications.questionsOpen", n=e.count) if isinstance(e, _drafts.Unanswered) else reason
+                results.append({"id": aid, "status": getattr(e, "status_code", 400), "reason": reason})
         return {"done": done, "skipped": skipped, "errors": errors, "results": results}
     to_run: list[tuple[int, str]] = []
     with db.session() as s:

@@ -245,6 +245,12 @@ def test_batch_prompts_for_unanswered_questions_without_queueing_delivery(app_en
     response = TestClient(app).post("/api/drafts/approve", json={"request_id": "pending", "items": [item]})
     assert response.json()["approved"] == []
     assert response.json()["results"] == [{"id": did, "status": 400, "reason": "unanswered"}]
+    body = {"action": "approve", "request_id": "review-apps",
+            "items": [{**item, "application_id": aid}, {"application_id": aid + 1, "draft_id": "private-detail"}]}
+    bulk = TestClient(app).post("/api/applications/bulk", json=body)
+    assert "private-detail" not in bulk.text
+    assert "1" in bulk.json()["errors"][str(aid)]
+    assert [r["reason"] for r in bulk.json()["results"]] == ["unanswered", "invalid_draft"]
     with db.session() as s:
         assert s.get(Draft, did).review_status == "pending"
         assert not s.query(Task).filter_by(status="queued", kind="apply").count()

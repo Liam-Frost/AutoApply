@@ -22,6 +22,14 @@ from .models import SENT, UNKNOWN, Application, ApplicationEvent, Draft, DraftCo
 NOT_TO_ANSWER = "(the applicant says this is not to be answered: leave it as the form has it)"
 
 
+class Unanswered(ValueError):
+    """Only the number of outstanding questions is public."""
+
+    def __init__(self, count: int):
+        self.count = count
+        super().__init__(T("server.applications.questionsOpen", n=count))
+
+
 class Locked(ValueError):
     """The record cannot be changed now; the message says why, for the applicant."""
 
@@ -274,9 +282,7 @@ def approve(draft_id: int, *, seen: dict | None = None) -> int:
         if seen is not None and d.review_status != "pending":
             raise review.Conflict("version_changed")
         if d.unresolved:
-            if seen is not None:
-                raise review.Conflict("unanswered", 400)
-            raise ValueError(T("server.applications.questionsOpen", n=len(d.unresolved)))
+            raise Unanswered(len(d.unresolved))
         if d.review_status not in ("pending",):
             raise ValueError(f"draft is {d.review_status}")
         review.ensure_idle(s, d)
@@ -348,6 +354,12 @@ def execute(draft_id: int, *, seen: dict) -> int:
         return _again(job.id, tasks.deadline_priority(job.deadline), m, seen, session=s, scope=scope)
 
 
+def batch_reason(error: Exception) -> str:
+    if isinstance(error, Unanswered):
+        return "unanswered"
+    return error.reason if isinstance(error, review.Conflict) else "invalid_draft"
+
+
 def batch(action: str, body: dict) -> dict:
     if action not in ("approve", "withdraw", "rebuild"):
         raise review.Conflict("invalid_request", 400)
@@ -366,7 +378,7 @@ def batch(action: str, body: dict) -> dict:
             done.append(did)
             results.append({"id": did, "status": 200})
         except (KeyError, TypeError, ValueError, review.Conflict) as e:
-            message = e.reason if isinstance(e, review.Conflict) else "invalid_draft"
+            message = batch_reason(e)
             errors[str(did)] = message
             results.append({"id": did, "status": getattr(e, "status_code", 400), "reason": message})
     return {"approved" if action == "approve" else "done": done, "errors": errors, "results": results}
