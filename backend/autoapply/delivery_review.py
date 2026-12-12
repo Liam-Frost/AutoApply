@@ -1,0 +1,757 @@
+"""The exact answers and bytes a person reviewed, and the single attempt to deliver them."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import text
+
+from . import db, knowledge, lifecycle
+from .models import (
+    UNKNOWN, Application, ApplicationManifest, DeliveryAttempt, Document, Draft, Job, ManifestReview,
+    MaterialInput, MaterialVersion, Outgoing, ProfileVersion, RequestReceipt, now,
+)
+
+
+class Conflict(RuntimeError):
+    """A safe, machine-readable reason for stopping an action."""
+
+    def __init__(self, reason: str, status_code: int = 409):
+        super().__init__(reason)
+        self.reason, self.status_code = reason, status_code
+
+
+def digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def writer(s: Any) -> None:
+    """Serialize validation, approval and attempt reservation. Never hold this lock over a network call."""
+    s.execute(text("BEGIN IMMEDIATE"))
+
+
+def request(s: Any, scope: str, seen: dict | None, payload: Any = None) -> RequestReceipt | None:
+    """The internal caller owns an object. Public transports must pass the caller's actual request, even if empty."""
+    if seen is None:
+        return None
+    rid = str(seen.get("request_id") or "").strip()
+    if not rid:
+        raise Conflict("request_required", 428)
+    if len(rid) > 160:
+        raise Conflict("invalid_request", 400)
+    signature = digest([seen, payload])
+    old = s.query(RequestReceipt).filter_by(scope=scope, request_id=rid).first()
+    if old:
+        if old.payload_digest != signature:
+            raise Conflict("request_reused")
+        if old.status != "done":
+            raise Conflict(old.status)
+        return old
+    s.add(RequestReceipt(scope=scope, request_id=rid, payload_digest=signature, status="done"))
+    return None
+
+
+def remember_task(s: Any, scope: str, seen: dict | None, task_id: int) -> int:
+    if seen is not None:
+        s.flush()
+        receipt = s.query(RequestReceipt).filter_by(scope=scope, request_id=str(seen["request_id"]).strip()).one()
+        receipt.result_ref = str(task_id)
+    return task_id
+
+
+def reference(m: ApplicationManifest) -> dict:
+    return {"expected_revision": m.revision, "manifest_id": m.id, "digest": m.digest}
+
+
+def check(m: ApplicationManifest | None, seen: dict | None) -> None:
+    if seen is None:
+        return
+    if any(seen.get(k) in (None, "") for k in ("expected_revision", "manifest_id", "digest")):
+        raise Conflict("version_required", 428)
+    if m is None or any(str(seen[k]) != str(v) for k, v in reference(m).items()):
+        raise Conflict("version_changed")
+
+
+def batch_items(body: dict) -> list[dict]:
+    items = body.get("items")
+    if not isinstance(items, list) or not items:
+        raise Conflict("version_required", 428)
+    if len(items) > 500 or not all(isinstance(item, dict) for item in items):
+        raise Conflict("invalid_request", 400)
+    return [{**item, "request_id": item.get("request_id") or body.get("request_id")} for item in items]
+
+
+def _job(app: Application | None) -> str:
+    from .material_plans import job_revision
+
+    return job_revision(app.job) if app else ""
+
+
+def _body(row: Draft | Outgoing) -> dict:
+    if isinstance(row, Draft):
+        return {"answers": row.answers or [], "unresolved": row.unresolved or [], "extra": (row.schema or {}).get("extra", {}),
+                "comments": [c.comment for c in row.comments], "attachments": row.materials or []}
+    return {"kind": row.kind, "to": row.to, "cc": row.cc, "subject": row.subject, "body": row.body,
+            "in_reply_to": row.in_reply_to, "attachments": row.attachments or []}
+
+
+def compare_submission(manifest_id: int, answers: list[dict], files: list[dict]) -> None:
+    """The final review is about field content and attachment slots, not the agent's confidence or prose."""
+    with db.session() as s:
+        m = s.get(ApplicationManifest, manifest_id)
+        if not m or not m.draft_id:
+            raise Conflict("approval_required")
+        expected = [(a["label"], str(a["value"])) for a in m.body_json["answers"]
+                    if a.get("type") != "file" and a.get("value") not in ("", None, [])]
+        actual = [(a.get("question"), str(a.get("entered"))) for a in answers if a.get("entered") not in ("", None, [])]
+        if expected != actual:
+            raise Conflict("answer_changed")
+        if [(i["slot"], i["name"]) for i in m.items_json] != [(f.get("field"), f.get("file")) for f in files]:
+            raise Conflict("material_changed")
+
+
+def _version(s: Any, path: str, entry: dict) -> MaterialVersion | None:
+    from . import material_versions
+
+    if entry.get("version_id"):
+        return s.get(MaterialVersion, entry["version_id"])
+    if path:
+        fixed = s.query(MaterialVersion).filter_by(storage_key=path).first()
+        if fixed:
+            return fixed
+    doc = s.get(Document, entry["document_id"]) if entry.get("document_id") else (
+        s.query(Document).filter_by(path=path).order_by(Document.id.desc()).first() if path else None)
+    return material_versions.ensure(s, doc) if doc else None
+
+
+def _sources(s: Any, version: MaterialVersion) -> list[int]:
+    """Flatten approved ingredients, so a second merge cannot discard the first merge's permissions."""
+    checked = []
+    queue = [version.id]
+    while queue:
+        vid = queue.pop()
+        if vid in checked:
+            continue
+        checked.append(vid)
+        original = s.get(MaterialVersion, vid)
+        document = s.get(Document, original.document_id) if original else None
+        if not document:
+            raise Conflict("material_missing")
+        queue.extend((document.meta or {}).get("source_version_ids") or [])
+        if original.source_version_id:
+            queue.append(original.source_version_id)
+    return checked[1:]
+
+
+def ingredient(path: Path) -> tuple[Path, list[int]]:
+    """Make composites from pinned source files. Carry the ingredients' permissions to the output."""
+    with db.session() as s:
+        version = _version(s, str(path), {})
+        if version:
+            data(s, {"version_id": version.id, "sha256": version.sha256, "storage_key": version.storage_key})
+            return Path(version.storage_key), [version.id, *_sources(s, version)]
+        return path, []
+
+
+def _items(s: Any, attachments: list[dict], *, legacy: bool = False) -> list[dict]:
+    result = []
+    for entry in attachments:
+        name, path = str(entry.get("name") or ""), str(entry.get("path") or "")
+        item = {"name": name, "slot": entry.get("slot", ""), "required": bool(entry.get("required")),
+                "source": path, "sha256": "", "storage_key": "", "version_id": None}
+        result.append(item)
+        if legacy:
+            # A file that happens to be there now is no evidence of what went out before.
+            item["legacy"] = True
+            continue
+        if not path and not entry.get("document_id") and not entry.get("version_id"):
+            continue
+        from . import material_versions
+
+        version = _version(s, path, entry)
+        if version:
+            item.update(version_id=version.id, document_id=version.document_id, storage_key=version.storage_key, sha256=version.sha256)
+            doc = s.get(Document, version.document_id)
+            item["input_id"] = (doc.meta or {}).get("input_id") if doc else None
+            item["source_version_ids"] = _sources(s, version)
+            if doc and doc.kind == "made" and not item["source_version_ids"]:
+                item["unverified_sources"] = True
+        elif path and Path(path).is_file():
+            item["storage_key"], item["sha256"] = material_versions.snapshot(Path(path))
+        item["permissions"] = {str(v): material_versions.permission(s, v).revision for v in
+                               [item.get("version_id"), *item.get("source_version_ids", [])] if v}
+    return result
+
+
+def data(s: Any, item: dict, *, historical: bool = False) -> bytes:
+    """Return the same bytes that passed verification, without reopening the source at transport time."""
+    from . import material_versions
+
+    if not item.get("sha256") or not item.get("storage_key"):
+        raise Conflict("unverified_attachment")
+    vid = item.get("version_id")
+    if not historical:
+        if item.get("unverified_sources"):
+            raise Conflict("unverified_attachment")
+        for source_id in item.get("source_version_ids", []):
+            if not material_versions.permitted(s, source_id):
+                raise Conflict("material_revoked")
+            if not material_versions.valid(s, source_id):
+                raise Conflict("material_changed")
+        for key, revision in item.get("permissions", {}).items():
+            if not material_versions.grant_intact(s, int(key), revision):
+                raise Conflict("material_revoked")
+    if not historical and vid:
+        if not material_versions.permitted(s, vid):
+            raise Conflict("material_revoked")
+        if not material_versions.valid(s, vid):
+            raise Conflict("material_changed")
+        if not material_versions.sendable(s, vid):
+            raise Conflict("unverified_attachment")
+    try:
+        blob = Path(item["storage_key"]).read_bytes()
+        if not historical and item.get("source") and not vid:
+            if Path(item["source"]).read_bytes() != blob:
+                raise Conflict("material_changed")
+    except OSError as e:
+        raise Conflict("material_missing") from e
+    if not blob or hashlib.sha256(blob).hexdigest() != item["sha256"]:
+        raise Conflict("material_changed")
+    return blob
+
+
+def files(s: Any, m: ApplicationManifest) -> dict[str, str]:
+    """Only manifest members may be given to tools. A portal-only reference has no local upload capability."""
+    result = {}
+    for item in m.items_json:
+        if not item.get("storage_key") and not item.get("source") and not item.get("required"):
+            continue
+        data(s, item)
+        name = item["name"]
+        if name in result and item["storage_key"] != result[name]:
+            raise Conflict("ambiguous_attachment")
+        result[name] = item["storage_key"]
+    return result
+
+
+def _scope(s: Any, item: dict, job: Job | None, channel: str, application_id: int | None) -> None:
+    from . import material_plans, material_versions
+
+    for vid in [item.get("version_id"), *item.get("source_version_ids", [])]:
+        if not vid:
+            continue
+        permission = material_versions.permission(s, vid)
+        allowed = permission.allowed_for_json if permission else {}
+        if allowed.get("channels") and channel not in allowed["channels"]:
+            raise Conflict("material_revoked")
+        if allowed.get("directions") and (not job or material_plans._direction(s, job) not in allowed["directions"]):
+            raise Conflict("material_revoked")
+    if item.get("input_id"):
+        plan = s.get(MaterialInput, item["input_id"])
+        if not job or not plan or plan.application_id not in (None, application_id) or material_plans.verify_input(s, job, plan):
+            raise Conflict("material_changed")
+        version = s.get(MaterialVersion, item["version_id"]) if item.get("version_id") else None
+        if version and material_plans.output_problems(job, plan.constraints_json, version.format, version.size_bytes, channel):
+            raise Conflict("unverified_attachment")
+
+
+def _web_channel(job: Job | None) -> str:
+    return "portal" if job and (job.channel == "PD Portal" or job.ats == "pdportal") else "web"
+
+
+def prepare_upload(job_id: int, name: str, source: str, path: str) -> str:
+    from . import material_inputs
+
+    with db.session() as s:
+        material_inputs.check_task(s)
+        app = s.query(Application).filter_by(job_id=job_id).first()
+        if not app:
+            raise Conflict("application_closed")
+        _available(app)
+        item = _items(s, [{"name": name, "path": source}])[0]
+        if not item.get("version_id"):
+            raise Conflict("unverified_attachment")
+        _scope(s, item, app.job, _web_channel(app.job), app.id)
+        blob = data(s, item)
+    return _upload_copy(item, name, path, blob)
+
+
+def upload(manifest_id: int, name: str, path: str) -> str:
+    """Check the browser's actual upload copy after snapshotting and before giving it to the site."""
+    from . import material_inputs
+
+    with db.session() as s:
+        m = s.get(ApplicationManifest, manifest_id)
+        if not m or not m.draft_id:
+            raise Conflict("approval_required")
+        material_inputs.check_task(s)
+        require_approved(s, s.get(Draft, m.draft_id), manifest_id)
+        item = next((i for i in m.items_json if i["name"] == name), None)
+        if not item:
+            raise Conflict("unverified_attachment")
+        blob = data(s, item)
+    return _upload_copy(item, name, path, blob)
+
+
+def _upload_copy(item: dict, name: str, path: str, blob: bytes) -> str:
+    if not name or Path(name).name != name:
+        raise Conflict("unverified_attachment")
+    try:
+        source = Path(path)
+        if source.read_bytes() != blob:
+            raise Conflict("material_changed")
+        if source.name != name:
+            # snapshot_upload keeps an application-owned directory per content digest.
+            if source.parent.name != item["sha256"]:
+                raise Conflict("unverified_attachment")
+            destination = source.with_name(name)
+            try:
+                with destination.open("xb") as handle:
+                    handle.write(blob)
+            except FileExistsError:
+                if destination.read_bytes() != blob:
+                    raise Conflict("material_changed") from None
+            return str(destination)
+        return path
+    except OSError as exc:
+        raise Conflict("material_missing") from exc
+
+
+def latest(s: Any, row: Draft | Outgoing) -> ApplicationManifest | None:
+    key = ApplicationManifest.draft_id if isinstance(row, Draft) else ApplicationManifest.outgoing_id
+    return s.query(ApplicationManifest).filter(key == row.id).order_by(ApplicationManifest.revision.desc()).first()
+
+
+def plan_id(s: Any, manifest: ApplicationManifest | None) -> int | None:
+    inputs = s.get(MaterialInput, manifest.input_id) if manifest and manifest.input_id else None
+    return inputs.constraints_json.get("plan_id") if inputs else None
+
+
+def _used_facts(s, app, channel, plan):
+    from . import fact_review, material_plans
+
+    if not app:
+        return []
+    req = {"channel": channel, "direction": material_plans._direction(s, app.job)}
+    keys = plan.constraints_json.get("projects") if plan else None
+    return [p["ref"] for p in fact_review.permitted(s, app.id, req)
+            if keys is None or p["kind"] == "history" or p["key"] in keys]
+
+
+def _create(s: Any, app: Application | None, body: dict, items: list, *, draft_id: int | None = None,
+            outgoing_id: int | None = None, prev: ApplicationManifest | None = None, conflicts: dict | None = None,
+            reviewed_profile: str | None = None) -> ApplicationManifest:
+    from . import consents, material_inputs
+
+    job_digest = _job(app)
+    profile = digest(knowledge.read())
+    if reviewed_profile is not None and reviewed_profile != profile:
+        raise Conflict("profile_changed")
+    version = s.query(ProfileVersion).filter_by(doc="profile").order_by(ProfileVersion.id.desc()).first()
+    constraints = {"profile_digest": profile, "profile_id": version.id if version and digest(version.content) == profile else None,
+                   "conflicts": conflicts or {}}
+    versions = [vid for item in items for vid in [item.get("version_id"), *item.get("source_version_ids", [])] if vid]
+    old = s.get(MaterialInput, prev.input_id) if prev and prev.input_id else None
+    if old:
+        # Saving even a new body cannot certify that the applicant checked it against a newer profile.
+        job_digest = old.job_digest
+        if outgoing_id and reviewed_profile is None:
+            for key in ("profile_digest", "profile_id"):
+                constraints[key] = old.constraints_json[key]
+    selected = plan_id(s, prev) if prev else material_inputs.active_input()
+    plan = s.get(MaterialInput, selected) if selected else None
+    if plan:
+        constraints.update(plan_id=plan.id, complete_history=bool(plan.constraints_json.get("complete_history")))
+    channel = "mail" if outgoing_id else _web_channel(app.job if app else None)
+    # Edited text still derives from the original read set. Never renew a revoked grant while saving edits.
+    facts = old.fact_refs_json if old else _used_facts(s, app, channel, plan)
+    grants = material_inputs.active_grants()
+    consent = dict(grants)
+    for key in (("web", "mail") if outgoing_id else ("web",)):
+        if key not in consent:
+            consent[key] = consents.revision(key)
+    if old and old.consent_ids_json:
+        consent = old.consent_ids_json[0]
+    elif app and not grants:
+        consent = consents.bind(s, "apply", "", {"job_id": app.job_id})["consent_ids"]
+    signature = digest([app.id if app else None, draft_id, outgoing_id, job_digest, body, items, constraints, consent, facts])
+    key = f"delivery:{signature}"
+    inputs = s.query(MaterialInput).filter_by(request_key=key).first() if app else None
+    if app and not inputs:
+        inputs = MaterialInput(request_key=key, job_id=app.job_id, application_id=app.id, job_digest=job_digest,
+                               file_refs_json=versions, fact_refs_json=facts, constraints_json=constraints, consent_ids_json=[consent])
+        s.add(inputs)
+        s.flush()
+    m = ApplicationManifest(application_id=app.id if app else None, draft_id=draft_id, outgoing_id=outgoing_id,
+                            input_id=inputs.id if inputs else None, revision=prev.revision + 1 if prev else 1,
+                            body_json=body, items_json=items, digest=signature, previous_id=prev.id if prev else None)
+    s.add(m)
+    s.flush()
+    return m
+
+
+def review(s: Any, m: ApplicationManifest, action: str, *, actor: str = "user", reason: str = "") -> None:
+    from . import consents
+
+    if action == "approved" and m.draft_id and m.application_id:
+        app = s.get(Application, m.application_id)
+        if consents.bind(s, "apply", "", {"job_id": app.job_id})["consent_ids"]["web"] == -1:
+            reason = "manual_only"
+    s.add(ManifestReview(manifest_id=m.id, action=action, actor=actor, reason_code=reason,
+                         consent_revision=consents.revision("mail" if m.outgoing_id else "web")))
+
+
+def conflicts(s: Any, m: ApplicationManifest | None) -> dict:
+    inputs = s.get(MaterialInput, m.input_id) if m and m.input_id else None
+    return dict(inputs.constraints_json.get("conflicts") or {}) if inputs else {}
+
+
+def record(s: Any, row: Draft | Outgoing, *, reason: str = "", affected: dict | None = None,
+           legacy: bool = False) -> ApplicationManifest:
+    """Pin at creation. Editing reuses existing references, even when a new file has taken the old one's name."""
+    prev = latest(s, row)
+    app = s.get(Application, row.application_id) if row.application_id else None
+    body = _body(row)
+    items = _items(s, body["attachments"], legacy=legacy) if not prev else list(prev.items_json)
+    if prev and body["attachments"] != prev.body_json["attachments"]:
+        items = [item for entry in body["attachments"] for item in prev.items_json
+                 if item["name"] == entry.get("name") and item["source"] == entry.get("path", "")]
+        if len(items) != len(body["attachments"]):
+            raise Conflict("material_changed")
+    if not reason and prev and body == prev.body_json:
+        return prev
+    if prev:
+        review(s, prev, "paused", reason=reason or "content_changed")
+    draft = isinstance(row, Draft)
+    if prev and draft and row.review_status == "approved":
+        row.review_status, row.approved_at = "pending", None
+        lifecycle.move(app, "needs_input" if row.unresolved else "draft_ready", source="draft")
+    m = _create(s, app, body, items, draft_id=row.id if draft else None, outgoing_id=None if draft else row.id,
+                prev=prev, conflicts=conflicts(s, prev) if affected is None else affected)
+    if reason:
+        review(s, m, "paused", reason=reason)
+    return m
+
+
+def current(s: Any, row: Draft | Outgoing) -> ApplicationManifest:
+    return latest(s, row) or record(s, row, legacy=True)
+
+
+def _available(app: Application) -> None:
+    j = app.job
+    if lifecycle.closed_to_work(app):
+        raise Conflict("outcome_unknown" if app.status == UNKNOWN else "application_closed")
+    if j.duplicate_of or not j.online or j.archived_at or j.status == "skipped":
+        raise Conflict("posting_unavailable")
+
+
+def _profile_affected(s: Any, m: ApplicationManifest, inputs: MaterialInput) -> bool:
+    from . import facts
+
+    current_profile = knowledge.read()
+    context = inputs.constraints_json
+    if context["profile_digest"] == digest(current_profile):
+        return False
+    version = s.get(ProfileVersion, context["profile_id"]) if context.get("profile_id") else None
+    if not version or digest(version.content) != context["profile_digest"]:
+        return True
+    if m.outgoing_id or context.get("complete_history"):
+        return True
+    changes = facts.changes(version.content, current_profile)
+    answers = m.body_json.get("answers", [])
+    if any(a.get("complete_history") or a.get("full_context") for a in answers):
+        return True
+    if any(facts._touches(a, c) for a in answers for c in changes):
+        return True
+    return bool(changes and any(not a.get("basis") for a in answers))
+
+
+def _verify(s: Any, m: ApplicationManifest, *, final: bool = False) -> None:
+    app = s.get(Application, m.application_id) if m.application_id else None
+    inp = s.get(MaterialInput, m.input_id) if m.input_id else None
+    if app and m.body_json.get("kind", "application") == "application":
+        _available(app)
+        if m.outgoing_id:
+            from . import stages
+
+            if stages._past(app.job.deadline):
+                raise Conflict("posting_unavailable")
+        if not inp or inp.job_digest != _job(app):
+            raise Conflict("posting_changed")
+    if inp and not m.outgoing_id and _profile_affected(s, m, inp):
+        raise Conflict("profile_changed")
+    if inp and inp.constraints_json.get("conflicts"):
+        raise Conflict("facts_changed")
+    if inp and app:
+        from . import material_plans
+
+        pid = inp.constraints_json.get("plan_id")
+        plan = s.get(MaterialInput, pid) if pid else None
+        if pid and (not plan or plan.application_id not in (None, app.id) or material_plans.verify_input(s, app.job, plan)):
+            raise Conflict("material_changed")
+        if inp.fact_refs_json:
+            facts = _used_facts(s, app, "mail" if m.outgoing_id else _web_channel(app.job), plan)
+            if any(ref not in facts for ref in inp.fact_refs_json):
+                raise Conflict("facts_changed")
+    if m.draft_id and s.query(ManifestReview.id).join(
+        ApplicationManifest, ManifestReview.manifest_id == ApplicationManifest.id
+    ).filter(ApplicationManifest.draft_id == m.draft_id, ManifestReview.reason_code.in_(("resume_changed", "revision_requested"))).first():
+        raise Conflict("revision_requested")
+    if m.body_json.get("unresolved") or any(a.get("required") and a.get("value") in (None, "", []) for a in m.body_json.get("answers", [])):
+        raise Conflict("unanswered")
+    for item in m.items_json:
+        if not item.get("name") or Path(item["name"]).suffix.lower() in {".tex", ".zip", ".sty", ".cls", ".aux", ".bib"}:
+            raise Conflict("unverified_attachment")
+        if not final and not item.get("required") and not item.get("source") and not item.get("version_id"):
+            continue
+        job = app.job if app else None
+        _scope(s, item, job, "mail" if m.outgoing_id else _web_channel(job), m.application_id)
+        data(s, item)
+    # Only offer a manual mail check if no other problem would block this version.
+    if inp and m.outgoing_id and _profile_affected(s, m, inp):
+        raise Conflict("profile_changed")
+
+
+def validate(s: Any, row: Draft | Outgoing, m: ApplicationManifest, *, final: bool = False) -> None:
+    if row.application_id != m.application_id or _body(row) != m.body_json or latest(s, row).id != m.id:
+        raise Conflict("version_changed")
+    if isinstance(row, Draft) and (row.review_status not in ("pending", "approved") or row.application.drafts[-1].id != row.id):
+        raise Conflict("version_changed")
+    _verify(s, m, final=final)
+
+
+def confirm_mail_profile(s: Any, row: Outgoing, previous: ApplicationManifest, profile_digest: str) -> ApplicationManifest:
+    """Rebind only the profile of the exact saved message. This never grants approval or sends mail."""
+    try:
+        validate(s, row, previous, final=True)
+    except Conflict as blocked:
+        if blocked.reason != "profile_changed":
+            raise
+    else:
+        raise Conflict("version_changed")
+    revised = _create(s, s.get(Application, row.application_id), previous.body_json, previous.items_json,
+                      outgoing_id=row.id, prev=previous, reviewed_profile=profile_digest)
+    review(s, previous, "paused", reason="profile_changed")
+    review(s, revised, "profile_reviewed")
+    return revised
+
+
+def describe(s: Any, row: Draft | Outgoing) -> dict:
+    m = current(s, row)
+    reasons = []
+    try:
+        if isinstance(row, Outgoing) and row.status not in ("draft", "failed"):
+            raise Conflict("mail_closed")
+        # The applicant must reconcile a lost confirmation before revising stale evidence.
+        ensure_idle(s, row)
+        validate(s, row, m)
+    except Conflict as e:
+        reasons.append(e.reason)
+    return {"revision": m.revision, "manifest_id": m.id, "digest": m.digest, "can_act": not reasons,
+            "reasons": reasons, "affected_questions": list(conflicts(s, m))}
+
+
+def require_approved(s: Any, d: Draft, manifest_id: int | None = None) -> ApplicationManifest:
+    from . import consents
+
+    m = latest(s, d)
+    if not m or (manifest_id is not None and m.id != manifest_id):
+        raise Conflict("version_changed")
+    last = s.query(ManifestReview).filter_by(manifest_id=m.id).order_by(ManifestReview.id.desc()).first()
+    if d.review_status != "approved" or not last or last.action != "approved" or last.actor != "user":
+        raise Conflict("approval_required")
+    if last.consent_revision != consents.revision("web"):
+        raise Conflict("consent_changed")
+    validate(s, d, m)
+    ensure_idle(s, d)
+    return m
+
+
+def auto_manifest(s: Any, app_id: int, record: dict, files: dict[str, str]) -> ApplicationManifest:
+    from .agent import work
+
+    app = s.get(Application, app_id)
+    answers, unanswered, materials = work.rows_of(record, files)
+    body = {"answers": answers, "unresolved": unanswered, "attachments": materials}
+    if work.policy(app.job.company) != "auto":
+        raise Conflict("consent_changed")
+    if app.drafts and conflicts(s, latest(s, app.drafts[-1])):
+        raise Conflict("facts_changed")
+    m = _create(s, app, body, _items(s, materials))
+    _verify(s, m, final=True)
+    review(s, m, "approved", actor="auto")
+    return m
+
+
+def _pending(s: Any, application_id: int | None, outgoing_id: int | None = None) -> DeliveryAttempt | None:
+    owner = (DeliveryAttempt.application_id == application_id if application_id else DeliveryAttempt.outgoing_id == outgoing_id)
+    return s.query(DeliveryAttempt).filter(owner, DeliveryAttempt.state.in_(("sending", "unknown", "sent"))).first()
+
+
+def ensure_idle(s: Any, row: Draft | Outgoing) -> None:
+    app_id = row.application_id if isinstance(row, Draft) or row.kind == "application" else None
+    if active := _pending(s, app_id, row.id if isinstance(row, Outgoing) else None):
+        raise Conflict({"unknown": "outcome_unknown", "sent": "already_sent", "sending": "sending"}[active.state])
+
+
+def reserve(s: Any, m: ApplicationManifest, channel: str) -> int:
+    app_id = m.application_id if m.body_json.get("kind", "application") == "application" else None
+    if _pending(s, app_id, m.outgoing_id):
+        raise Conflict("outcome_unknown")
+    key = f"application:{app_id}" if app_id else f"mail:{m.outgoing_id}"
+    attempt = DeliveryAttempt(operation_key=key, application_id=app_id, outgoing_id=m.outgoing_id, manifest_id=m.id,
+                              channel=channel, attempt=s.query(DeliveryAttempt).filter_by(operation_key=key).count() + 1, state="sending")
+    s.add(attempt)
+    s.flush()
+    return attempt.id
+
+
+def start_web(app_id: int, manifest_id: int, *, uploaded: dict[str, str] | None = None) -> int:
+    from . import consents
+    from .agent import work
+
+    with db.session() as s:
+        writer(s)
+        from . import material_inputs
+        material_inputs.check_task(s)
+        m = s.get(ApplicationManifest, manifest_id)
+        if not m or m.application_id != app_id or m.outgoing_id:
+            raise Conflict("version_changed")
+        app = s.get(Application, app_id)
+        policy = work.policy(app.job.company)
+        inputs = s.get(MaterialInput, m.input_id) if m.input_id else None
+        if (policy == "hand_over" or material_inputs.active_grants().get("web") == -1
+                or inputs and inputs.consent_ids_json and inputs.consent_ids_json[0].get("web") == -1):
+            raise Conflict("manual_only")
+        if m.draft_id:
+            require_approved(s, s.get(Draft, m.draft_id), manifest_id)
+            approved = s.query(ManifestReview).filter_by(manifest_id=m.id).order_by(ManifestReview.id.desc()).first()
+            if approved.reason_code == "manual_only":
+                raise Conflict("manual_only")
+        else:
+            last = s.query(ManifestReview).filter_by(manifest_id=m.id).order_by(ManifestReview.id.desc()).first()
+            if policy != "auto" or not last or last.actor != "auto" or last.consent_revision != consents.revision("web"):
+                raise Conflict("consent_changed")
+        _verify(s, m, final=True)
+        actual = uploaded or {}
+        if list(actual) != [item["name"] for item in m.items_json]:
+            raise Conflict("unverified_attachment")
+        for item in m.items_json:
+            try:
+                path = Path(actual[item["name"]])
+                if hashlib.sha256(path.read_bytes()).hexdigest() != item["sha256"]:
+                    raise Conflict("material_changed")
+            except OSError as exc:
+                raise Conflict("material_missing") from exc
+        return reserve(s, m, "web")
+
+
+def verify_attempt(s: Any, attempt_id: int) -> None:
+    """Recheck the reserved web operation immediately before the actual click, without reserving a second one."""
+    from . import consents
+    from .agent import work
+
+    attempt = s.get(DeliveryAttempt, attempt_id)
+    if not attempt or attempt.channel != "web" or attempt.state != "sending":
+        raise Conflict("attempt_closed")
+    m = s.get(ApplicationManifest, attempt.manifest_id)
+    grant = s.query(ManifestReview).filter_by(manifest_id=m.id).order_by(ManifestReview.id.desc()).first()
+    if not grant or grant.action != "approved" or grant.consent_revision != consents.revision("web"):
+        raise Conflict("consent_changed")
+    choice = work.policy(s.get(Application, m.application_id).job.company)
+    if m.draft_id:
+        draft = s.get(Draft, m.draft_id)
+        if choice == "hand_over" or draft.review_status != "approved" or grant.actor != "user":
+            raise Conflict("approval_required")
+        validate(s, draft, m, final=True)
+    else:
+        if grant.actor != "auto" or choice != "auto":
+            raise Conflict("consent_changed")
+        _verify(s, m, final=True)
+
+
+def finish(s: Any, attempt_id: int, state: str, evidence_ref: str = "") -> None:
+    attempt = s.get(DeliveryAttempt, attempt_id)
+    if state not in {"sent", "unknown", "not_sent"} or attempt.state not in ("sending", "unknown"):
+        raise Conflict("attempt_closed")
+    attempt.state, attempt.finished_at, attempt.evidence_ref = state, now(), evidence_ref
+
+
+def resolution(s: Any, app: Application) -> dict:
+    """Bind the user's negative confirmation to this occurrence, including retries of the same manifest."""
+    if app.status != UNKNOWN:
+        return {}
+    attempt = _pending(s, app.id)
+    if attempt:
+        if attempt.state != "unknown":
+            return {}
+        return {"manifest_id": attempt.manifest_id, "expected_revision": attempt.attempt,
+                "digest": digest([app.id, attempt.id, attempt.manifest_id, attempt.started_at.isoformat()])}
+    return {"manifest_id": 0, "expected_revision": 0, "digest": digest([app.id, app.status, app.updated_at.isoformat()])}
+
+
+def resolve_unknown(s: Any, application_id: int, *, seen: dict) -> None:
+    if seen.get("not_submitted") is not True:
+        raise Conflict("confirmation_required", 428)
+    if request(s, f"resolve:{application_id}", seen):
+        raise Conflict("attempt_closed")
+    expected = resolution(s, s.get(Application, application_id))
+    if not expected:
+        raise Conflict("attempt_closed")
+    if any(k not in seen for k in expected):
+        raise Conflict("version_required", 428)
+    if any(expected[k] != seen[k] for k in expected):
+        raise Conflict("version_changed")
+    if attempt := _pending(s, application_id):
+        finish(s, attempt.id, "not_sent", "user_verified")
+
+
+def site_outcome(s: Any, app: Application, record: dict, *, sent: bool, began: Any = None) -> bool:
+    """A fresh verification of a web delivery can settle that attempt. A web draft says nothing about a mailbox."""
+    if app.status != UNKNOWN:
+        return False
+    attempt = _pending(s, app.id)
+    if not attempt:
+        return True
+    if attempt.state != "unknown" or attempt.channel != "web":
+        return False
+    # SQLite strips the UTC offset when a datetime is read back from the database.
+    if began and attempt.started_at.replace(tzinfo=None) > began.replace(tzinfo=None):
+        return False
+    if sent:
+        evidence = record.get("confirmation") or {}
+        if not all(str(evidence.get(key) or "").strip() for key in ("url", "words", "ties_to_posting")):
+            return False
+    else:
+        evidence = {"url": record.get("url"), "not_sent": record.get("not_sent")}
+        if not all(str(value or "").strip() for value in evidence.values()):
+            return False
+    finish(s, attempt.id, "sent" if sent else "not_sent", digest(evidence))
+    return True
+
+
+def recover_attempts() -> int:
+    """Run once after acquiring instance ownership. An interrupted call has no automatic retry."""
+    from .say import say as T
+
+    with db.session() as s:
+        writer(s)
+        interrupted = s.query(DeliveryAttempt).filter_by(state="sending").all()
+        for attempt in interrupted:
+            app = s.get(Application, attempt.application_id) if attempt.application_id else None
+            mail = s.get(Outgoing, attempt.outgoing_id) if attempt.outgoing_id else None
+            sent = bool(mail.status == "sent" and mail.message_id) if mail else lifecycle.is_sent(app)
+            finish(s, attempt.id, "sent" if sent else "unknown", "recovery")
+            if app and not sent and not lifecycle.is_sent(app):
+                lifecycle.move(app, UNKNOWN, source="recover")
+            if mail:
+                if not sent:
+                    mail.status, mail.error = "failed", T("server.outbox.theConnectionToThe")
+                for receipt in s.query(RequestReceipt).filter_by(
+                    scope=f"mail:{mail.id}:send", result_ref=str(attempt.id), status="sending"
+                ):
+                    receipt.status = "done" if sent else "outcome_unknown"
+        return len(interrupted)

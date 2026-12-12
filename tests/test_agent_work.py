@@ -254,9 +254,9 @@ def _app(job_id):
 def test_an_employer_the_applicant_sends_to_themselves_and_an_installation_from_before(agent):
     from autoapply.models import Application, Job
 
-    assert db.get_setting("submit.policy") == "auto" and agent.work.policy("Acme") == "auto"            # a new installation: send when nothing is open
+    assert db.get_setting("submit.policy") == "approve" and agent.work.policy("Acme") == "approve"
     db.set_setting("policy.manual_companies", ["acme"])
-    assert agent.work.policy("Acme Robotics") == "hand_over" and agent.work.policy("Northwind") == "auto"
+    assert agent.work.policy("Acme Robotics") == "hand_over" and agent.work.policy("Northwind") == "approve"
     # what an installation's old settings come to - an update does not switch on sending without being asked
     assert agent.work.policy_from_before() is None                                                           # nothing was ever set, nothing was ever done
     db.set_setting("onboarding.done", True)
@@ -695,7 +695,11 @@ def test_a_browser_can_be_tried_whatever_the_page_said_and_the_agent_moves_an_ap
     with db.session() as session:
         application = session.query(Application).filter_by(job_id=agent.job).one()
         application.status, application.last_event = "failed", "Access Forbidden"
-    response = make_draft(agent.job, {"browser_backend": "nodriver"})
+    from autoapply import material_plans
+    from autoapply.models import Job
+    with db.session() as session:
+        seen = material_plans.job_revision(session.get(Job, agent.job))
+    response = make_draft(agent.job, {"browser_backend": "nodriver", "expected_revision": seen, "request_id": "switch-browser"})
     with db.session() as session:
         assert session.get(Task, response["task_id"]).payload["browser_backend"] == "nodriver"
     assert all("access_restricted" not in card for card in list_todos())
@@ -765,7 +769,7 @@ def test_a_posting_applied_to_by_email_is_the_agents_like_any_other(agent):
     agent.ends.append(READY)
     tasks.enqueue("apply", ref=f"job:{agent.job}", payload={"job_id": agent.job})
     assert tasks.drain() == 1
-    assert agent.seen[-1]["mode"] == "auto"
+    assert agent.seen[-1]["mode"] == "prepare"
     assert any("email_application" in line for line in agent.seen[-1]["answers"].values())
 
 
@@ -816,7 +820,10 @@ def test_a_posting_the_agent_found_gone_goes_off_the_list_and_is_not_tried_again
     agent.ends.append(READY)
     asked = tasks.by_hand.set(True)
     try:
-        make_draft(agent.job, {})
+        from autoapply import material_plans
+        with db.session() as session:
+            seen = material_plans.job_revision(session.get(Job, agent.job))
+        make_draft(agent.job, {"expected_revision": seen, "request_id": "retry-offline"})
     finally:
         tasks.by_hand.reset(asked)
     assert tasks.drain() == 1 and len(agent.seen) == 2 and _state(agent.job)[0] == "draft_ready"

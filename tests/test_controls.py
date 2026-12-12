@@ -184,7 +184,8 @@ def test_persona_drives_defaults_display_and_wording(app_env):
     assert s["by"] == "template" and "financial analyst" in s["settings"]["intake.title_role_any"] and "senior" in s["settings"]["intake.title_none"]
     assert s["settings"]["sources.bigtech"]["amazon"] is False and "sponsorship" in s["scoring_md"]
     assert c.post("/api/persona/apply", json={"persona": {"stage": "x", "field": "business"}}).status_code == 400
-    assert c.post("/api/persona/apply", json={"persona": biz, "settings": s["settings"], "scoring_md": s["scoring_md"]}).status_code == 200
+    assert c.post("/api/persona/apply", json={"persona": biz, "settings": s["settings"], "scoring_md": s["scoring_md"],
+                                             "expected_revision": d["revision"], "request_id": "save-business"}).status_code == 200
     ok = lambda t, loc="Toronto, ON, CA": intake.check({"source": "x", "title": t, "location": loc})  # noqa: E731
     assert ok("Financial Analyst, New Grad") == "" and ok("Senior Financial Analyst") == "excluded" and ok("Graduate Software Engineer") == "role"
     assert ok("Junior Analyst", "London, UK") == "country"

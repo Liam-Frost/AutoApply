@@ -1170,5 +1170,8 @@
  "server.transfer.thePassphraseNeedsAt": "口令至少 {p0} 个字符",
  "server.transfer.thisIsNotA": "这不是 AutoApply 导出的会话文件",
  "server.transfer.whatTheFileHolds": "文件里的内容不是一份会话",
- "server.updates.whenIdle": "好的，等手上没事的时候切换到 {v}。"
+ "server.updates.whenIdle": "好的，等手上没事的时候切换到 {v}。",
+ "server.onboardingFields.prepareOff": "自动准备申请已关闭。",
+ "server.onboardingFields.rules": "本方向包含 {included}，排除 {excluded}。",
+ "server.handlers.selectResume": "有多份简历同样匹配。请在岗位详情里为本次申请选择一份。"
 }

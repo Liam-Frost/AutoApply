@@ -5,6 +5,7 @@ import { t as T, lang } from '../i18n/catalog'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, fmt } from '../api'
+import { requestId } from '../onboarding'
 import BulkBar from '../components/BulkBar.vue'
 import DataState from '../components/DataState.vue'
 import DataTable from '../components/DataTable.vue'
@@ -13,6 +14,7 @@ import EmptyState from '../components/EmptyState.vue'
 import EntityCell from '../components/cells/EntityCell.vue'
 import Icon from '../components/Icon.vue'
 import Menu from '../components/Menu.vue'
+import MaterialPlan from '../components/MaterialPlan.vue'
 import PageHead from '../components/PageHead.vue'
 import Popover from '../components/Popover.vue'
 import SectionHead from '../components/SectionHead.vue'
@@ -170,10 +172,11 @@ const BULK = {
 const bulkSaid = (action) => (r) => T(BULK[action][1], { n: r.done }, r.done) + (r.skipped && BULK[action][2] ? T(BULK[action][2], { n: r.skipped }, r.skipped) : '')
 async function bulk(action) {
   const ids = [...picked.value]
+  const items = rows.value.filter(j => picked.value.has(j.id)).map(j => ({ id: j.id, expected_revision: j.material_revision }))
   if (action === 'draft' && ids.length > 5 && !(await ask(T('postings.startManyAsk', { n: ids.length })))) return
   if (action === 'mark_submitted' && !(await ask(T('postings.markManyAsk', { n: ids.length }, ids.length)))) return
   // (when the batch did not go through, what was ticked stays ticked: it can be tried again without ticking it all once more)
-  if ((await run(() => api.post('/jobs/bulk', { action, ids }), bulkSaid(action), load)) !== false) picked.value = new Set()
+  if ((await run(() => api.post('/jobs/bulk', action === 'draft' ? { action, items, request_id: requestId() } : { action, ids }), bulkSaid(action), load)) !== false) picked.value = new Set()
 }
 
 async function read() { jobs.value = (await api.get('/jobs')).jobs }
@@ -206,7 +209,17 @@ const appEnded = (a) => !a || ['withdrawn', 'returned'].includes(a.stage)
 const live = (j) => !!j.app && !appEnded(j.app)
 const isSent = (j) => ['submitted', 'confirmed', 'rejected', 'interview', 'assessment', 'offer'].includes(j.app_status)
 const canStart = (j) => !live(j) && !!j.apply_url && j.online
-const start = (j) => act(() => api.post(`/jobs/${j.id}/draft`), T('postings.started'))
+const planInput = ref(null)
+watch(() => [sel.value?.id, sel.value?.directions?.revision, sel.value?.material_revision], (now, old) => {
+  if (now.some((key, i) => key !== old[i])) planInput.value = null
+}, { flush: 'sync' })
+const start = (j) => act(() => api.post(`/jobs/${j.id}/draft`, {
+  expected_revision: j.material_revision, request_id: requestId(),
+  ...(j.id === sel.value?.id && planInput.value ? { input_id: planInput.value } : {}),
+}), T('postings.started'))
+const selectField = (j, field) => act(() => api.put('/persona', {
+  job_id: j.id, selected_id: field, expected_revision: j.directions.revision, request_id: requestId(),
+}), T('postings.saved'))
 const rescore = (j) => act(() => api.post(`/jobs/${j.id}/score`), T('postings.scoring'))
 const setStatus = (j, s) => act(() => api.patch(`/jobs/${j.id}`, { status: s }), s === 'skipped' ? T('postings.skipped') : T('postings.restored'))
 const setArchived = (j, on) => act(() => api.post('/jobs/bulk', { action: on ? 'archive' : 'unarchive', ids: [j.id] }), on ? T('postings.archived') : T('postings.unarchived'))
@@ -434,7 +447,19 @@ onMounted(async () => { await load(); if (route.query.open) show(route.query.ope
       <Menu :label="$t('postings.row.menu')" :items="menuOf(sel, true)" align="start" @pick="(id) => onMenu(sel, id)" />
     </div>
     <p v-if="!sel.apply_url" class="callout warn"><Icon name="alert" /><span>{{ $t('postings.noLink') }}</span></p>
+    <div v-if="sel.directions?.groups?.length" class="card">
+      <SectionHead :title="$t('onboardingFields.primary')" :help="$t('onboardingFields.primaryHelp')" />
+      <div v-for="group in sel.directions.groups" :key="group.id" class="mt-2">
+        <label v-if="!group.reason">
+          <input type="radio" name="posting-field" :checked="sel.directions.selected_id === group.id" @change="selectField(sel, group.id)" />
+          {{ group.name }} · {{ $t('onboardingFields.matched') }} {{ group.word }}
+        </label>
+        <span v-else class="t-meta">{{ group.name }} · {{ group.why }} {{ group.word }}</span>
+      </div>
+    </div>
 
+    <MaterialPlan v-if="!live(sel)" :key="sel.id + ':' + sel.directions?.revision + ':' + sel.material_revision"
+                  :job="sel" @selected="id => planInput = id" />
     <div v-if="editing" class="card">
       <SectionHead :title="$t('postings.editTitle')" :help="$t('postings.editHow')" />
       <div class="kv">

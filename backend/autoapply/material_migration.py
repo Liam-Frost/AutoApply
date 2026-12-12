@@ -1,0 +1,268 @@
+"""Verified takeover of an existing SQLite library, before workers can run."""
+from __future__ import annotations
+
+from contextlib import closing
+from datetime import datetime
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+
+from . import config
+
+WRITER_VERSION = 1
+GUARD = "migrated.material_guard.v1"
+PROGRESS = "migrated.material_inventory.v1"
+BATCH = 64
+
+
+def register_writer(conn):
+    """Old executables do not register this function. Their DML must fail in SQLite itself."""
+    conn.create_function("autoapply_writer_v1", 0, lambda: WRITER_VERSION, deterministic=True)
+
+
+def _tables(db):
+    return {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+
+
+def _guard(db, tables):
+    if "settings" not in tables:
+        return None
+    rows = db.execute("SELECT key,value FROM settings WHERE key LIKE 'migrated.material_guard.v%'").fetchall()
+    if not rows:
+        return None
+    if len(rows) != 1 or rows[0][0] != GUARD:
+        raise ValueError("incompatible_material_store")
+    record = json.loads(rows[0][1])
+    if record.get("writer") != WRITER_VERSION:
+        raise ValueError("incompatible_material_store")
+    return record
+
+
+def _read(path):
+    return closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True))
+
+
+def can_activate(release_dir: Path) -> bool:
+    """Check the actual release without importing or executing any of its code."""
+    if not config.DB_PATH.exists():
+        return True
+    try:
+        with _read(config.DB_PATH) as db:
+            if not _guard(db, _tables(db)):
+                return True
+        package = Path(release_dir) / "backend" / "autoapply"
+        migration = (package / "material_migration.py").read_text(encoding="utf-8")
+        engine = (package / "db.py").read_text(encoding="utf-8")
+        return (bool(re.search(rf"^WRITER_VERSION\s*=\s*{WRITER_VERSION}\s*$", migration, re.M))
+                and "autoapply_writer_v1" in migration and "material_migration.register_writer(" in engine
+                and "material_migration.take_over(" in engine)
+    except (OSError, ValueError, sqlite3.Error):
+        return False
+
+
+def _active(db, tables):
+    for table, clause in (
+        ("tasks", "status='running'"), ("outgoing", "status IN ('sending','unknown')"),
+        ("applications", "status IN ('submitting','submit_unknown')"),
+        ("delivery_attempts", "state IN ('sending','reserved','unknown')"),
+    ):
+        if table in tables and db.execute(f"SELECT 1 FROM {table} WHERE {clause} LIMIT 1").fetchone():
+            raise ValueError(f"verify_before_takeover:{table}")
+
+
+def _relative(path, roots):
+    parts = str(path).replace("\\", "/").split("/")
+    for i in range(len(parts) - 1, -1, -1):
+        if parts[i] in roots and all(p not in ("", ".", "..") and ":" not in p for p in parts[i:]):
+            return Path(*parts[i:])
+    return None
+
+
+def _attachment_path(data, storage, sha, checked):
+    """Historical snapshots may have no Document or MaterialVersion of their own."""
+    relative = _relative(storage, {"material-versions"})
+    if not relative or not (data / relative).is_file():
+        raise ValueError("backup_file_missing")
+    if relative not in checked:
+        with (data / relative).open("rb") as src:
+            checked[relative] = hashlib.file_digest(src, "sha256").hexdigest()
+    if checked[relative] != sha:
+        raise ValueError("backup_file_changed")
+    return relative
+
+
+def _relocate(data, original):
+    rel = _relative(original, {"files", "materials", "agent", "material-versions"})
+    return str(config.DATA / rel) if rel and (data / rel).is_file() else original
+
+
+def verify_archive(staging: Path, *, relocating=False):
+    """Inspect the restored DB, its version bytes and corresponding permissions before making it live."""
+    data = staging / "data"
+    with closing(sqlite3.connect(data / "app.db")) as saved:
+        register_writer(saved)
+        if saved.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+            raise ValueError("backup_integrity")
+        tables = _tables(saved)
+        if "settings" not in tables:
+            raise ValueError("backup_schema")
+        if relocating:
+            _active(saved, tables)
+        if _guard(saved, tables) and not {"material_permissions", "material_versions", "delivery_attempts"} <= tables:
+            raise ValueError("backup_schema")
+        checked, versions = {}, {}
+        if "material_versions" in tables:
+            rows = saved.execute("SELECT id,storage_key,sha256,evidence_state FROM material_versions").fetchall()
+            for vid, storage, sha, state in rows:
+                if not saved.execute("SELECT 1 FROM material_permissions WHERE material_version_id=?", (vid,)).fetchone():
+                    raise ValueError("backup_permission")
+                if not storage and state != "verified":
+                    continue
+                relative = _attachment_path(data, storage, sha, checked)
+                versions[vid] = relative
+                if relocating and Path(storage) != config.DATA / relative:
+                    saved.execute("UPDATE material_versions SET storage_key=? WHERE id=?", (str(config.DATA / relative), vid))
+        if "application_manifests" in tables:
+            for mid, raw in saved.execute("SELECT id,items_json FROM application_manifests").fetchall():
+                items = json.loads(raw)
+                for item in items:
+                    storage, sha = item.get("storage_key"), item.get("sha256")
+                    if not storage and not sha:
+                        # A legacy or portal-only reference cannot acquire new evidence on restore.
+                        continue
+                    relative = _attachment_path(data, storage, sha, checked)
+                    if item.get("version_id") and versions.get(item["version_id"]) != relative:
+                        raise ValueError("backup_version_mismatch")
+                    if relocating:
+                        item["storage_key"] = str(config.DATA / relative)
+                        if item.get("source"):
+                            item["source"] = _relocate(data, item["source"])
+                if relocating and items != json.loads(raw):
+                    # Keep the original observed body, digest, review and version references intact.
+                    saved.execute("UPDATE application_manifests SET items_json=? WHERE id=?", (json.dumps(items), mid))
+        if relocating and "documents" in tables:
+            for did, path in saved.execute("SELECT id,path FROM documents").fetchall():
+                new_path = _relocate(data, path)
+                if new_path != path:
+                    saved.execute("UPDATE documents SET path=? WHERE id=?", (new_path, did))
+            if "meta" in {column[1] for column in saved.execute("PRAGMA table_info(documents)")}:
+                for did, raw in saved.execute("SELECT id,meta FROM documents WHERE meta IS NOT NULL").fetchall():
+                    meta = json.loads(raw) or {}
+                    updated = {key: _relocate(data, val) if key in ("pdf", "docx", "project") and isinstance(val, str)
+                               else val for key, val in meta.items()}
+                    if updated != meta:
+                        saved.execute("UPDATE documents SET meta=? WHERE id=?", (json.dumps(updated), did))
+        saved.commit()
+
+
+def check_restore(candidate: Path):
+    """A snapshot cannot undo a delivery, a confirmed review or a withdrawn permission."""
+    if not config.DB_PATH.is_file():
+        return
+    with _read(config.DB_PATH) as live, _read(candidate) as saved:
+        tables, available = _tables(live), _tables(saved)
+        if _guard(live, tables) and not _guard(saved, available):
+            raise ValueError("older_writer")
+        _active(live, tables)
+        for table, selected in (
+            ("delivery_attempts", "1"), ("action_consents", "1"), ("manifest_reviews", "1"),
+            ("material_permissions", "1"), ("fact_revisions", "1"),
+            ("outgoing", "status='sent' OR message_id<>''"),
+            ("applications", "submitted_at IS NOT NULL OR status IN ('submitted','confirmed')"),
+        ):
+            if table not in tables:
+                continue
+            for record in live.execute(f"SELECT * FROM {table} WHERE {selected}"):
+                if table not in available or saved.execute(f"SELECT * FROM {table} WHERE id=?", (record[0],)).fetchone() != record:
+                    raise ValueError(f"restore_would_lose:{table}")
+
+
+def preflight(c):
+    """Return None on restart. Never apply the legacy writer check to normal worker recovery."""
+    db = c.connection.driver_connection
+    tables = _tables(db)
+    if _guard(db, tables):
+        return None
+    if not tables:
+        return {}
+    from . import backup
+
+    _active(db, tables)
+    directory = config.DATA / "upgrade-backups"
+    directory.mkdir(exist_ok=True)
+    needed = (db.execute("PRAGMA page_count").fetchone()[0] * db.execute("PRAGMA page_size").fetchone()[0]
+              + sum(path.stat().st_size for path, _ in backup.contents()))
+    if shutil.disk_usage(directory).free < needed * 3:
+        raise ValueError("insufficient_backup_space")
+    path = directory / f"before-materials-{datetime.now():%Y%m%d-%H%M%S-%f}.zip"
+    count = backup.archive(path, migration=True)
+    with path.open("rb") as f:
+        checksum = hashlib.file_digest(f, "sha256").hexdigest()
+    previous = config.DATA / "run" / "active-release"
+    return {"archive": path.name, "files": count, "sha256": checksum,
+            "previous_release": previous.read_text(encoding="utf-8").strip() if previous.is_file() else ""}
+
+
+def take_over(c, checkpoint):
+    """Commit the compatibility boundary, old queue hold and checkpoint reference together."""
+    db = c.connection.driver_connection
+    guards = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
+    for table in sorted(_tables(db)):
+        quoted = table.replace('"', '""')
+        for op in ("INSERT", "UPDATE", "DELETE"):
+            key = f"material_guard_v1_{op}_{quoted}"
+            if key not in guards:
+                db.execute(f'CREATE TRIGGER IF NOT EXISTS "{key}" BEFORE {op} ON "{quoted}" '
+                           "WHEN autoapply_writer_v1() IS NOT 1 BEGIN SELECT RAISE(ABORT,'incompatible_writer'); END")
+    if checkpoint is None:
+        return
+    queued = [row[0] for row in db.execute("SELECT id FROM tasks WHERE status='queued' AND kind IN "
+                                          "('apply','submit','send','deliver','draft','auto_apply','discover','tailor','cover_letter','profile_init')")]
+    if queued:
+        db.executemany("UPDATE tasks SET status='waiting_human' WHERE id=?", [(i,) for i in queued])
+    record = {**checkpoint, "writer": WRITER_VERSION, "held_tasks": queued}
+    db.execute("INSERT INTO settings(key,value) VALUES (?,?)", (GUARD, json.dumps(record)))
+
+
+def resume():
+    """Each batch and its cursor commit together. Never promote a legacy approval to an active review."""
+    from . import db, delivery_review, material_versions, materials
+    from .models import Document, Draft, Outgoing, Setting
+
+    if (db.get_setting(PROGRESS) or {}).get("complete"):
+        return
+    materials.mark_overwritten()
+    for model in (Document, Draft, Outgoing):
+        key = model.__tablename__
+        while True:
+            with db.session() as s:
+                delivery_review.writer(s)
+                progress = s.get(Setting, PROGRESS)
+                if progress is None:
+                    progress = Setting(key=PROGRESS, value="{}")
+                    s.add(progress)
+                stats = db._loads(progress.value)
+                if stats.get("complete"):
+                    return
+                rows = s.query(model).filter(model.id > stats.get(key, 0)).order_by(model.id).limit(BATCH).all()
+                for row in rows:
+                    if model == Document:
+                        version = material_versions.ensure(s, row)
+                        if (not material_versions.permission(s, version.id) or
+                                version.evidence_state == "verified" and not material_versions.valid(s, version.id)):
+                            raise ValueError("material_inventory_changed")
+                        state = version.evidence_state
+                        stats[state] = stats.get(state, 0) + 1
+                    elif not delivery_review.latest(s, row):
+                        delivery_review.record(s, row, legacy=True)
+                    stats[key] = row.id
+                progress.value = db._dumps(stats)
+            if len(rows) < BATCH:
+                break
+    with db.session() as s:
+        delivery_review.writer(s)
+        progress = s.get(Setting, PROGRESS)
+        progress.value = db._dumps({**db._loads(progress.value), "complete": True})

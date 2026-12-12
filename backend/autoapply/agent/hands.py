@@ -145,6 +145,8 @@ class Hands:
     def __init__(self, page: Any, *, files: dict[str, str] | None = None, shots: Path | None = None) -> None:
         self.page, self.files, self.shots = page, dict(files or {}), shots
         self.snapshot_upload: Any = None
+        self.manifest_id: int | None = None
+        self.job_id: int | None = None
         self.uploaded: dict[str, str] = {}
         self.n_shots = 0
         self._seen: dict[str, str] = {}      # the controls as they were last told to the agent: number -> its line
@@ -346,6 +348,14 @@ class Hands:
         before = self._pages()
         if self.snapshot_upload:
             path = self.snapshot_upload(path)
+        if self.manifest_id:
+            from .. import delivery_review
+
+            path = delivery_review.upload(self.manifest_id, file, path)
+        elif self.job_id:
+            from .. import delivery_review
+
+            path = delivery_review.prepare_upload(self.job_id, file, self.files[file], path)
         if at["tag"] == "input" and at["type"] == "file" and hasattr(self.page, "set_files_of"):
             # the ordinary browser: the field is the one _at just found (window.__aaAt) - through frames and shadow
             # roots, as every other action reaches it. Its locators see the page itself only.

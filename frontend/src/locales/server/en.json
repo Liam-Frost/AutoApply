@@ -1170,5 +1170,8 @@
  "server.transfer.thePassphraseNeedsAt": "The passphrase needs at least {p0} characters",
  "server.transfer.thisIsNotA": "This is not a sign-in file exported by AutoApply",
  "server.transfer.whatTheFileHolds": "What the file holds is not a sign-in",
- "server.updates.whenIdle": "All right: AutoApply switches to {v} once nothing is being done."
+ "server.updates.whenIdle": "All right: AutoApply switches to {v} once nothing is being done.",
+ "server.onboardingFields.prepareOff": "Automatic application preparation is off.",
+ "server.onboardingFields.rules": "This field includes {included} and excludes {excluded}.",
+ "server.handlers.selectResume": "Several résumés match equally well. Choose one for this application in the posting details."
 }

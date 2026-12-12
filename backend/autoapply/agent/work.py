@@ -28,7 +28,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .. import config, db, lifecycle, messages, notify
-from ..models import SENT, UNKNOWN, Application, Draft, Job, now
+from ..models import SENT, UNKNOWN, Application, Draft, Job, Task, now
 from . import brief, run
 
 log = logging.getLogger("autoapply.agent")
@@ -105,7 +105,6 @@ def say(application_id: int, text: str) -> None:
 
 def being_worked(job_id: int) -> int:
     """The task of the run that is working this posting's application this moment (0: none is)."""
-    from ..models import Task
 
     with db.session() as s:
         t = s.query(Task).filter_by(kind="apply", ref=f"job:{job_id}", status="running").first()
@@ -114,8 +113,6 @@ def being_worked(job_id: int) -> int:
 
 def expected(job_id: int) -> bool:
     """Is a run for this posting's application waiting in the queue (so that one may begin any moment)?"""
-    from ..models import Task
-
     with db.session() as s:
         return s.query(Task).filter_by(kind="apply", ref=f"job:{job_id}", status="queued").count() > 0
 
@@ -132,8 +129,9 @@ def spent(application_id: int) -> dict[str, Any]:
 def policy(company: str = "") -> str:
     """How applications are sent, as the applicant has set it: auto | approve | hand_over. An employer they named as
     one whose applications they send themselves is theirs whatever the general setting says."""
-    p = str(db.get_setting("submit.policy") or "auto")
-    if any(c and c.strip().lower() in (company or "").lower() for c in (db.get_setting("policy.manual_companies") or [])):
+    from .. import consents
+    p = consents.current("web")["choice"]
+    if any(c.strip().casefold() in (company or "").casefold() for c in (db.get_setting("policy.manual_companies") or []) if c and c.strip()):
         return "hand_over"
     return p if p in MODE_OF_POLICY else "approve"
 
@@ -208,19 +206,21 @@ def _shown(v: Any) -> str:
 def work(job_id: int, *, task_id: int | None = None, instructions: str = "", page: Any = None) -> dict[str, Any]:
     """Run the agent on the application for this posting, and settle what came of it. Returns the task's result.
     ``instructions``: what the applicant said when they asked for this application; kept for every run of it."""
-    from .. import browser
+    from sqlalchemy import text
+    from .. import browser, consents, delivery_review, material_inputs, material_plans
 
     with db.session() as s:
+        s.execute(text("BEGIN IMMEDIATE"))
         job = s.get(Job, job_id)
         if job is None or not job.apply_url:
             return {"skipped": "the posting is gone or has no address to apply at"}
         app = job.application
+        if app and app.status in SENT:
+            return {"already_applied": True}
         if app is None:
             app = Application(job_id=job.id, status="recon", channel=job.channel)
             s.add(app)
             s.flush()
-        if app.status in SENT and app.status != UNKNOWN:
-            return {"already_applied": True}
         from .. import tasks as _tasks
 
         if app.status == "withdrawn" and not _tasks.running_by_hand():
@@ -228,7 +228,40 @@ def work(job_id: int, *, task_id: int | None = None, instructions: str = "", pag
             # not - not a task that was still in the queue when they decided.
             return {"skipped": "the applicant is not applying for this one"}
         draft = app.drafts[-1] if app.drafts else None
+        task = s.get(Task, task_id) if task_id else None
+        task_payload = task.payload if task else {}
         mode = mode_for(app.status, draft, job.company)
+        approved = None
+        job_revision = material_plans.job_revision(job)
+        input_id = task_payload.get("input_id")
+        if task_payload.get("verified_manifest_id") and mode != "verify":
+            mode = "prepare"
+        elif (task_payload.get("review_only") or task_payload.get("continuation")) and mode != "verify":
+            prior = delivery_review.latest(s, draft) if draft else None
+            if not prior or prior.id != task_payload.get("manifest_id") or draft.review_status != "pending":
+                return {"skipped": "version_changed"}
+            if task_payload.get("review_only"):
+                mode = "prepare"
+        elif task_payload.get("manifest_id") and mode not in ("verify", "send", "hand_over"):
+            return {"skipped": "approval_required"}
+        if mode in ("auto", "send") and (task_payload.get("consent_ids") or {}).get("web") == -1:
+            mode = "hand_over"
+        if mode == "auto" and (task_payload.get("review_only") or task_id and not consents.still_valid(task_payload, "web")):
+            mode = "prepare"
+        if mode == "send" or mode == "hand_over" and task_payload.get("manifest_id") and not task_payload.get("continuation"):
+            if not draft:
+                return {"skipped": "approval_required"}
+            try:
+                approved = delivery_review.require_approved(s, draft, task_payload.get("manifest_id"))
+                allowed_files = delivery_review.files(s, approved)
+            except delivery_review.Conflict as exc:
+                if task_payload.get("manifest_id"):
+                    return {"skipped": exc.reason}
+                approved, mode = None, "prepare"
+        if mode != "verify":
+            material_inputs.check_task(s)
+            if input_id:
+                material_plans.require_input(s, job, input_id)
         email_delivery = job.channel == "email" and mode != "verify"
         if email_delivery:
             instructions = ("This posting is applied to by e-mail: write the mail and hand it over with email_application (see the manual). " + instructions)
@@ -258,31 +291,33 @@ def work(job_id: int, *, task_id: int | None = None, instructions: str = "", pag
     left = _left(folder)
     if left["steps"] < 20 or left["seconds"] < 120:
         return _budget_used(app_id, title, folder)
-    applicant = brief.applicant_on_file(channel)
-    _own_letter(applicant, job_id)
-    for name, (path, note) in run.made_files(folder).items():      # what earlier runs of this application put together
-        applicant.files.setdefault(name, path)
-        applicant.file_notes.setdefault(name, note)
-    if mode != "verify":
+    applicant = brief.applicant_on_file(channel, job_id=job_id,
+                                        input_id=input_id if mode != "verify" else None,
+                                        include_documents=mode != "verify" and not approved)
+    if not approved and mode != "verify":
+        _own_letter(applicant, job_id, input_id)
+        if not input_id:
+            for name, (path, note) in run.made_files(folder).items():
+                applicant.files.setdefault(name, path)
+                applicant.file_notes.setdefault(name, note)
+    if approved or mode == "verify":
+        applicant.files = dict(allowed_files) if approved else {}
+        applicant.file_notes = {name: "Approved for this application only." for name in applicant.files}
+    elif input_id:
+        answers["(the résumé for this application)"] = "Use only the selection made for this application. Do not substitute or tailor another version."
+    else:
         told = _resume(applicant, about_job, base)
         if told:
             answers["(the résumé for this application)"] = told
     checkpoint = None
     if task_id is not None:
-        from ..models import Task
-
         with db.session() as session:
             generation = session.get(Task, task_id).attempts
         checkpoint = lambda tool: tasks.checkpoint(task_id, generation, {"tool": tool, "application_id": app_id,
                                                                           "job_id": job_id, "mode": mode,
                                                                           "draft_id": draft.id if draft else None})
     began = now()
-    changed = False
-    if task_id is not None:
-        from ..models import Task as _Task
-
-        with db.session() as session:
-            changed = bool((session.get(_Task, task_id).payload or {}).get("_changed_browser"))
+    changed = bool(task_payload.get("_changed_browser"))
 
     def card(kind: str, why: str, more: dict[str, Any]) -> int:      # the agent waits for the applicant: a code, a confirmation
         head = {"code": T("server.agent.work.pleaseEnterTheCode", p0=title), "confirm": T("server.agent.work.waitingForYourConfirmation", p0=title)}[kind]
@@ -292,13 +327,14 @@ def work(job_id: int, *, task_id: int | None = None, instructions: str = "", pag
         """The application's e-mail, on record - and sent, when the applicant has set that mails go by themselves and
         this run is one that may send."""
         from .. import mail as _mail
-        from .. import outbox
+        from .. import consents, outbox
 
         oid = outbox.compose(app_id, kind="application", to=to, cc=cc, subject=subject, body=body, attachments=[{"name": n, "path": p} for n, p in files.items()],
                              title=T("server.agent.work.theEMailIs", p0=title))
         if mode not in ("auto", "send"):
             return {"id": oid, "sent": False, "why": "this run prepares and does not send"}
-        if outbox.policy() != "auto":
+        if (outbox.policy() != "auto" or not consents.still_valid(task_payload, "mail")
+                or not consents.still_valid(task_payload, "web")):
             return {"id": oid, "sent": False, "why": "they have set that they look at a mail before it goes"}
         if not _mail.can_send():
             return {"id": oid, "sent": False, "why": "the program has not been allowed to send from their mailbox yet"}
@@ -318,13 +354,65 @@ def work(job_id: int, *, task_id: int | None = None, instructions: str = "", pag
     kept = page is not None      # (the window of the run before this one, kept open for the approval: it goes on in it)
     import contextlib
 
+    attempt_id = None
+
+    def check_access():
+        if mode == "verify":
+            return
+        if task_payload.get("auto_prepare") and not consents.still_valid(task_payload, "prepare"):
+            raise delivery_review.Conflict("consent_changed")
+        if mode == "auto" and (policy(posting.company) != "auto" or task_id and not consents.still_valid(task_payload, "web")):
+            raise delivery_review.Conflict("consent_changed")
+        with db.session() as session:
+            active = session.get(Application, app_id)
+            if not active or lifecycle.closed_to_work(active) or material_plans.job_revision(active.job) != job_revision:
+                raise delivery_review.Conflict("posting_changed")
+            material_inputs.check_task(session)
+            if attempt_id:
+                delivery_review.verify_attempt(session, attempt_id)
+            elif approved:
+                delivery_review.require_approved(session, session.get(Draft, draft.id), approved.id)
+
+    def before_send(desk):
+        nonlocal attempt_id
+        if attempt_id or mode not in ("auto", "send") or email_delivery:
+            raise delivery_review.Conflict("approval_required")
+        check_access()
+        manifest = approved
+        if not manifest:
+            with db.session() as session:
+                delivery_review.writer(session)
+                material_inputs.check_task(session)
+                manifest = delivery_review.auto_manifest(session, app_id, desk.reported, desk.hands.files)
+        attempt_id = delivery_review.start_web(app_id, manifest.id, uploaded=desk.hands.uploaded)
+
+    def uncertain():
+        with db.session() as session:
+            delivery_review.writer(session)
+            delivery_review.finish(session, attempt_id, "unknown")
+            lifecycle.move(session.get(Application, app_id), UNKNOWN, source="run")
+        lifecycle.outcome_unknown(app_id, title, T("server.agent.work.theAgentWasAbout"))
+
+    check_access()
     opened = contextlib.nullcontext(page) if kept else browser.open_page(site, headless=mode != "hand_over" and not wanted and not db.get_setting("agent.show_window"), url=posting.url)
     with opened as page:
         if not kept:
             (folder / run.WINDOW).unlink(missing_ok=True)
         used = browser.in_use()[0]
-        result = run.apply(page, posting, applicant, folder, mode=mode, answers=answers or None, job_id=job_id, record=record, budget=left, on_hand=handed, heard=heard, on_checkpoint=checkpoint, email_delivery=email_delivery,
-                           card=card, changed_browser=changed, mail_out=mail_out)
+        try:
+            with run.guards(manifest_id=approved.id if approved else None, before_send=before_send, check_access=check_access):
+                result = run.apply(page, posting, applicant, folder, mode=mode, answers=answers or None, job_id=job_id, record=record, budget=left, on_hand=handed, heard=heard, on_checkpoint=checkpoint, email_delivery=email_delivery,
+                                   card=card, changed_browser=changed, mail_out=mail_out)
+        except Exception:
+            if attempt_id:
+                uncertain()
+            raise
+        if attempt_id:
+            conf = (result.record or {}).get("confirmation") or {}
+            confirmed = result.outcome == "submitted" and all(str(conf.get(k) or "").strip() for k in ("url", "words", "ties_to_posting"))
+            if not confirmed:
+                uncertain()
+                return {"status": UNKNOWN, "steps": result.steps}
         if changed and result.outcome not in ("other_browser", "cannot", "gone"):
             # The other browser was refused and this one was not: the site's work moves to this browser - before its
             # sign-in is saved, so that what was signed in to here is kept (and not held back as "the other browser's").
@@ -337,18 +425,22 @@ def work(job_id: int, *, task_id: int | None = None, instructions: str = "", pag
             browser.save_state(site, page.context)
         except Exception as e:  # noqa: BLE001 - the window is gone (the applicant closed it): the run's outcome stands
             log.info("the session of %s was not kept after the run (%s)", site, type(e).__name__)
-        settled = _after(app_id, job_id, title, site, mode, result, folder, began, changed, used)
+        settled = _after(app_id, job_id, title, site, mode, result, folder, began,
+                         attempt_id=attempt_id, task_payload=task_payload)
         if _same_form(app_id):
             return {"status": "same_posting", "steps": result.steps}
         if not kept and task_id is not None and mode == "prepare" and result.outcome == "ready" and settled.get("status") == "ready":
             # The record waits for the applicant's approval. The window stays open a while: approved in that time, the
             # record is sent from where it is - no new browser, no way back to the form, no second look at every field.
-            if _keep_for_approval(task_id, app_id, int(settled.get("draft_id") or 0), page, folder):
-                return work(job_id, task_id=task_id, page=page)
+            resumed = _keep_for_approval(task_id, app_id, int(settled.get("draft_id") or 0), page, folder)
+            if resumed:
+                with material_inputs.running(resumed):
+                    return work(job_id, task_id=task_id, page=page)
         return settled
 
 
-def _after(app_id: int, job_id: int, title: str, site: str, mode: str, result: run.Result, folder: Path, began: Any, changed: bool, used: str) -> dict[str, Any]:
+def _after(app_id: int, job_id: int, title: str, site: str, mode: str, result: run.Result, folder: Path, began: Any, *,
+           attempt_id: int | None, task_payload: dict) -> dict[str, Any]:
     """What follows from a run, once its window has done its part."""
     from .. import tasks
 
@@ -359,27 +451,34 @@ def _after(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
     if result.outcome == "other_browser":
         # the agent found this browser refused: the application is taken up again in the other one, now
         to = str(result.record.get("browser") or "")
-        tasks.enqueue("apply", ref=f"job:{job_id}", payload={"job_id": job_id, "browser_backend": to, "_changed_browser": True}, priority=20, dedupe=False)
+        tasks.enqueue("apply", ref=f"job:{job_id}", payload={**task_payload, "job_id": job_id, "browser_backend": to, "_changed_browser": True}, priority=20, dedupe=False)
         return {"status": "other_browser", "browser": to}
-    if result.unheard and result.outcome != "submitted" and result.stopped != "stopped":
-        # the applicant said something after the run's last action: it is in the brief of the next run, which is this one
-        tasks.enqueue("apply", ref=f"job:{job_id}", payload={"job_id": job_id, "said": now().isoformat()}, priority=20)
-    return settle(app_id, job_id, title, site, mode, result, folder, began=began)
+    settled = settle(app_id, job_id, title, site, mode, result, folder, began=began, used_files=result.used_files,
+                     attempt_id=attempt_id, task_payload=task_payload)
+    if result.unheard and settled.get("draft_id"):
+        # Words received after the last action refer to the draft just published, never to an earlier approval.
+        from .. import delivery_review
+        with db.session() as s:
+            delivery_review.writer(s)
+            draft = s.get(Draft, settled["draft_id"])
+            if draft.review_status == "pending":
+                manifest = delivery_review.current(s, draft)
+                payload = {**task_payload, "job_id": job_id, "said": now().isoformat(), "review_only": True,
+                           "manifest_id": manifest.id, "read_manifest_id": manifest.id, "expected_revision": manifest.revision}
+                tasks.enqueue("apply", ref=f"job:{job_id}", payload=payload, priority=20, session=s)
+    return settled
 
 
-def _keep_for_approval(task_id: int, app_id: int, draft_id: int, page: Any, folder: Path) -> bool:
-    """Keep the window of a record that waits for approval, for ``agent.keep_window_minutes``. True when it was
-    approved in that time (the run that sends it goes on in this window); False when the time is up, the record was
-    changed or put aside, the applicant stopped it, the program is to stop, or a newer one needed the place."""
+def _keep_for_approval(task_id: int, app_id: int, draft_id: int, page: Any, folder: Path) -> Task | None:
+    """Reuse the window for its own approval only. The approval owns the input versions and grants."""
     import threading
     import time
 
-    from .. import browser, tasks
-    from ..models import Draft, Task
+    from .. import browser, delivery_review, tasks
 
     minutes = float(db.get_setting("agent.keep_window_minutes") or 0)
     if minutes <= 0 or not draft_id:
-        return False
+        return None
     most = max(1, int(db.get_setting("agent.keep_window_most") or 3))
     while len(tasks.KEPT) >= most:      # the oldest one gives its place up
         oldest = next(iter(tasks.KEPT))
@@ -393,21 +492,34 @@ def _keep_for_approval(task_id: int, app_id: int, draft_id: int, page: Any, fold
     try:
         while time.monotonic() < until and not done.is_set():
             if (folder / run.STOP).exists() or tasks.retiring() or db.get_setting("runtime.upgrade_requested") or db.get_setting("schedule.draining"):
-                return False
+                return None
             with db.session() as s:
+                delivery_review.writer(s)
                 d = s.get(Draft, draft_id)
                 if d is None or d.review_status in ("rejected", "superseded", "closed"):
-                    return False
+                    return None
                 if d.review_status == "approved":
-                    # the approval queued a run to send it; this window is that run now
-                    for t in s.query(Task).filter(Task.kind == "apply", Task.ref == f"job:{d.application.job_id}", Task.status == "queued"):
-                        t.status, t.finished_at, t.result = "cancelled", now(), {"skipped": "sent from the window that was kept for the approval"}
-                    return True
+                    approval = delivery_review.latest(s, d)
+                    active = s.get(Task, task_id)
+                    if not approval or active.status != "running":
+                        return None
+                    queued = s.query(Task).filter_by(kind="apply", ref=active.ref, status="queued").all()
+                    if len(queued) != 1:
+                        return None
+                    t = queued[0]
+                    if (t.payload.get("manifest_id") != approval.id or t.payload.get("review_only")
+                            or t.payload.get("input_id") != active.payload.get("input_id")
+                            or (t.payload.get("consent_ids") or {}).get("web") == -1
+                            or policy(d.application.job.company) == "hand_over"):
+                        return None
+                    active.payload = t.payload
+                    t.status, t.finished_at, t.result = "cancelled", now(), {"skipped": "sent from the window that was kept for the approval"}
+                    return active
             try:
                 browser.idle(page, 2)
             except Exception:  # noqa: BLE001 - the window is gone (the applicant closed it)
-                return False
-        return False
+                return None
+        return None
     finally:
         tasks.KEPT.pop(task_id, None)
 
@@ -451,13 +563,22 @@ def _resume(applicant: brief.Applicant, job: dict[str, Any], base: bool) -> str:
             + (" This application is made inside a portal, which sends the documents stored there: one is of use only if you upload it there." if job.get("portal") else ""))
 
 
-def _own_letter(applicant: brief.Applicant, job_id: int) -> None:
+def _own_letter(applicant: brief.Applicant, job_id: int, input_id=None) -> None:
     """A letter already written for this posting is among the files."""
     from .. import materials
 
     got = materials.existing_cover_letter(job_id)
     if got is not None:
-        applicant.files[got["name"]], applicant.file_notes[got["name"]] = got["path"], "cover letter written for this posting"
+        from .. import material_versions
+        from ..models import Document
+
+        with db.session() as s:
+            d = s.get(Document, got["id"])
+            if not d or (d.meta or {}).get("input_id") != input_id:
+                return
+            v = material_versions.current(s, d.id)
+            if material_versions.sendable(s, v.id) and d.name not in applicant.files:
+                applicant.files[d.name], applicant.file_notes[d.name] = v.storage_key, "cover letter written for this posting"
 
 
 # --- the budget of one application, over all its runs ----------------------------------------------------------------------
@@ -573,7 +694,8 @@ def rows_of(record: dict[str, Any], files: dict[str, str]) -> tuple[list[dict[st
 
     asked = {" ".join(str(q.get("question", "")).split()).lower() for q in record.get("asked") or []}
     # (a question that was asked is on the page once, as the question: the same line among the answers, with nothing entered, is left out)
-    answers = [row(n, str(a.get("question", ""))[:400], a.get("entered", ""), str(a.get("from", ""))[:400], SURE.get(str(a.get("sure") or "yes"), "high"), "agent")
+    answers = [row(n, str(a.get("question", ""))[:400], a.get("entered", ""), str(a.get("from", ""))[:400], SURE.get(str(a.get("sure") or "yes"), "high"), "agent",
+                   **{key: True for key in ("complete_history", "full_context") if a.get(key)})
                for n, a in enumerate(record.get("answers") or [], 1) if str(a.get("question", "")).strip()
                and not (a.get("entered") in ("", None, []) and " ".join(str(a.get("question", "")).split()).lower() in asked)]
     open_ = [row(n, q["question"][:400], "", q.get("why", "")[:400], "low", "unresolved", options=list(q.get("options") or []), type="select" if q.get("options") else "text",
@@ -590,8 +712,11 @@ def keep_record(app_id: int, record: dict[str, Any], files: dict[str, str], url:
     answers, open_, mats = rows_of(record, files)
     notes = [str(record.get("summary", ""))[:3000]] + [str(x)[:600] for x in record.get("open") or []]      # the agent's own words: how it ended, and what it left open
     with db.session() as s:
+        from .. import delivery_review, material_inputs
         from ..models import Document
 
+        delivery_review.writer(s)
+        material_inputs.check_task(s)
         for m in mats:      # the file as a document of the library, where it is one: the record's page links to it
             doc = s.query(Document).filter_by(path=m["path"]).order_by(Document.id.desc()).first() if m.get("path") else None
             if doc is not None:
@@ -608,25 +733,30 @@ def keep_record(app_id: int, record: dict[str, Any], files: dict[str, str], url:
                   schema={"ats": "agent", "tenant": urlparse(url).netloc.lower(), "url": url, "source": "agent", "pages": [], "questions": [], "extra": {"agent": True, **kept}})
         s.add(d)
         s.flush()
+        delivery_review.record(s, d)
         return d.id
 
 
-def settle(app_id: int, job_id: int, title: str, site: str, mode: str, result: run.Result, folder: Path, *, began: Any = None) -> dict[str, Any]:
+def settle(app_id: int, job_id: int, title: str, site: str, mode: str, result: run.Result, folder: Path, *,
+           began: Any = None, used_files: dict[str, str] | None = None, attempt_id: int | None = None,
+           task_payload: dict | None = None) -> dict[str, Any]:
     from ..errors import NeedsHuman
 
-    rec, files = result.record or {}, {}
-    try:
-        files = dict(brief.applicant_on_file().files)
-        from .. import materials, tailor
-        for item in (materials.existing_cover_letter(job_id), tailor.existing(job_id)):
-            if item:
-                files[item["name"]] = item["path"]
-    except Exception:  # noqa: BLE001
-        pass
+    # Only this run can say which version was used. Looking up the filename again could select a newer file.
+    rec, files = result.record or {}, dict(used_files or {})
+    payload = {**(task_payload or {}), "job_id": job_id}
     if result.outcome == "submitted":
+        from .. import delivery_review
+
         conf = rec.get("confirmation") or {}
         with db.session() as s:
+            delivery_review.writer(s)
             app = s.get(Application, app_id)
+            if mode == "verify" and not delivery_review.site_outcome(s, app, rec, sent=True, began=began):
+                return {"status": app.status, "steps": result.steps}
+            if attempt_id:
+                # Keep the reservation open until the same transaction records the actual site evidence.
+                delivery_review.finish(s, attempt_id, "sent", delivery_review.digest(conf))
             lifecycle.move(app, "submitted", source="run", at=now(), evidence={"url": conf.get("url", ""), "text": str(conf.get("words", ""))[:600], "ties_to_posting": str(conf.get("ties_to_posting", ""))[:300],
                                                                     "read_by": "agent", "folder": str(folder),
                                                                     **({"material_snapshots": rec["material_snapshots"]} if "material_snapshots" in rec else {}),
@@ -641,7 +771,7 @@ def settle(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
         # the run said it was about to send, and did not say what came of it: the application may be out
         from .. import tasks
 
-        if mode != "verify" and not _by_mail(job_id) and _unanswered(folder) < PRESSES:
+        if not attempt_id and mode != "verify" and not _by_mail(job_id) and _unanswered(folder) < PRESSES:
             # A form. A press that brought no answer is far more often a press the site did not take (a browser it does
             # not trust, a session that ran out) than an application that went out unseen - and a site says so when
             # the same account applies twice. It is taken up again: the next run looks, and sends it again when
@@ -653,17 +783,20 @@ def settle(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
                 lifecycle.move(app, "approved" if any(d.review_status == "approved" for d in app.drafts) else "draft_ready", source="run", not_sent=True,
                                note=T("server.agent.work.thePressGotNo"))
                 app.last_event = str(rec.get("summary") or T("server.agent.work.thePressGotNo"))[:500]
-            tasks.enqueue_later("apply", ref=f"job:{job_id}", payload={"job_id": job_id, "after": "a press that got no answer"}, minutes=3, priority=30)
+            tasks.enqueue_later("apply", ref=f"job:{job_id}", payload={**payload, "after": "a press that got no answer"}, minutes=3, priority=30)
             return {"status": "pressed_no_answer", "steps": result.steps}
         # An application sent by e-mail (a second mail cannot be taken back and nobody warns of it), or a form that was
         # pressed several times without an answer: the outcome is not known, and it is looked for before anything else.
         lifecycle.outcome_unknown(app_id, title, T("server.agent.work.theAgentWasAbout"))
-        tasks.enqueue_later("apply", ref=f"job:{job_id}", payload={"job_id": job_id}, minutes=3, priority=30)
+        tasks.enqueue_later("apply", ref=f"job:{job_id}", payload=payload, minutes=3, priority=30)
         return {"status": UNKNOWN, "steps": result.steps}
     if result.outcome == "upgrade_checkpoint":
         return {"status": "upgrade_checkpoint"}
     if mode == "verify":
-        return _verified(app_id, job_id, title, result)
+        return _verified(app_id, job_id, title, result, began=began, payload=payload)
+    with db.session() as s:
+        if s.get(Application, app_id).status == UNKNOWN:
+            return {"status": UNKNOWN, "steps": result.steps}
     if result.outcome == "mail_reconnect":
         why = T("server.agent.work.theGmailAuthorizationHas")
         with db.session() as session:
@@ -763,7 +896,7 @@ def settle(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
         notify.add_todo("failed", T("server.agent.work.couldNotBeDone", p0=title), body=why, ref=f"application:{app_id}", payload={"application_id": app_id, "job_id": job_id})
         notify.send("task_result", messages.failed(title, error=why), ref=f"application:{app_id}")
         return {"status": "cannot", "steps": result.steps}
-    return _without_report(app_id, job_id, title, result, folder)
+    return _without_report(app_id, job_id, title, result, folder, payload=payload)
 
 
 def _in_data(path: str) -> str:
@@ -790,8 +923,6 @@ def _sign_in_not_needed(site: str) -> None:
     not, is closed when no task waits for that sign-in any more: it went on asking after both applications it was
     for had been sent."""
     from .. import sites
-    from ..models import Task
-
     ref = f"account:{sites.account(site)}"
     with db.session() as s:
         if any(str((t.payload or {}).get("waits_for") or "") == ref for t in s.query(Task).filter(Task.status.in_(("queued", "running", "waiting_human", "held")))):
@@ -911,21 +1042,49 @@ def _last_url(folder: Path) -> str:
     return ""
 
 
-def _verified(app_id: int, job_id: int, title: str, result: run.Result) -> dict[str, Any]:
+def resume_verified(s: Any, app: Application, manifest_id: int | None, priority: int, *, payload: dict | None = None) -> int:
+    """Resume the exact web selection. Verifying an e-mail never starts a second application on the web."""
+    from .. import delivery_review, tasks
+    from ..models import ApplicationManifest, MaterialInput
+
+    follow = {**(payload or {}), "job_id": app.job_id, "after": "it was found not to be sent"}
+    if manifest_id:
+        m = s.get(ApplicationManifest, manifest_id)
+        if not m or m.application_id != app.id or m.outgoing_id or not m.input_id:
+            return 0
+        inputs = s.get(MaterialInput, m.input_id)
+        if not inputs or not inputs.consent_ids_json:
+            return 0
+        follow = {"job_id": app.job_id, "after": follow["after"], "consent_ids": inputs.consent_ids_json[0]}
+        if plan := delivery_review.plan_id(s, m):
+            follow["input_id"] = plan
+        if m.draft_id:
+            follow.update(manifest_id=m.id, expected_revision=m.revision)
+        else:
+            # An automatic attempt has no prior human approval to replay.
+            follow["verified_manifest_id"] = m.id
+    return tasks.enqueue("apply", ref=f"job:{app.job_id}", payload=follow, priority=priority, session=s)
+
+
+def _verified(app_id: int, job_id: int, title: str, result: run.Result, *, began: Any = None, payload: dict) -> dict[str, Any]:
     """A run that only looked whether the application had gone out."""
     if result.outcome == "ready":      # it is not out: the site shows it as not sent. It may be worked again.
-        with db.session() as s:
-            app = s.get(Application, app_id)
-            lifecycle.move(app, "approved" if any(d.review_status == "approved" for d in app.drafts) else "draft_ready", source="run", not_sent=True, note=T("server.agent.work.theSiteShowsThis"))
-        notify.close_todos("failed", f"application:{app_id}")
-        from .. import tasks
+        from .. import delivery_review
 
-        tasks.enqueue("apply", ref=f"job:{job_id}", payload={"job_id": job_id, "after": "it was found not to be sent"}, priority=30)      # (a task of its own: this one only looked)
+        with db.session() as s:
+            delivery_review.writer(s)
+            app = s.get(Application, app_id)
+            manifest_id = delivery_review.resolution(s, app).get("manifest_id")
+            if not delivery_review.site_outcome(s, app, result.record or {}, sent=False, began=began):
+                return {"status": app.status, "steps": result.steps}
+            lifecycle.move(app, "approved" if any(d.review_status == "approved" for d in app.drafts) else "draft_ready", source="run", not_sent=True, note=T("server.agent.work.theSiteShowsThis"))
+            resume_verified(s, app, manifest_id, 30, payload=payload)
+        notify.close_todos("failed", f"application:{app_id}")
         return {"status": "not_sent", "steps": result.steps}
     return {"status": UNKNOWN, "note": str((result.record or {}).get("summary") or result.stopped)[:400]}
 
 
-def _without_report(app_id: int, job_id: int, title: str, result: run.Result, folder: Path) -> dict[str, Any]:
+def _without_report(app_id: int, job_id: int, title: str, result: run.Result, folder: Path, *, payload: dict) -> dict[str, Any]:
     """The run ended and the agent did not say how. Three different things, three different answers:
     the model's allowance ran out (raised: the queue tries again when it is back); this run's share of the budget ran
     out (the next run goes on from the journal, while the application has budget left); it stopped at the same place
@@ -953,7 +1112,7 @@ def _without_report(app_id: int, job_id: int, title: str, result: run.Result, fo
         notify.add_todo("failed", T("server.agent.work.stoppedAtTheSame2", p0=title, p1=same), ref=f"application:{app_id}", payload={"application_id": app_id, "job_id": job_id},
                         body=T("server.agent.work.stoppedAt", p0=place[:200], p1=run.journal_text(folder)[-900:]))
         return {"status": "stuck", "at": place[:200], "steps": result.steps}
-    tasks.enqueue_later("apply", ref=f"job:{job_id}", payload={"job_id": job_id}, minutes=1, priority=60)
+    tasks.enqueue_later("apply", ref=f"job:{job_id}", payload=payload, minutes=1, priority=60)
     return {"status": "goes_on", "stopped": result.stopped, "steps": result.steps}
 
 
@@ -992,7 +1151,7 @@ def tasks_from_before() -> int:
     """Tasks that wait in the queue under the kinds the older pipeline had (read the form, fill it, revise the draft,
     ask again, read the later steps) become the one task there is now, for the same posting. A note the applicant
     wrote on a draft and that was still waiting to be applied is kept with the draft. Returns how many were changed."""
-    from ..models import DraftComment, Task
+    from ..models import DraftComment
 
     n = 0
     with db.session() as s:
@@ -1036,7 +1195,7 @@ def recover_material_reviews() -> None:
     Recreate a review only; an applicant decides when the form continues.
     """
     from .. import materials, tailor
-    from ..models import Task, Todo
+    from ..models import Todo
 
     with db.session() as session:
         candidates = [(app.id, app.job_id, app.channel) for app in session.query(Application)
@@ -1086,7 +1245,7 @@ def recover_material_reviews() -> None:
 
 def recover_email_delivery_cards() -> None:
     """Replace browser sign-in requests generated for email-only delivery."""
-    from ..models import Task, Todo
+    from ..models import Todo
 
     with db.session() as session:
         for task in session.query(Task).filter_by(kind="apply", status="waiting_human"):

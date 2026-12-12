@@ -11,7 +11,7 @@ export const auth = { onLogin: () => {} }
 // while the program was updated finds that it is not its own.
 export const served = { build: '', onBuild: () => {} }
 
-async function req(method, path, body, isForm) {
+async function req(method, path, body, isForm, binary = false) {
   // (the page's language: what the server says - a reason, a label, a refusal - comes in it)
   const opt = { method, headers: { 'X-Lang': lang.value } }
   if (body !== undefined) {
@@ -30,10 +30,11 @@ async function req(method, path, body, isForm) {
     try { msg = (await r.json()).detail || msg } catch (e) { /* not json */ }
     throw Object.assign(new Error(typeof msg === 'string' ? msg : JSON.stringify(msg)), { status: r.status })
   }
-  return r.json()
+  return binary ? r.blob() : r.json()
 }
 export const api = {
   get: (p) => req('GET', p),
+  preview: (p, b) => req('POST', p, b, false, true),
   post: (p, b) => req('POST', p, b ?? {}),
   put: (p, b) => req('PUT', p, b),
   patch: (p, b) => req('PATCH', p, b),

@@ -41,7 +41,9 @@ def test_where_a_file_went_and_what_can_be_put_away(app_env):
     assert not rows["letter.pdf"]["cleanable"] and not rows["resume.pdf"]["cleanable"]
     assert rows["spare.pdf"]["went"] == [] and not rows["spare.pdf"]["sent"]
     # delete: what went out is archived instead (it is what was sent), the rest goes
-    got = bulk_documents({"action": "delete", "ids": [rows["old.pdf"]["id"], rows["spare.pdf"]["id"]]})
+    got = bulk_documents({"action": "delete", "request_id": "clean-up", "items": [
+        {"id": rows[name]["id"], "expected_revision": rows[name]["revision"]} for name in ("old.pdf", "spare.pdf")
+    ]})
     assert got == {"done": 2, "archived_instead": 1}
     rows = {d["name"]: d for d in list_documents()}
     assert "spare.pdf" not in rows and rows["old.pdf"]["archived"] and not rows["old.pdf"]["cleanable"]

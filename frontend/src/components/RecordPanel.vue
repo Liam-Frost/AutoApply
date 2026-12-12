@@ -1,10 +1,12 @@
 <script setup>
+import { versioned } from '../materialForms'
 import { t as T } from '../i18n/catalog'
 // The record of an application (what was the draft page): every answer the agent gave, where it came from and how sure
 // it was; the questions still open; the files that go with it; what the applicant wants changed. It lives on the
 // application's page (ApplicationDetail), which has the buttons that decide about it (approve, send back).
 import { computed, nextTick, ref } from 'vue'
 import { api } from '../api'
+import { reviewAction, reviewReason, reviewRequest } from '../materialReview'
 import CardHead from './CardHead.vue'
 import IconButton from './IconButton.vue'
 import SectionHead from './SectionHead.vue'
@@ -13,14 +15,16 @@ import Trunc from './Trunc.vue'
 import { decisions, toDecide } from '../draftsum'
 import { ask, run, toast } from '../ui'
 
-const props = defineProps({ d: { type: Object, required: true } })
+const props = defineProps({ d: { type: Object, required: true }, inputId: Number })
 const emit = defineEmits(['update', 'reload'])
 const editing = ref(null)
+const editingRecord = ref(null)
 const editVal = ref('')
 const typeOwn = ref(false)      // a choice that is not among the ones the record lists
 const saveRule = ref('')
 const remember = ref(false)
 const comment = ref('')
+const commentRecord = ref(null)
 
 const pending = computed(() => props.d.review_status === 'pending')
 // Anything in a record can be changed for as long as the application has not gone out - before approving and after.
@@ -56,10 +60,10 @@ const CHANGE = { reorder_bullets: 'record.change.reorderBullets', reorder_entrie
 const tailorNote = ref('')
 const written = computed(() => (props.d.tailor ? props.d.tailor.written : null))
 const usesWritten = computed(() => !!written.value && props.d.tailor.use === 'tailored')
-const useResume = (which) => run(() => api.post(`/drafts/${props.d.id}/resume`, { which }), which === 'base' ? T('record.usesBase') : T('record.usesTailored'), () => emit('reload'))
+const useResume = (which) => run(() => reviewAction(() => api.post(`/drafts/${props.d.id}/resume`, reviewRequest(props.d, { which }))), which === 'base' ? T('record.usesBase') : T('record.usesTailored'), () => emit('reload'))
 async function tailorNow() {
   try {
-    await api.post(`/jobs/${props.d.job.id}/tailor`, { instructions: tailorNote.value })
+    await api.post(`/jobs/${props.d.job.id}/tailor`, versioned(props.d.job.material_revision, { instructions: tailorNote.value, input_id: props.inputId }))
     toast(T('record.tailorStarted'))
     tailorNote.value = ''
     const before = written.value ? written.value.name : ''
@@ -69,8 +73,10 @@ async function tailorNow() {
 }
 
 async function dropQuestion(a) {
+  const record = props.d
   if (!(await ask(T('record.dropAsk', { q: a.label }), { ok: T('record.dropOk'), danger: false }))) return
-  try { emit('update', await api.del(`/drafts/${props.d.id}/answers/${encodeURIComponent(a.id)}`)); editing.value = null } catch (e) { toast(e.message, 'bad') }
+  const query = new URLSearchParams(reviewRequest(record))
+  try { emit('update', await reviewAction(() => api.del(`/drafts/${record.id}/answers/${encodeURIComponent(a.id)}?${query}`))); editing.value = null } catch (e) { toast(e.message, 'bad') }
 }
 // An answer belongs to this application. "Also from now on" writes it to the profile: offered ticked for a question
 // the agent said is about the applicant in general, unticked for one about this job.
@@ -79,6 +85,7 @@ const takeSuggestion = (a) => { startEdit(a); return commitEdit(a) }
 function startEdit(a) {
   typeOwn.value = false
   editing.value = a.id
+  editingRecord.value = props.d
   editVal.value = Array.isArray(a.value) ? a.value.join(' || ') : a.value === true ? 'true' : a.value === false ? 'false' : (a.value === '' || a.value == null) && a.suggested ? a.suggested : a.value
   saveRule.value = ''
   remember.value = isUnresolved(a) && a.about === 'applicant'
@@ -88,19 +95,29 @@ async function commitEdit(a) {
   if (a.type === 'checkbox') v = String(v).toLowerCase() === 'true'
   if (a.type === 'multiselect') v = String(v).split('||').map((x) => x.trim()).filter(Boolean)
   try {
-    emit('update', await api.patch(`/drafts/${props.d.id}/answers/${encodeURIComponent(a.id)}`, { value: v, save_rule: remember.value ? saveRule.value : '', remember: remember.value }))
+    const record = editingRecord.value
+    emit('update', await reviewAction(() => api.patch(`/drafts/${record.id}/answers/${encodeURIComponent(a.id)}`, reviewRequest(record, { value: v, save_rule: remember.value ? saveRule.value : '', remember: remember.value }))))
     if (remember.value) toast(T('record.savedToProfile'))
-    else if (approvedOpen.value) toast(T('record.savedStillApproved'))
+    else if (record.review_status === 'approved') toast(T('deliveryReview.savedPending'))
     editing.value = null
   } catch (e) { toast(e.message, 'bad') }
 }
 async function sendComment() {
-  if (await run(() => api.post(`/drafts/${props.d.id}/comment`, { comment: comment.value }), T('record.commentSent'), () => emit('reload'), { name: 'comment' })) comment.value = ''
+  const record = commentRecord.value || props.d
+  const fields = { comment: comment.value, input_id: props.inputId }
+  if (await run(() => reviewAction(() => api.post(`/drafts/${record.id}/comment`, reviewRequest(record, fields))), T('record.commentSent'), () => emit('reload'), { name: 'comment' })) {
+    if (comment.value === fields.comment) comment.value = ''
+    commentRecord.value = null
+  }
 }
-const workAgain = () => run(() => api.post(`/drafts/${props.d.id}/reanswer`), T('record.workAgainStarted'), () => emit('reload'), { name: 'reanswer' })
+const workAgain = () => run(() => reviewAction(() => api.post(`/drafts/${props.d.id}/reanswer`, reviewRequest(props.d, { input_id: props.inputId }))), T('record.workAgainStarted'), () => emit('reload'), { name: 'reanswer' })
 </script>
 
 <template>
+  <div v-if="!d.locked && d.reasons?.length && !d.unresolved.length" class="callout warn rec-block">
+    <span>{{ reviewReason(d.reasons[0]) }}</span>
+    <button class="sm ghost" @click="$emit('reload')">{{ $t('deliveryReview.reload') }}</button>
+  </div>
   <div v-if="d.unresolved.length" class="callout bad rec-block">
     <div class="t-primary">{{ $t('record.questionsForYou', { n: d.unresolved.length }, d.unresolved.length) }}</div>
     <div class="t-secondary">{{ $t('record.questionsForYouHow') }}</div>
@@ -182,7 +199,7 @@ const workAgain = () => run(() => api.post(`/drafts/${props.d.id}/reanswer`), T(
       <div class="panel">
         <div v-for="m in d.materials" :key="m.slot" class="file-line rec-file">
           <span class="meta">{{ m.slot_label || m.label || m.slot }}</span>
-          <Trunc v-if="m.document_id" as="a" :href="`api/documents/${m.document_id}/file`" target="_blank" rel="noopener" data-notr :text="m.name" />
+          <Trunc v-if="m.document_id && m.version_id" as="a" :href="`api/documents/${m.document_id}/versions/${m.version_id}/file`" target="_blank" rel="noopener" data-notr :text="m.name" />
           <Trunc v-else data-notr :text="m.name" />
           <Status v-if="m.overwritten" tone="warn" :label="$t('record.overwritten')" :tip="$t('record.overwrittenHow')" />
         </div>
@@ -229,7 +246,7 @@ const workAgain = () => run(() => api.post(`/drafts/${props.d.id}/reanswer`), T(
   <template v-if="pending || approvedOpen">
     <h3>{{ $t('record.wantChanges') }}</h3>
     <div class="panel">
-      <textarea v-model="comment" class="note-text" :aria-label="$t('record.wantChanges')" :placeholder="$t('record.wantChangesPlaceholder')"></textarea>
+      <textarea v-model="comment" class="note-text" :aria-label="$t('record.wantChanges')" :placeholder="$t('record.wantChangesPlaceholder')" @input="commentRecord = $event.target.value ? commentRecord || d : null"></textarea>
       <div class="rec-line"><button :disabled="!comment.trim()" @click="sendComment">{{ $t('record.changeIt') }}</button></div>
       <div v-for="(c, i) in d.comments || []" :key="i" class="t-meta rec-said">{{ $t('record.youSaid', { text: c.comment }) }}<template v-if="c.result"> → {{ c.result }}</template></div>
     </div>

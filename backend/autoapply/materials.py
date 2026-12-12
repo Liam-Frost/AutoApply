@@ -1,9 +1,7 @@
 """Application materials: cover-letter generation, verification, rendering, PDF merge.
 
-Generation is unconstrained on purpose: the model gets the whole résumé, the
-whole job description, example letters the user approved, and the layout it
-must fit. Constraints are enforced AFTER writing (one page, every fact traceable
-to the résumé, correct names) and failures are fed back for a rewrite.
+Letter prompts use a selected résumé or confirmed experience and scoped style
+examples. Verify the output before publication and keep rejected files for review.
 """
 
 from __future__ import annotations
@@ -19,9 +17,10 @@ from typing import Any, Iterator
 
 from pypdf import PdfReader
 
-from . import config, db, knowledge, llm
+from . import config, db, llm
 from . import prompts
-from .models import Document, Job
+from .material_language import LANGUAGE
+from .models import Application, Document, Job
 
 SCRIPTS = config.ROOT / "scripts"
 MAX_REWRITES = 2
@@ -57,19 +56,47 @@ def version_dir(job_id: int, kind: str) -> Iterator[Path]:
         raise
 
 
-def publish(kind: str, job_id: int, pdf: str, meta: dict[str, Any], *, current: bool = True) -> int:
+def publish(kind: str, job_id: int, pdf: str, meta: dict[str, Any], *, current: bool = True, input_id: int | None = None) -> int:
     """Record a file that was written for a posting. ``current``: it is the one the next draft uses, in place of the
     one before - decided here, in the same step as the record, and only for a file that is there to be read."""
     path = Path(pdf)
     if not path.is_file() or not path.stat().st_size:
         raise RuntimeError(f"the file was not written: {path.name}")
     with db.session() as s:
+        from . import delivery_review, material_inputs, material_plans, material_versions
+
+        delivery_review.writer(s)
+        material_inputs.check_task(s)
+        sources = list(meta.get("source_version_ids", []))
+        if meta.get("source_version_id"):
+            sources.append(meta["source_version_id"])
+        if input_id:
+            from .models import FactRevision
+
+            job = s.get(Job, job_id)
+            record = material_plans.require_input(s, job, input_id)
+            if current and kind == "tailored_resume":
+                problems = material_plans.output_problems(job, record.constraints_json, path.suffix, path.stat().st_size)
+                if problems:
+                    raise ValueError(problems[0])
+            sources.extend(ref["version_id"] for ref in record.file_refs_json)
+            for ref in record.fact_refs_json:
+                fact = s.get(FactRevision, ref["id"])
+                if fact.source_kind == "document":
+                    sources.append(int(fact.source_ref))
+            meta = {**meta, "input_id": input_id}
+        if sources:
+            ids = list(dict.fromkeys(sources))
+            if any(not material_versions.permitted(s, vid) or not material_versions.valid(s, vid) for vid in ids):
+                raise ValueError("permission")
+            meta = {**meta, "source_version_ids": ids}
         if current:
             for old in s.query(Document).filter_by(kind=kind, job_id=job_id, active=1):
                 old.active = 0
         d = Document(kind=kind, name=path.name, path=str(path), job_id=job_id, active=int(current), meta=meta)
         s.add(d)
         s.flush()
+        material_versions.ensure(s, d)
         return d.id
 
 
@@ -192,16 +219,24 @@ def ended(a: Any) -> bool:
     return sent is not None and a.status in ("submitted", "confirmed") and sent < datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=STALE_DAYS)
 
 
-def register_made(path: Path, name: str, job_id: int | None, made_from: list[str]) -> int:
+def register_made(path: Path, name: str, job_id: int | None, made_from: list[str], *,
+                  source_version_ids: list[int] | None = None) -> int:
     """A file the agent put together from the applicant's own (make_file) - in the library, saying what it holds."""
+    from . import delivery_review, material_inputs, material_versions
+
     with db.session() as s:
+        delivery_review.writer(s)
+        material_inputs.check_task(s)
         d = s.query(Document).filter(Document.path == str(path)).first()
+        replace = d is not None
         if d is None:
             d = Document(kind="made", name=name, path=str(path), job_id=job_id, meta={})
             s.add(d)
-        d.meta = {**(d.meta or {}), "made_from": list(made_from)[:20]}
+        d.meta = {**(d.meta or {}), "made_from": list(made_from)[:20],
+                  "source_version_ids": list(dict.fromkeys(source_version_ids or []))}
         d.active = 1
         s.flush()
+        material_versions.ensure(s, d, replace=replace)
         return d.id
 
 
@@ -232,7 +267,7 @@ def overwritten(ids: list[int]) -> set[int]:
 
 LETTER_SCHEMA = llm.obj(
     {
-        "recipient": {"type": "string", "description": "2-3 lines separated by \\n: team/person, company (and division), city"},
+        "recipient": {"type": "string", "description": "Use the supplied hiring team and exact company name"},
         "re_line": {"type": "string", "description": "'Re: <exact job title>, Job ID <id>' when a Job ID is given, otherwise 'Re: <exact job title>'"},
         "salutation": {"type": "string"},
         "paragraphs": {"type": "array", "items": {"type": "string"}, "description": "body paragraphs, normally 4"},
@@ -248,12 +283,12 @@ CHECK_SCHEMA = llm.obj(
 )
 
 WRITE_SYSTEM = """You write one-page cover letters for a job applicant.
-Write the way the applicant's own approved letters read (examples are provided): specific, plain, confident.
+Write in the style the examples illustrate: specific, plain, confident.
 Open with something tied to this company and this role; use the applicant's strongest matching work as evidence;
-close with availability and, if the examples have one, the contact line they use.
+Use only the résumé and profile for contact details, availability and other personal facts.
 Every statement about the applicant must come from the résumé or the profile. Do not invent metrics, tools, or experience.
 Honour any explicit instructions in the posting about what the letter must contain.
-Body length: 300-370 words so it fits one page in the applicant's template."""
+Keep the body short enough for one page. Do not add unsupported claims to fill space."""
 
 
 def _doc_text(path: str) -> str:
@@ -264,27 +299,55 @@ def _doc_text(path: str) -> str:
         except Exception:  # noqa: BLE001
             return ""
     if p.suffix.lower() == ".docx":
-        import docx
-
-        return "\n".join(par.text for par in docx.Document(str(p)).paragraphs)
+        from .material_selection import read_text
+        return read_text(p)
     return p.read_text(encoding="utf-8", errors="ignore")
 
 
-def _docs(kind: str, active_only: bool = True) -> list[Document]:
+def _docs(kind: str, active_only: bool = True, *, requirements=None) -> list[Document]:
+    from . import material_selection, material_versions
+
     with db.session() as s:
         q = s.query(Document).filter_by(kind=kind)
         if active_only:
             q = q.filter_by(active=1)
-        return q.order_by(Document.id.desc()).all()
+        rows = []
+        for d in q.order_by(Document.id.desc()):
+            version = material_versions.current(s, d.id)
+            permission = material_versions.permission(s, version.id)
+            if not material_versions.permitted(s, version.id) or not material_versions.valid(s, version.id):
+                if kind == "cl_template":
+                    raise ValueError("template")
+                continue
+            if kind == "cl_example" and ("example" not in permission.roles_json or not version.capabilities_json.get("can_reference")):
+                continue
+            if requirements is not None and material_selection.scope_problem(permission.allowed_for_json, requirements):
+                continue
+            if kind == "cl_template" and not set(permission.roles_json) & {"template", "source"}:
+                raise ValueError("template")
+            s.expunge(d)
+            d.path = version.storage_key
+            d.meta = {**(d.meta or {}), "version_id": version.id, "options": permission.allowed_for_json}
+            rows.append(d)
+        return rows
 
 
-def resume_text(job: Job) -> str:
-    kinds = ["resume_portal", "resume_site"] if job.channel == "PD Portal" else ["resume_site", "resume_portal"]
-    for k in kinds:
-        d = _docs(k)
-        if d:
-            return _doc_text(d[0].path)
-    return ""
+def resume_text(job: Job, input_id: int | None = None) -> str:
+    from . import material_composition, material_plans, material_versions
+    from .models import MaterialVersion
+
+    with db.session() as s:
+        if input_id:
+            plan = material_plans.require_input(s, job, input_id)
+            if plan.constraints_json["method"] == "compose":
+                return "\n".join(material_composition.lines(material_plans.describe(s, job, plan)["projects"]))
+            v = s.get(MaterialVersion, plan.file_refs_json[0]["version_id"])
+        else:
+            result = material_plans.files_for_job(s, job)
+            if result["reason"] not in ("", "missing"):
+                raise ValueError(result["reason"])
+            v = material_versions.current(s, result["document_ids"][0]) if result["document_ids"] else None
+        return _doc_text(v.storage_key) if v else ""
 
 
 def needs_cover_letter(job: Job, schema_labels: list[tuple[str, bool]]) -> bool:
@@ -307,17 +370,27 @@ def _job_id_line(job: Job) -> str:
     return f"Job ID: {pid}\n" if pid else ""
 
 
+def _letter_headers(job):
+    """Restrict non-body text to the posting's own details and conventional forms of address."""
+    pid = _public_id(job)
+    subject = job.title + (f", Job ID {pid}" if pid else "")
+    return {
+        "recipient": [form.format(company=job.company) for form in LANGUAGE["recipient"]],
+        "re_line": [prefix + subject for prefix in LANGUAGE["subject"]],
+        "salutation": list(LANGUAGE["salutation"]),
+    }
+
+
 CHECK_RULES = """Check the letter against the résumé and profile. List every claim about the applicant that is not supported,
 every wrong company/title/job-id, and every explicit cover-letter instruction in the posting that the letter ignores.
-Rounding a number the résumé gives (e.g. '50+' -> 'over 50') is supported.
-Contact details and standard closing lines that also appear in previous_letters (the applicant's own earlier letters) are supported;
-claims about experience are not supported by previous_letters alone."""
+Do not round or reassign numbers or units. The previous letters illustrate style only. They never establish facts,
+contact details, availability or qualifications."""
 
 
-def write_letter(job: Job, *, feedback: str = "", previous: dict[str, Any] | None = None) -> dict[str, Any]:
-    examples = "\n\n---\n\n".join(_doc_text(d.path)[:4000] for d in _docs("cl_example")[:2])
+def write_letter(job: Job, *, feedback: str = "", previous: dict[str, Any] | None = None, input_id=None) -> dict[str, Any]:
+    examples = _examples_text(job, input_id)
     prompt = (
-        f"<resume>\n{resume_text(job)}\n</resume>\n\n<profile>\n{knowledge.read('profile')}\n</profile>\n\n"
+        f"<resume>\n{resume_text(job, input_id)}\n</resume>\n\n<profile>\n{_profile(job, input_id)}\n</profile>\n\n"
         f"<approved_example_letters>\n{examples or '(none uploaded)'}\n</approved_example_letters>\n\n"
         f"<job>\nCompany: {job.company}\nTitle: {job.title}\n{_job_id_line(job)}Term: {job.term} ({job.months} months)\n"
         f"Location: {job.location or job.work_type}\n\n{job.jd_text or job.summary}\n</job>\n"
@@ -326,28 +399,100 @@ def write_letter(job: Job, *, feedback: str = "", previous: dict[str, Any] | Non
         prompt += f"\n<previous_draft>\n{json.dumps(previous, ensure_ascii=False)}\n</previous_draft>\n<problems_to_fix>\n{feedback}\n</problems_to_fix>\n"
     elif feedback:
         prompt += f"\n<instructions_from_applicant>\n{feedback}\n</instructions_from_applicant>\n"
-    return llm.json(prompt, LETTER_SCHEMA, system=prompts.get("letter_write"))
+    prompt += ("\nUse one exact value from each corresponding list for the letter headings:\n"
+               + json.dumps(_letter_headers(job), ensure_ascii=False)
+               + "\nCopy each experience statement as a separate sentence from one supplied résumé or approved profile bullet. "
+               + f"You may prefix it with {' / '.join(LANGUAGE['pronouns'])}. "
+               "Never combine a project, measurement, date or tool with another line. "
+               "Use only the following sentences for the opening and closing, in the requested language, "
+               "so that all other statements can be verified verbatim. Never copy facts or names from examples.\n"
+               + "\n".join(_letter_phrases(job)))
+    return llm.json(prompt, LETTER_SCHEMA, system=prompts.get("letter_write", job_id=job.id))
 
 
-def _examples_text() -> str:
-    return "\n\n---\n\n".join(_doc_text(d.path)[:4000] for d in _docs("cl_example")[:2])
+def _profile(job, input_id):
+    from . import material_letters
+
+    details = list(material_letters.sender().values())
+    writing = material_letters.writing()
+    if writing.get("major"):
+        details.append("- " + writing.pop("major"))
+    if writing:
+        details.append("<writing_preferences>" + json.dumps(writing, ensure_ascii=False) + "</writing_preferences>")
+    if not input_id:
+        from . import fact_review, knowledge
+
+        requirements = _requirements(job, None)
+        with db.session() as s:
+            app = s.query(Application).filter_by(job_id=job.id).first()
+            profile, stories = fact_review.application_context(s, app.id if app else None, requirements)
+        # A contact the applicant explicitly cleared must not be reintroduced by the profile context.
+        sections = [sec for sec in knowledge.split_sections(profile) if sec["title"] in {"Experience", "Projects"}]
+        details.extend([knowledge.join_sections(sections), stories])
+    return "\n".join(details).strip()
+
+
+def _requirements(job, input_id):
+    from . import material_plans
+
+    with db.session() as s:
+        if input_id:
+            return material_plans.require_input(s, job, input_id).constraints_json["requirements"]
+        return material_plans._requirements(job, {"method": "direct", "direction": material_plans._direction(s, job)})
+
+
+def _examples_text(job, input_id) -> str:
+    examples = _docs("cl_example", requirements=_requirements(job, input_id))[:2]
+    return "\n\n---\n\n".join(_doc_text(d.path)[:4000] for d in examples)
 
 
 def reference_names() -> list[str]:
     return [f"{d.kind}: {d.name}" for k in ("cl_template", "cl_example") for d in _docs(k)]
 
 
-def check_letter(job: Job, letter: dict[str, Any]) -> list[str]:
+def _letter_phrases(job):
+    """Non-factual transitions must not become a free-form channel for new claims."""
+    return tuple(form.format(company=job.company, title=job.title) for form in LANGUAGE["phrases"])
+
+
+def _letter_claims_supported(job, paragraphs, resume, profile):
+    """Whole-line evidence prevents a correct metric or verb from being transferred to a different project."""
+    def normal(text):
+        return " ".join(text.casefold().replace("’", "'").split()).strip(" .。!?？！")
+
+    neutral = {normal(phrase) for phrase in _letter_phrases(job)}
+    evidence = {normal(line.lstrip(" -•*")) for line in resume.splitlines() if line.strip()}
+    evidence.update(normal(line.lstrip(" -•*")) for line in profile.splitlines() if line.lstrip().startswith("- "))
+    for text in paragraphs:
+        if normal(text) in neutral:
+            continue
+        for sentence in re.split(r"(?<=[.!?])\s+|(?<=[。！？])|\n", text):
+            claim = normal(sentence)
+            if not claim or claim in neutral:
+                continue
+            if claim not in evidence and re.sub(LANGUAGE["prefix_pattern"], "", claim) not in evidence:
+                return False
+    return True
+
+
+def check_letter(job: Job, letter: dict[str, Any], *, input_id=None) -> list[str]:
     """Independent fact/name check. Returns a list of problems (empty = pass)."""
     body = "\n\n".join(letter["paragraphs"])
+    resume, profile = resume_text(job, input_id), _profile(job, input_id)
     prompt = (
-        f"<resume>\n{resume_text(job)}\n</resume>\n<profile>\n{knowledge.read('profile')}\n</profile>\n"
+        f"<resume>\n{resume}\n</resume>\n<profile>\n{profile}\n</profile>\n"
         f"<job>\nCompany: {job.company}\nTitle: {job.title}\n{_job_id_line(job)}{(job.jd_text or job.summary)}\n</job>\n"
-        f"<previous_letters>\n{_examples_text()}\n</previous_letters>\n"
+        f"<previous_letters>\n{_examples_text(job, input_id)}\n</previous_letters>\n"
         f"<letter>\n{letter['recipient']}\n{letter['re_line']}\n{letter['salutation']}\n\n{body}\n</letter>\n\n"
     )
     r = llm.json(prompt, CHECK_SCHEMA, system=prompts.get("letter_check"))
-    return (
+    issues = []
+    if not job.company or not job.title or any(
+            letter[key].strip() not in options for key, options in _letter_headers(job).items()):
+        issues.append("recipient")
+    if not _letter_claims_supported(job, letter["paragraphs"], resume, profile):
+        issues.append("claim")
+    return (issues +
         [f"unsupported: {c}" for c in r["unsupported_claims"]]
         + [f"wrong name: {c}" for c in r["wrong_names"]]
         + [f"missed requirement: {c}" for c in r["missed_requirements"]]
@@ -372,22 +517,27 @@ def _fits_layout(path: Path) -> bool:
 
 
 def _template() -> Path | None:
-    """The uploaded template; failing that, an uploaded example letter that has the same layout."""
-    for kind in ("cl_template", "cl_example"):
-        for d in _docs(kind):
-            if _fits_layout(Path(d.path)):
-                return Path(d.path)
-    d = _docs("cl_template")
-    return Path(d[0].path) if d and Path(d[0].path).suffix.lower() == ".docx" else None
+    """An example is never implicitly a template. Never silently switch layouts."""
+    templates = _docs("cl_template")
+    if not templates:
+        return None
+    if len(templates) > 1:
+        templates = [d for d in templates if d.meta["options"].get("default")]
+    if len(templates) != 1:
+        raise ValueError("template")
+    path = Path(templates[0].path)
+    if path.suffix.lower() not in {".tex", ".zip"} and not _fits_layout(path):
+        raise ValueError("template")
+    return path
 
 
 def _sender() -> tuple[str, str]:
-    """Name and contact line for the built-in layout, from the résumé's first lines."""
-    docs = _docs("resume_site") or _docs("resume_portal")
-    lines = [ln.strip() for ln in (_doc_text(docs[0].path) if docs else "").splitlines() if ln.strip()][:8]
-    name = re.split(r"\s*[(|]", lines[0])[0].strip() if lines else ""
-    contact = next((ln for ln in lines[1:] if "@" in ln), "")
-    return name, contact
+    from . import material_letters
+
+    sender = material_letters.sender()
+    if not sender["name"]:
+        raise ValueError("identity")
+    return sender["name"], sender["contact"]
 
 
 def _render_builtin(letter: dict[str, Any], docx: Path, today: str) -> None:
@@ -433,22 +583,45 @@ def _render_builtin(letter: dict[str, Any], docx: Path, today: str) -> None:
     doc.save(str(docx))
 
 
-def render_letter(letter: dict[str, Any], out_dir: Path, basename: str) -> dict[str, Any]:
+def render_letter(letter: dict[str, Any], out_dir: Path, basename: str, *, requirements=None) -> dict[str, Any]:
     """Fill the user's Word template and export a PDF. Returns {docx, pdf, pages}."""
     tpl = _template()
     paras = list(letter["paragraphs"])
+    source_id = None
+    if tpl and requirements is not None:
+        source = next((d for d in _docs("cl_template", requirements=requirements) if Path(d.path) == tpl), None)
+        if not source:
+            raise ValueError("permission")
+        source_id = source.meta["version_id"]
+    if tpl and tpl.suffix.lower() in {".tex", ".zip"}:
+        from . import latex_project, material_letters
+
+        source = next(d for d in _docs("cl_template") if Path(d.path) == tpl)
+        options = source.meta["options"]
+        if not options.get("entry") or not (options.get("fields") or {}).get("body"):
+            raise ValueError("mapping")
+        sender = material_letters.sender()
+        if not sender["name"]:
+            raise ValueError("identity")
+        result = latex_project.render(tpl, out_dir, entry=options["entry"], fields=options["fields"], projects=[],
+                                      identity=sender, pages=1, engine=options.get("engine", ""),
+                                      body=[letter["recipient"], letter["re_line"], letter["salutation"], *paras])
+        return {**result, "layout": "latex", "source_version_id": source.meta["version_id"]}
     while len(paras) < 4:
         paras.append("")
     if len(paras) > 4:  # the template has four body slots
         paras = paras[:3] + [" ".join(paras[3:])]
+    from . import convert, material_letters
+
+    options = material_letters.prepare(tpl, paras) if tpl else {}
     spec = [{
         "id": basename, "folder": basename, "file": basename,
         "recipient": letter["recipient"].replace("\n", "\u000b"),
         "re": letter["re_line"], "salutation": letter["salutation"],
         "p1": paras[0], "p2": paras[1], "p3": paras[2], "p4": paras[3],
         # conventions of the applicant's own template (Settings): names set in bold, links to restore, fixed text to correct
-        "bold": list(db.get_setting("cover_letter.bold_terms") or []), "links": list(db.get_setting("cover_letter.links") or []),
-        "replace": list(db.get_setting("cover_letter.replace") or []),
+        "bold": options.get("bold_terms", []), "links": options.get("links", []),
+        "replace": options.get("replace", []), "template": options.get("template", ""), "name": _sender()[0],
     }]
     out_dir.mkdir(parents=True, exist_ok=True)
     spec_path = out_dir / f"{basename}.letters.json"
@@ -457,29 +630,34 @@ def render_letter(letter: dict[str, Any], out_dir: Path, basename: str) -> dict[
     docx.unlink(missing_ok=True)
     today = date.today().strftime("%B %d, %Y").replace(" 0", " ")
     ps = lambda *a: subprocess.run(  # noqa: E731
-        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", *a], capture_output=True, text=True, timeout=180
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", *a], capture_output=True, text=True, timeout=180,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
     )
-    from . import convert
-
-    if tpl is None or not convert.available()["word"]:  # filling the user's own template needs Word; without it the built-in layout is used
+    if tpl is None:
         _render_builtin(letter, docx, today)
     else:
         r = ps(str(SCRIPTS / "gen_cover_letters.ps1"), "-Letters", str(spec_path), "-OutBase", str(out_dir), "-Date", today, "-Template", str(tpl))
-        if not docx.exists():
-            raise RuntimeError(f"Word could not generate the letter: {(r.stderr or r.stdout)[-400:]}")
-    from . import convert
+        if r.returncode or not docx.exists():
+            raise RuntimeError("word_failed")
+        material_letters.verify_word(tpl, docx, options, paras, spec[0]["name"])
 
     pdf = convert.docx_to_pdf(docx)
-    return {"docx": str(docx), "pdf": str(pdf), "pages": len(PdfReader(str(pdf)).pages)}
+    return {"docx": str(docx), "pdf": str(pdf), "pages": len(PdfReader(str(pdf)).pages),
+            "layout": "word" if tpl else "builtin", "hits": options.get("hits", []),
+            "source_version_id": source_id, "template": options.get("template")}
 
 
-def letter_request_key(job: Job, instructions: str) -> str:
+def letter_request_key(job: Job, instructions: str, *, input_id=None) -> str:
     import hashlib
+    from . import material_inputs
+
+    input_id = input_id or material_inputs.active_input()
 
     inputs = [job.id, job.company, job.title, job.term, job.months, job.location, job.work_type,
-              job.jd_text or job.summary, resume_text(job), knowledge.read("profile"), instructions.strip(),
-              [(d.id, d.path) for kind in ("cl_template", "cl_example") for d in _docs(kind)],
-              [db.get_setting("cover_letter." + key) for key in ("links", "bold_terms", "replace")]]
+              job.jd_text or job.summary, input_id, resume_text(job, input_id), _profile(job, input_id), instructions.strip(),
+              [(d.id, d.meta["version_id"], d.meta["options"], hashlib.sha256(Path(d.path).read_bytes()).hexdigest())
+               for kind in ("cl_template", "cl_example") for d in _docs(kind, requirements=_requirements(job, input_id))],
+              [db.get_setting("cover_letter." + key) for key in ("links", "bold_terms", "replace", "preferences")]]
     return hashlib.sha256(json.dumps(inputs, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
@@ -489,31 +667,46 @@ def existing_cover_letter(job_id: int) -> dict[str, Any] | None:
         d = s.query(Document).filter_by(kind="cover_letter", job_id=job_id, active=1).order_by(Document.id.desc()).first()
         if d is None or not Path(d.path).exists():
             return None
-        return {"id": d.id, "name": d.name, "path": d.path, "kind": d.kind, "request_key": (d.meta or {}).get("request_key"), "problems": (d.meta or {}).get("problems", []), "letter": (d.meta or {}).get("letter")}
+        return {"id": d.id, "name": d.name, "path": d.path, "kind": d.kind,
+                "request_key": (d.meta or {}).get("request_key"), "input_id": (d.meta or {}).get("input_id"),
+                "problems": (d.meta or {}).get("problems", []), "letter": (d.meta or {}).get("letter")}
 
 
-def make_cover_letter(job: Job, *, instructions: str = "", request_key: str = "") -> dict[str, Any]:
+def make_cover_letter(job: Job, *, instructions: str = "", request_key: str = "", input_id=None) -> dict[str, Any]:
     """Write -> check -> render -> (rewrite on failure). Stores a Document and returns its dict.
 
     The letter is rendered in a folder of its own (version_dir) and becomes the one in use once it is there as a PDF;
     until then, and if anything fails on the way, the letter before it is untouched and still the one in use. What
-    the checks still object to after the rewrites is kept with it and shown: a letter the applicant asked for is the
-    one the next draft carries, objections and all - whether to send it is theirs to decide."""
+    the checks still object to after the rewrites is retained for review and kept out of new drafts."""
+    from . import material_inputs
+
+    input_id = input_id or material_inputs.active_input()
+    expected = letter_request_key(job, instructions, input_id=input_id) if input_id else ""
+    if expected and request_key and request_key != expected:
+        raise ValueError("changed")
     base = re.sub(r"[^A-Za-z0-9]+", "_", f"{job.company}_{_public_id(job) or job.title}").strip("_")[:60]
-    letter = write_letter(job, feedback=instructions)
+    ref = {"input_id": input_id} if input_id else {}
+    letter = write_letter(job, feedback=instructions, **ref)
     problems: list[str] = []
     rendered: dict[str, Any] = {}
     with version_dir(job.id, "cover_letter") as out_dir:
         for attempt in range(MAX_REWRITES + 1):
-            problems = check_letter(job, letter)
-            rendered = render_letter(letter, out_dir, base)
+            problems = check_letter(job, letter, **ref)
+            rendered = render_letter(letter, out_dir, base, requirements=_requirements(job, input_id))
+            problems.extend(rendered.get("problems", []))
+            if input_id:
+                from .material_composition import pdf_problems
+                problems.extend(pdf_problems(rendered["pdf"], [*letter["paragraphs"], _sender()[0], letter["re_line"]]))
             if rendered["pages"] != 1:
                 words = sum(len(p.split()) for p in letter["paragraphs"])
                 problems.append(f"renders to {rendered['pages']} pages at {words} words; must be exactly one page - shorten")
             if not problems or attempt == MAX_REWRITES:
                 break
-            letter = write_letter(job, feedback="\n".join(problems), previous=letter)
-        doc_id = publish("cover_letter", job.id, rendered["pdf"], {"letter": letter, "request_key": request_key, "docx": rendered["docx"], "pages": rendered["pages"], "problems": problems})
+            letter = write_letter(job, feedback="\n".join(problems), previous=letter, **ref)
+        if expected and letter_request_key(job, instructions, input_id=input_id) != expected:
+            raise ValueError("changed")
+        doc_id = publish("cover_letter", job.id, rendered["pdf"], {"letter": letter, "request_key": request_key or expected,
+                          **rendered, "problems": problems}, current=not problems, **ref)
     return {"id": doc_id, "name": Path(rendered["pdf"]).name, "path": rendered["pdf"], "kind": "cover_letter", "problems": problems, "letter": letter}
 
 

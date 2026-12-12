@@ -2,6 +2,9 @@
 import { t as T } from '../i18n/catalog'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api'
+import { versioned } from '../materialForms'
+import { requestId } from '../onboarding'
+import MaterialFacts from '../components/MaterialFacts.vue'
 import { renderMarkdown } from '../md'
 import CardHead from '../components/CardHead.vue'
 import DataState from '../components/DataState.vue'
@@ -46,7 +49,7 @@ async function removeRef(i) {
   if (filled && !(await ask(T('profile.deleteRefAsk', { name: r.name || T('profile.referenceN', { n: i + 1 }) }), { danger: true }))) return
   st.value.referees.splice(i, 1)
 }
-const saveSt = () => run(async () => { await api.put('/profile/structured', { compensation: st.value.compensation, referees: st.value.referees }); base.st = clone(st.value) }, T('profile.savedAndAddedTo'))
+const saveSt = () => run(async () => { await api.put('/profile/structured', versioned(st.value.revision, { compensation: st.value.compensation, referees: st.value.referees })); base.st = clone(st.value) }, T('profile.savedAndAddedTo'))
 const p = ref({ markdown: '', sections: [], versions: [], agent_added: [] })
 const scoring = ref('')
 const stories = ref('')
@@ -54,6 +57,7 @@ const docs = ref([])
 const editIdx = ref(-1)
 const editBody = ref('')
 const md = ref('')
+const revisions = reactive({})
 const notes = ref('')
 // "从简历生成" is a task on the server (profileInit.js): this page asks where it stands - also when it is opened again
 // after another page - and what was written is kept there until it is adopted or discarded. What is edited here is
@@ -85,10 +89,15 @@ const KINDS = {
 const UPLOADABLE = ['resume_site', 'resume_portal', 'transcript', 'cl_template', 'cl_example', 'source']
 
 async function read() {
-  p.value = await api.get('/profile')
-  take('md', md, p.value.markdown)
-  take('scoring', scoring, (await api.get('/profile?doc=scoring')).markdown)
-  take('stories', stories, (await api.get('/profile?doc=stories')).markdown)
+  const profile = await api.get('/profile')
+  if (!sectionDirty.value) p.value = profile
+  if (!mdDirty.value) revisions.md = profile.revision
+  take('md', md, profile.markdown)
+  for (const [key, value] of [['scoring', scoring], ['stories', stories]]) {
+    const doc = await api.get('/profile?doc=' + key)
+    if (same(value.value, base[key])) revisions[key] = doc.revision
+    take(key, value, doc.markdown)
+  }
   docs.value = await api.get('/documents')
   await loadSt()
   regions.value = await api.get('/regions')
@@ -106,21 +115,21 @@ const bareHeading = (s) => s.title === 'preamble' && !(s.body || '').split('\n')
 async function startEdit(i) { if (!(await mayLeave(['profile-section']))) return; editIdx.value = i; editBody.value = p.value.sections[i].body }
 const saveSection = () => run(async () => {
   const secs = p.value.sections.map((s, i) => (i === editIdx.value ? { ...s, body: editBody.value } : s))
-  await api.put('/profile', { sections: secs, note: T('profile.edit2') + p.value.sections[editIdx.value].title })
+  await api.put('/profile', versioned(p.value.revision, { sections: secs, note: T('profile.edit2') + p.value.sections[editIdx.value].title }))
   editIdx.value = -1
 }, T('profile.saved'))
-const saveMd = () => run(async () => { await api.put('/profile', { markdown: md.value, note: T('profile.editTheFullText') }); base.md = md.value }, T('profile.saved'))
-const saveStories = () => run(async () => { await api.put('/profile', { doc: 'stories', markdown: stories.value }); base.stories = stories.value }, T('profile.saved'))
-const saveScoring = () => run(async () => { await api.put('/profile', { doc: 'scoring', markdown: scoring.value }); base.scoring = scoring.value }, T('profile.scoreRulesSaved'))
-const restore = async (v) => (await ask(T('profile.rollBackToThis'), { ok: T('profile.revertToThisVersion') })) && run(() => api.post('/profile/restore/' + v.id), T('profile.reverted'))
-const undo = async (a) => (await ask(T('profile.revokeAsk'), { ok: T('profile.revoke'), danger: true })) && run(() => api.post('/profile/remove-line', { fragment: a.note.slice(0, 40) }), T('profile.ruleUndone'))
+const saveMd = () => run(async () => { await api.put('/profile', versioned(revisions.md, { markdown: md.value, note: T('profile.editTheFullText') })); base.md = md.value }, T('profile.saved'))
+const saveStories = () => run(async () => { await api.put('/profile', versioned(revisions.stories, { doc: 'stories', markdown: stories.value })); base.stories = stories.value }, T('profile.saved'))
+const saveScoring = () => run(async () => { await api.put('/profile', versioned(revisions.scoring, { doc: 'scoring', markdown: scoring.value })); base.scoring = scoring.value }, T('profile.scoreRulesSaved'))
+const restore = async (v, revision = p.value.revision) => (await ask(T('profile.rollBackToThis'), { ok: T('profile.revertToThisVersion') })) && run(() => api.post('/profile/restore/' + v.id, versioned(revision)), T('profile.reverted'))
+const undo = async (a, revision = p.value.revision) => (await ask(T('profile.revokeAsk'), { ok: T('profile.revoke'), danger: true })) && run(() => api.post('/profile/remove-line', versioned(revision, { fragment: a.note.slice(0, 40) })), T('profile.ruleUndone'))
 const SOURCES = { user: T('profile.yourEdit'), agent: T('profile.recordedByTheApp'), init: T('profile.generateFromRSum') }
 const VERSION_COLS = [{ id: 'note', header: T('profile.col.change'), min: 180, flex: 3 }, { id: 'source', header: T('profile.col.by'), min: 120, max: 200, flex: 2, priority: 1 }, { id: 'when', header: T('profile.col.saved'), width: 132 }, { id: 'act', header: '', width: 190, align: 'end' }]
 
 function upload(ev) {
   const f = ev.target.files[0]
   if (!f) return
-  const fd = new FormData(); fd.append('kind', upKind.value); fd.append('file', f)
+  const fd = new FormData(); fd.append('kind', upKind.value); fd.append('file', f); fd.append('request_id', requestId())
   run(async () => { const r = await api.upload('/documents', fd); pickAfter = r.id }, T('profile.uploaded', { p0: f.name })).then(() => { if (pickAfter) { cur.value = docs.value.find((d) => d.id === pickAfter) || cur.value; docFilter.value = 'active'; pickAfter = null } })
   ev.target.value = ''
 }
@@ -133,15 +142,15 @@ const shownDocs = computed(() => docs.value.filter((d) => (docFilter.value === '
 const sizeText = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB')
 function pick(d) { cur.value = d; renaming.value = false }
 async function docAct(fn, ok) { const id = cur.value && cur.value.id; await run(fn, ok); cur.value = docs.value.find((d) => d.id === id) || null }
-const rename = () => docAct(async () => { await api.patch('/documents/' + cur.value.id, { name: newName.value }); renaming.value = false }, T('profile.renamed'))
-const setKind = (k) => docAct(() => api.patch('/documents/' + cur.value.id, { kind: k }), T('profile.purposeChanged'))
-const setActive = (on) => docAct(() => api.patch('/documents/' + cur.value.id, { active: on }), on ? T('profile.turnedOnOtherFiles') : T('profile.disabledDraftsWontUse'))
-const destroy = async () => (await ask(T('profile.permanentlyDeleteTheFile', { p0: cur.value.name }), { danger: true })) && docAct(() => api.del('/documents/' + cur.value.id + '?permanent=true'), T('profile.deleted'))
+const rename = () => docAct(async () => { await api.patch('/documents/' + cur.value.id, versioned(cur.value.revision, { name: newName.value })); renaming.value = false }, T('profile.renamed'))
+const setKind = (k) => docAct(() => api.patch('/documents/' + cur.value.id, versioned(cur.value.revision, { kind: k })), T('profile.purposeChanged'))
+const setActive = (on) => docAct(() => api.patch('/documents/' + cur.value.id, versioned(cur.value.revision, { active: on })), on ? T('profile.turnedOnOtherFiles') : T('profile.disabledDraftsWontUse'))
+const destroy = async () => (await ask(T('profile.permanentlyDeleteTheFile', { p0: cur.value.name }), { danger: true })) && docAct(() => api.del('/documents/' + cur.value.id + '?permanent=true&expected_revision=' + cur.value.revision + '&request_id=' + requestId()), T('profile.deleted'))
 async function init() {
   try { await startGen(notes.value) } catch (e) { toast(e.message, 'bad') }
 }
-const adopt = () => run(async () => { await api.post(`/profile/init/${draftOf.value}/adopt`, { markdown: draftText.value }); await loadGen() }, T('profile.draftedProfileApplied'))
-const dropDraft = async () => (await ask(T('profile.notAdoptThisDraft'), { ok: T('profile.doNotUse'), danger: true })) && run(async () => { await api.post(`/profile/init/${draftOf.value}/discard`); await loadGen() }, T('profile.draftDiscarded'))
+const adopt = () => run(async () => { await api.post(`/profile/init/${draftOf.value}/adopt`, versioned(genTask.value.expected_revision || gen.value.revision, { markdown: draftText.value })); await loadGen() }, T('profile.draftedProfileApplied'))
+const dropDraft = async () => (await ask(T('profile.notAdoptThisDraft'), { ok: T('profile.doNotUse'), danger: true })) && run(async () => { await api.post(`/profile/init/${draftOf.value}/discard`, versioned(genTask.value.expected_revision || gen.value.revision)); await loadGen() }, T('profile.draftDiscarded'))
 
 // What is edited on each tab, and is asked about before it is left: another tab, another section, another page.
 const TAB_LABELS = { sections: T('profile.myInfo'), pay: T('profile.salaryReferences'), stories: T('profile.myExperienceStories'), init: T('profile.generateFromRSum'), scoring: T('profile.postingScoreRules'), markdown: T('profile.editSource'), history: T('profile.versionHistory') }
@@ -178,6 +187,7 @@ onMounted(load)
   <Tabs class="page-tabs" :model-value="tab" :label="$t('profile.profile')" :items="tabItems" @update:model-value="go" />
 
   <template v-if="tab === 'sections'">
+    <MaterialFacts :snapshot="p.facts" @saved="p.facts = $event" />
     <div v-if="p.agent_added.length" class="card">
       <CardHead :title="$t('profile.whatTheAppNoted')" :note="p.agent_added.length" />
       <div class="rows tight">
@@ -272,7 +282,7 @@ onMounted(load)
         <FileButton @change="upload"><Icon name="inbox" />{{ $t('profile.chooseFile') }}</FileButton>
       </div>
       <div v-if="active.length" class="rows tight init-files">
-        <div v-for="d in active" :key="d.id" class="r"><span class="meta lead">{{ KINDS[d.kind] || KINDS.other }}</span><Trunc as="a" :href="`api/documents/${d.id}/file`" target="_blank" rel="noopener" :text="d.name" /></div>
+        <div v-for="d in active" :key="d.id" class="r"><span class="meta lead">{{ KINDS[d.kind] || KINDS.other }}</span><Trunc as="a" :href="`api/documents/${d.id}/versions/${d.version_id}/file`" target="_blank" rel="noopener" :text="d.name" /></div>
       </div>
       <p v-else class="muted mt-2">{{ $t('profile.nothingHasBeenUploaded') }}</p>
       <p class="hint mt-2">{{ $t('profile.onlyWhatYouUploaded') }} <router-link to="/files">{{ $t('profile.openTheLibrary') }}</router-link></p>

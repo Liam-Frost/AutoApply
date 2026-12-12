@@ -40,6 +40,10 @@ class MailNotConfigured(RuntimeError):
     pass
 
 
+class MailPreparationFailed(RuntimeError):
+    """The transport has not been called. It is safe for the applicant to retry."""
+
+
 class GmailUnreachable(RuntimeError):
     """Gmail gave no answer - the network, or the proxy on the way (Settings > Network): not the mailbox's fault, and
     not "a site under maintenance"."""
@@ -274,7 +278,8 @@ def forget_own_mail() -> int:
     return n
 
 
-def send_message(*, to: str, subject: str, body: str, cc: str = "", attachments: list[dict[str, str]] | None = None, in_reply_to: str = "") -> dict[str, str]:
+def send_message(*, to: str, subject: str, body: str, cc: str = "", attachments: list[dict[str, Any]] | None = None,
+                 in_reply_to: str = "", before_send: Any = None) -> dict[str, str]:
     """Send one mail from the applicant's mailbox. ``in_reply_to``: the mailbox's id of the mail it answers - it then
     goes into that conversation. Returns the mailbox's id of what was sent, its conversation, and the address it went
     from. Called only by outbox.send, which has the mail on record first."""
@@ -298,30 +303,36 @@ def send_message(*, to: str, subject: str, body: str, cc: str = "", attachments:
                     raise
                 time.sleep(1.5 * (n + 1))
 
-    sender = asked(lambda: _service().users().getProfile(userId="me").execute()).get("emailAddress", "")
-    if sender and sender != db.get_setting("mail.address"):
-        db.set_setting("mail.address", sender)      # (the mailbox's own address: a mail from it is the applicant's)
-    m = EmailMessage()
-    m["To"], m["Subject"] = to, subject
-    if sender:
-        m["From"] = sender
-    if cc:
-        m["Cc"] = cc
-    m["Message-ID"] = make_msgid(domain=(sender.partition("@")[2] or "localhost"))
-    thread = ""
-    if in_reply_to:
-        was = asked(lambda: original(in_reply_to)) or {}
-        if was.get("message_id_header"):
-            m["In-Reply-To"], m["References"] = was["message_id_header"], was.get("references") or was["message_id_header"]
-        thread = was.get("thread_id", "")
-    m.set_content(body)
-    for a in attachments or []:
-        kind, _ = mimetypes.guess_type(a["name"])
-        main, _, sub_ = (kind or "application/octet-stream").partition("/")
-        m.add_attachment(Path(a["path"]).read_bytes(), maintype=main, subtype=sub_, filename=a["name"])
-    raw = {"raw": base64.urlsafe_b64encode(m.as_bytes()).decode()}
-    if thread:
-        raw["threadId"] = thread
+    try:
+        sender = asked(lambda: _service().users().getProfile(userId="me").execute()).get("emailAddress", "")
+        if sender and sender != db.get_setting("mail.address"):
+            db.set_setting("mail.address", sender)      # (the mailbox's own address: a mail from it is the applicant's)
+        m = EmailMessage()
+        m["To"], m["Subject"] = to, subject
+        if sender:
+            m["From"] = sender
+        if cc:
+            m["Cc"] = cc
+        m["Message-ID"] = make_msgid(domain=(sender.partition("@")[2] or "localhost"))
+        thread = ""
+        if in_reply_to:
+            was = asked(lambda: original(in_reply_to)) or {}
+            if was.get("message_id_header"):
+                m["In-Reply-To"], m["References"] = was["message_id_header"], was.get("references") or was["message_id_header"]
+            thread = was.get("thread_id", "")
+        m.set_content(body)
+        for a in attachments or []:
+            kind, _ = mimetypes.guess_type(a["name"])
+            main, _, sub_ = (kind or "application/octet-stream").partition("/")
+            data = a["data"] if "data" in a else Path(a["path"]).read_bytes()
+            m.add_attachment(data, maintype=main, subtype=sub_, filename=a["name"])
+        raw = {"raw": base64.urlsafe_b64encode(m.as_bytes()).decode()}
+        if thread:
+            raw["threadId"] = thread
+    except MailNotConfigured:
+        raise
+    except Exception as exc:
+        raise MailPreparationFailed() from exc
 
     def there() -> dict[str, str] | None:
         got = asked(lambda: _service().users().messages().list(userId="me", q=f"rfc822msgid:{m['Message-ID'].strip('<>')}", maxResults=1).execute())
@@ -330,7 +341,15 @@ def send_message(*, to: str, subject: str, body: str, cc: str = "", attachments:
 
     for attempt in range(3):
         try:
-            sent = _service().users().messages().send(userId="me", body=raw).execute()
+            call = _service().users().messages().send(userId="me", body=raw)
+        except MailNotConfigured:
+            raise
+        except Exception as exc:
+            raise MailPreparationFailed() from exc
+        if before_send:
+            before_send()
+        try:
+            sent = call.execute()
             return {"id": sent.get("id", ""), "thread_id": sent.get("threadId", ""), "from": sender}
         except Exception as e:  # noqa: BLE001
             if not _dropped(e):
@@ -339,7 +358,8 @@ def send_message(*, to: str, subject: str, body: str, cc: str = "", attachments:
             already = there()
             if already:      # it went out; only the answer was lost
                 return already
-            if attempt == 2:
+            # An absent search result may be an indexing delay. A recorded delivery must be reconciled first.
+            if before_send or attempt == 2:
                 raise
     raise RuntimeError("unreachable")
 

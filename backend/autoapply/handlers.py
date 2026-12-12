@@ -14,6 +14,9 @@ from .tasks import asked_again, enqueue, handler
 
 @handler("discover")
 def _discover(t: Task) -> dict[str, Any]:
+    from . import consents
+    if t.ref == "schedule" and not consents.still_valid(t.payload, "schedule"):
+        return {"skipped": "schedule_changed"}
     return discover.run()
 
 
@@ -66,11 +69,30 @@ def _apply(t: Task) -> dict[str, Any]:
     stands and goes on from there."""
     from .agent import work
 
-    if knowledge.blank():
-        # Nothing is known about the applicant: every question of the form would come back unanswered, after minutes
-        # at the employer's site. The task waits for the profile - which may be on its way (written from the résumé
-        # just uploaded) - and goes on by itself when it is there (profile_init.arrived).
-        raise NeedsHuman(T("server.handlers.yourProfileIsStill"), kind="profile", waits_for=profile_init.wanted())
+    from . import consents
+    if t.payload.get("auto_prepare") and not consents.still_valid(t.payload, "prepare"):
+        from .models import Job
+        with db.session() as s:
+            j = s.get(Job, t.payload["job_id"])
+            if j and not j.application and j.status == "queued":
+                j.status = "scored"
+        return {"skipped": "preparation_changed"}
+    if knowledge.blank() or not t.payload.get("input_id"):
+        # A reviewed finished résumé can be used directly, even before a profile exists.
+        from . import material_plans
+        from .models import Job, UNKNOWN
+
+        files = None
+        with db.session() as s:
+            job = s.get(Job, t.payload["job_id"])
+            verifying = job and job.application and job.application.status == UNKNOWN
+            if job and not verifying and not t.payload.get("manifest_id"):
+                channel = "mail" if job.channel == "email" else "portal" if job.channel == "PD Portal" or job.ats == "pdportal" else "web"
+                files = material_plans.files_for_job(s, job, t.payload.get("input_id"), channel=channel)
+        if files and files["reason"] == "tie":
+            raise NeedsHuman(T("server.handlers.selectResume"), kind="profile")
+        if files and not files["document_ids"] and knowledge.blank():
+            raise NeedsHuman(T("server.handlers.yourProfileIsStill"), kind="profile", waits_for=profile_init.wanted())
     return work.work(int(t.payload["job_id"]), task_id=t.id, instructions=str(t.payload.get("instructions") or ""))
 
 
@@ -79,7 +101,7 @@ def _mail_reply(t: Task) -> dict[str, Any]:
     """Write the reply to an employer's mail that asks the applicant something (outbox.draft_reply)."""
     from . import outbox
 
-    return outbox.draft_reply(int(t.payload["todo_id"]))
+    return outbox.draft_reply(int(t.payload["todo_id"]), task_payload=t.payload)
 
 
 @handler("cover_letter")
@@ -94,7 +116,8 @@ def _cover_letter(t: Task) -> dict[str, Any]:
         with db.session() as session:
             job = session.get(Job, job_id)
             session.expunge(job)
-        doc = materials.make_cover_letter(job, instructions=t.payload.get("instructions", ""), request_key=key)
+        plan = {"input_id": t.payload["input_id"]} if t.payload.get("input_id") else {}
+        doc = materials.make_cover_letter(job, instructions=t.payload.get("instructions", ""), request_key=key, **plan)
     return {"document_id": doc["id"]}
 
 
@@ -108,7 +131,8 @@ def _tailor(t: Task) -> dict[str, Any]:
     with db.session() as s:
         job = s.get(Job, job_id)
         s.expunge(job)
-    doc = tailor.make(job, instructions=t.payload.get("instructions", ""))
+    plan = {"input_id": t.payload["input_id"]} if t.payload.get("input_id") else {}
+    doc = tailor.make(job, instructions=t.payload.get("instructions", ""), **plan)
     info = doc["tailor"]
     notify.send("task_result", messages.tailored(f"{job.company} · {job.title}", focus=info["focus"], problems=info["problems"]), ref=f"job:{job_id}")
     # (one that passed is among the files of the agent's next run on this application, and the run is told to use it: agent/work.py)

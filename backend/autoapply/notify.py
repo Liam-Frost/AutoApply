@@ -238,6 +238,13 @@ def add_todo(kind: str, title: str, *, body: str = "", ref: str = "", payload: d
         existing = s.query(Todo).filter_by(kind=kind, ref=ref, status="open").first() if ref else None
         if existing:
             return existing.id
+        if kind == "answer" and payload and payload.get("draft_id"):
+            from . import delivery_review
+            from .models import Draft
+
+            draft = s.get(Draft, int(payload["draft_id"]))
+            if draft:
+                payload = {**payload, **delivery_review.reference(delivery_review.current(s, draft))}
         t = Todo(kind=kind, title=title, body=body, ref=ref, payload=payload or {})
         s.add(t)
         s.flush()

@@ -1,0 +1,118 @@
+"""Isolated legacy databases. No releases or user files are modified."""
+from contextlib import closing
+from pathlib import Path
+import sqlite3
+
+import pytest
+
+
+@pytest.fixture
+def legacy(app_env, monkeypatch):
+    from autoapply import config, db
+    from autoapply.models import Application, Base, Document, Draft, Job, Outgoing, Setting, Task, now
+
+    db.reset_engine()
+    folder = app_env / "legacy"
+    folder.mkdir()
+    monkeypatch.setattr(config, "DB_PATH", folder / "app.db")
+    additions = {"preference_revisions", "action_consents", "job_direction_matches", "material_versions",
+                 "material_permissions", "fact_revisions", "material_inputs", "application_manifests",
+                 "manifest_reviews", "delivery_attempts", "request_receipts"}
+    Base.metadata.create_all(db.get_engine(), tables=[table for table in Base.metadata.sorted_tables
+                                                      if table.name not in additions])
+    shared = config.MATERIALS / "same.txt"
+    shared.write_bytes(b"newer file")
+    with db.session() as s:
+        job = Job(id=16, source="manual", source_id="legacy", title="API")
+        s.add(job)
+        s.flush()
+        s.add(Application(id=18, job_id=job.id, status="submitted", submitted_at=now()))
+        s.flush()
+        s.add_all([Document(id=i, kind="cover_letter", active=int(i == 3),
+                            name=shared.name, path=str(shared), job_id=job.id) for i in (2, 3)])
+        s.add(Document(id=8, kind="source", name="missing.txt", path=str(config.FILES / "missing.txt")))
+        s.add(Draft(id=24, application_id=18, review_status="approved", approved_at=now(),
+                    materials=[{"name": shared.name, "path": str(shared), "document_id": 2}]))
+        s.add(Outgoing(id=42, application_id=18, status="sent", message_id="received",
+                       attachments=[{"name": shared.name, "path": str(shared)}]))
+        s.add(Task(id=9, kind="apply", ref="job:16", payload={"job_id": job.id}))
+        s.add(Setting(key="ui.lang", value='"fr"'))
+    db.reset_engine()
+    return config.DB_PATH
+
+
+def test_upgrade_twice_keeps_identifiers_and_does_not_certify_yesterdays_file(legacy):
+    from autoapply import config, db, material_migration as migration
+    from autoapply.models import ApplicationManifest, DeliveryAttempt, Draft, MaterialPermission, MaterialVersion, Outgoing, Task
+
+    db.init_db()
+    checkpoint = db.get_setting(migration.GUARD)
+    assert checkpoint["held_tasks"] == [9] and checkpoint["sha256"]
+    assert (config.DATA / "upgrade-backups" / checkpoint["archive"]).is_file()
+    db.reset_engine()
+    db.init_db()
+    assert db.get_setting("ui.lang") == "fr"
+    assert db.get_setting(migration.GUARD) == checkpoint and db.get_setting(migration.PROGRESS)["complete"]
+    with db.session() as s:
+        versions = {v.document_id: v for v in s.query(MaterialVersion)}
+        assert set(versions) == {2, 3, 8} and s.query(MaterialPermission).count() == 3
+        assert versions[2].evidence_state == "unverified" and not versions[2].sha256
+        assert versions[8].evidence_state == "missing"
+        assert Path(versions[3].storage_key).read_bytes() == b"newer file"
+        assert s.get(Draft, 24).review_status == "approved"
+        assert s.get(Outgoing, 42).status == "sent" and s.get(Task, 9).status == "waiting_human"
+        assert not s.query(DeliveryAttempt).count()
+        records = s.query(ApplicationManifest).all()
+        assert len(records) == 2 and all(m.items_json[0]["legacy"] and not m.items_json[0]["sha256"] for m in records)
+
+
+def test_preflight_failure_keeps_old_database_writable(legacy, monkeypatch):
+    from autoapply import backup, db
+
+    def fault(*args, **kwargs):
+        raise OSError("no space")
+    monkeypatch.setattr(backup, "unpack", fault)
+    with pytest.raises(OSError, match="no space"):
+        db.init_db()
+    db.reset_engine()
+    with closing(sqlite3.connect(legacy)) as old:
+        assert not old.execute("SELECT 1 FROM sqlite_master WHERE name='material_versions'").fetchone()
+        assert old.execute("UPDATE settings SET value='1' WHERE key='ui.lang'").rowcount == 1
+        assert old.execute("SELECT status FROM tasks WHERE id=9").fetchone() == ("queued",)
+
+
+def test_interrupted_inventory_resumes_after_last_committed_batch(legacy, monkeypatch):
+    from autoapply import db, material_migration as migration, material_versions
+    from autoapply.models import MaterialVersion
+
+    original = material_versions.ensure
+    def fault(s, doc, **kw):
+        if doc.id == 3:
+            raise RuntimeError("interrupted")
+        return original(s, doc, **kw)
+    monkeypatch.setattr(migration, "BATCH", 1)
+    monkeypatch.setattr(material_versions, "ensure", fault)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        db.init_db()
+    assert db.get_setting(migration.PROGRESS)["documents"] == 2
+    assert not db.get_setting(migration.PROGRESS).get("complete")
+    db.reset_engine()
+    with closing(sqlite3.connect(legacy)) as old, pytest.raises(sqlite3.OperationalError, match="autoapply_writer"):
+        old.execute("UPDATE settings SET value='1' WHERE key='ui.lang'")
+    monkeypatch.setattr(material_versions, "ensure", original)
+    db.init_db()
+    with db.session() as s:
+        assert s.query(MaterialVersion).count() == 3 and s.query(MaterialVersion).filter_by(document_id=2).count() == 1
+
+
+@pytest.mark.parametrize("table,status", [("tasks", "running"), ("outgoing", "sending"), ("applications", "submit_unknown")])
+def test_legacy_in_flight_requires_verification_before_takeover(legacy, table, status):
+    from autoapply import db
+
+    with closing(sqlite3.connect(legacy)) as old:
+        old.execute(f"UPDATE {table} SET status=?", (status,))
+        old.commit()
+    with pytest.raises(ValueError, match="verify_before_takeover"):
+        db.init_db()
+    with closing(sqlite3.connect(legacy)) as old:
+        assert old.execute(f"SELECT status FROM {table}").fetchone() == (status,)

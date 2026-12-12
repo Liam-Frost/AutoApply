@@ -33,6 +33,10 @@ from pathlib import Path
 
 KEEP = {"data", "knowledge", ".venv", "tools", ".staged", ".previous"}     # never moved, never removed
 CODES = {
+    "runtime": "the bundled Python runtime or environment could not be verified",
+    "access": "check user directory access and available disk space",
+    "import": "the installed application or tray module could not load",
+    "interrupted": "previous installation files need recovery before another installation",
     "files": "the new files could not be put in place; the previous version is untouched",
     "deps": "the dependencies could not be installed; nothing was installed before, so nothing was restored",
     "deps_restored": "the dependencies could not be installed; the previous version was put back and works",
@@ -47,6 +51,32 @@ LOGS_KEPT = 12
 MISSING_LIBRARY = re.compile(r"error while loading shared libraries|Host system is missing dependencies|missing dependencies to run browsers", re.I)
 # Downloading the browser is not the same as being able to start it: on Linux it needs libraries of the system's.
 STARTS = "from playwright.sync_api import sync_playwright\nwith sync_playwright() as p:\n    p.chromium.launch().close()\nprint('the browser starts')\n"
+VERIFY = """from pathlib import Path
+import sys
+expected, exe, version = sys.argv[1:]
+assert Path(sys._base_executable).samefile(expected)
+assert Path(sys.base_prefix).samefile(Path(expected).parent)
+assert Path(sys.executable).samefile(exe)
+assert tuple(sys.version_info[:3]) == tuple(map(int, version.split('.')))
+assert sys.maxsize > 2**32
+"""
+IMPORT = """import autoapply.agent.work, autoapply.launcher, autoapply.api.main
+from pathlib import Path
+assert Path(autoapply.launcher.__file__).resolve().is_relative_to(Path.cwd().resolve())
+"""
+
+
+def cause(text: str) -> str:
+    """Keep failure categories and numeric codes only. Tool output can contain paths or network credentials."""
+    if re.search(r"(?:os error|winerror)\s+448\b", text, re.I):
+        return "access-448"
+    for key, pattern in (("space", "no space|disk (?:is )?full|os error 112"),
+                         ("access", "access (?:is )?denied|permission denied|os error 5\\b"),
+                         ("certificate", "certificate|cert_verify|unknownissuer"),
+                         ("network", "connection|timed out|dns|resolve host")):
+        if re.search(pattern, text, re.I):
+            return key
+    return "tool"
 
 
 class Cancelled(Exception):
@@ -68,6 +98,8 @@ class Job:
         self._last = ""
         self.stopped = False        # set by a signal: the same request as the cancel file
         self.said: list[str] = []   # the last lines the tool wrote, for telling one failure from another
+        self.runtime: Path | None = None
+        self.version = ""
 
     # --- talking to the installer ---
 
@@ -120,8 +152,14 @@ class Job:
     def run(self, args: list[str], step: int, cwd: Path) -> int:
         """Run a tool to its end, keeping its output in the log and its percentage in the status. Stops it, and
         everything it started, when the installer asks."""
-        self.note("> " + " ".join(args))
+        self.note(f"stage={step} tool={Path(args[0]).name}" if self.runtime else "> " + " ".join(args))
         env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", "NO_COLOR": "1", "UV_NO_PROGRESS": "1"}
+        if self.runtime:
+            self.said.clear()
+            for key in ("VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH", "AUTOAPPLY_ROOT"):
+                env.pop(key, None)
+            env.update(UV_PYTHON=str(self.runtime), UV_PYTHON_DOWNLOADS="never", UV_NO_MANAGED_PYTHON="1",
+                       UV_PROJECT_ENVIRONMENT=str(cwd / ".venv"), PLAYWRIGHT_SKIP_BROWSER_GC="1")
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         # a group of its own: a Ctrl+C in the terminal reaches this program, which then stops the tool and all it started
         own = {"creationflags": flags} if sys.platform == "win32" else {"start_new_session": True}
@@ -150,9 +188,13 @@ class Job:
                         seen = pct
                         line = line.rsplit("|", 1)[-1].strip()      # the figures, without the drawn bar
                     self.said = (self.said + [line])[-60:]
-                    self.note(line)
+                    if not self.runtime:
+                        self.note(line)
             if buf.strip():
-                self.note(buf.decode("utf-8", "replace").strip())
+                line = buf.decode("utf-8", "replace").strip()
+                self.said = (self.said + [line])[-60:]
+                if not self.runtime:
+                    self.note(line)
 
         t = threading.Thread(target=read, daemon=True)
         t.start()
@@ -189,11 +231,13 @@ class Job:
 
     def swap(self) -> None:
         """Put every staged file and folder where it belongs, keeping what was there in .previous until the end."""
+        if self.runtime and self.previous.exists():
+            raise Failed("interrupted")
         if self.previous.exists():
             shutil.rmtree(self.previous)
         self.previous.mkdir(parents=True)
         for item in sorted(self.staged.iterdir()):
-            if item.name in KEEP:
+            if item.name in KEEP and not (self.runtime and item.name == ".venv"):
                 continue
             place, old = self.root / item.name, None
             if place.exists():
@@ -226,8 +270,75 @@ class Job:
         # --inexact: optional components added later (the ChatGPT sign-in component) are kept
         return self.run([self.uv, "sync", "--frozen", "--inexact"] + (["--offline"] if offline else []), 2, self.root)
 
+    def _checked(self, command: list[str], step: int, cwd: Path, error: str):
+        self.check()
+        rc = self.run(command, step, cwd)
+        if rc:
+            reason = cause("\n".join(self.said))
+            self.note(f"stage={step} component={error} reason={reason} exit={rc}")
+            raise Failed("access" if reason in ("access-448", "access", "space") else error)
+
+    def _verify(self, directory: Path):
+        venv = directory / ".venv"
+        exe = venv / "Scripts/python.exe"
+        cfg = venv / "pyvenv.cfg"
+        if not (exe.is_file() and exe.with_name("pythonw.exe").is_file() and cfg.is_file()):
+            raise Failed("runtime")
+        home = next((line.partition("=")[2].strip() for line in cfg.read_text(encoding="utf-8").splitlines()
+                     if line.partition("=")[0].strip() == "home"), "")
+        if not home or not (Path(home) / "python.exe").is_file() or not (Path(home) / "python.exe").samefile(self.runtime):
+            raise Failed("runtime")
+        self._checked([str(exe), "-I", "-c", VERIFY, str(self.runtime), str(exe), self.version], 2, directory, "runtime")
+        self._checked([str(exe), "-I", "-c", IMPORT], 2, directory, "import")
+        return str(exe)
+
+    def _windows(self) -> str:
+        """Build in staging. Keep the original environment intact until the new browser actually starts."""
+        self.note(f"Checking bundled Python {self.version}")
+        self.tell(1)
+        self.check()
+        if self.previous.exists():
+            raise Failed("interrupted")
+        if not self.runtime.is_file() or not self.runtime.samefile(sys.executable):
+            raise Failed("runtime")
+        self._checked([str(self.runtime), "-I", "-c", VERIFY, str(self.runtime), str(self.runtime), self.version],
+                      1, self.staged, "runtime")
+        site = self.root / ".venv/Lib/site-packages"
+        sync = [self.uv, "sync", "--frozen", "--inexact", "--python", str(self.runtime), "--no-dev"]
+        for module, extra in (("openai_codex", "chatgpt"), ("nodriver", "nodriver")):
+            if (site / module).exists() or any(site.glob(f"{module}-*.dist-info")):
+                sync += ["--extra", extra]
+        self.tell(2)
+        self._checked(sync, 2, self.staged, "deps")
+        python = self._verify(self.staged)
+        self.tell(3)
+        self._checked([python, "-I", "-m", "playwright", "install", "chromium"], 3, self.staged, "browser")
+        self._checked([python, "-I", "-c", STARTS], 3, self.staged, "browser_libs")
+        marker = self.staged / ".runtime-python"
+        marker.write_text(str(self.runtime.relative_to(self.root)), encoding="ascii")
+        self.check()
+        self.swap()
+        # Windows console launchers and editable installs contain absolute paths. Retarget from the local cache.
+        self._checked([*sync, "--offline", "--reinstall-package", "autoapply"], 3, self.root, "deps")
+        self._verify(self.root)
+        self.check()
+        self.moved = []
+        shutil.rmtree(self.previous, ignore_errors=True)
+        shutil.rmtree(self.staged, ignore_errors=True)
+        return "ok"
+
     def go(self) -> str:
         try:
+            if self.runtime:
+                try:
+                    return self._windows()
+                except Exception as err:
+                    if self.moved:
+                        self.restore()
+                    if isinstance(err, (Cancelled, Failed)):
+                        raise
+                    self.note(f"stage=install type={type(err).__name__} code={getattr(err, 'winerror', 0)}")
+                    raise Failed("access" if isinstance(err, OSError) else "files") from err
             self.tell(1)
             self.check()
             try:
@@ -260,7 +371,7 @@ class Job:
             self.note("cancelled")
             return "cancelled"
         except Failed as e:
-            self.note(f"ERROR: {CODES[e.code]}")
+            self.note(f"ERROR: {e.code}" if self.runtime else f"ERROR: {CODES[e.code]}")
             return f"error {e.code}"
 
     def back(self) -> str:
@@ -285,9 +396,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--done")
     ap.add_argument("--cancel")
     ap.add_argument("--log")
+    ap.add_argument("--runtime")
+    ap.add_argument("--python-version", default="")
     a = ap.parse_args(argv)
     path = lambda v: Path(v) if v else None  # noqa: E731
     job = Job(Path(a.root), Path(a.staged), a.uv, path(a.status), path(a.done), path(a.cancel), path(a.log))
+    job.runtime, job.version = path(a.runtime), a.python_version
     job.listen()
     try:
         result = job.go()

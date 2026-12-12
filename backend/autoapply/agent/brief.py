@@ -166,20 +166,64 @@ def reads() -> str:
             "and your report's summary and open points. Keep names, quoted text of the form and what you enter on the form as they are; write notes about sites (`note`) in English.")
 
 
-def applicant_on_file(channel: str = "") -> Applicant:
+def applicant_on_file(channel: str = "", *, job_id=None, input_id=None, include_documents=True) -> Applicant:
     """The applicant as the program knows them: their profile, stories, résumé and active files."""
     from .. import db, knowledge
     from ..materials import _doc_text
     from ..models import Document
 
     kinds = {"resume_site": "résumé (PDF, for employers' sites)", "resume_portal": "résumé (PDF, for the school portal)", "resume_docx": "résumé (Word)",
-             "transcript": "transcript", "portfolio": "portfolio", "certificate": "certificate", "reference": "reference", "writing_sample": "writing sample"}
-    a = Applicant(profile=knowledge.read("profile"), stories=knowledge.stories(), login=str(db.get_setting("account.email") or ""))
+             "transcript": "transcript", "portfolio": "portfolio", "certificate": "certificate", "reference": "reference", "writing_sample": "writing sample",
+             "summary_sheet": "summary sheet", "research_statement": "research statement", "teaching_statement": "teaching statement",
+             "publications": "publications", "diversity_statement": "diversity statement"}
+    a = Applicant(login=str(db.get_setting("account.email") or ""))
+    if not job_id:
+        a.profile, a.stories = knowledge.read("profile"), knowledge.stories()
+    from .. import fact_review, material_plans, material_versions
+    from ..models import Job, MaterialVersion
+
     with db.session() as s:
-        for d in s.query(Document).filter(Document.active == 1, Document.job_id.is_(None), Document.kind.in_(tuple(kinds))).order_by(Document.id.desc()):
-            if not Path(d.path).exists() or d.name in a.files:
+        job = s.get(Job, job_id) if job_id else None
+        scope = "mail" if channel == "email" else "portal" if channel == "PD Portal" or (job and job.ats == "pdportal") else "web"
+        selection = material_plans.files_for_job(s, job, input_id, channel=scope) if job and include_documents else None
+        if job:
+            req = {"channel": scope, "direction": material_plans._direction(s, job)}
+            if input_id:
+                plan = material_plans.require_input(s, job, input_id)
+                if "projects" in plan.constraints_json:
+                    req["project_keys"] = plan.constraints_json["projects"]
+            refs = []
+            app_id = job.application.id if job.application else None
+            a.profile, a.stories = fact_review.application_context(s, app_id, req, used=refs)
+            from .. import material_inputs
+            material_inputs.remember_facts(job.id, app_id, req, refs)
+        if not include_documents:
+            return a
+        chosen = dict(zip(selection["document_ids"], selection["version_ids"], strict=True)) if selection else {}
+        if input_id and not chosen:
+            from ..delivery_review import Conflict
+            raise Conflict(selection["reason"] or "material_missing")
+        if selection and selection["projects"]:
+            a.stories = "\n".join([*selection["history"], *(p["title"] + ": " + " ".join(p["bullets"]) for p in selection["projects"])])
+        rows = list(s.query(Document).filter(Document.active == 1, Document.job_id.is_(None), Document.kind.in_(tuple(kinds))).order_by(Document.id.desc()))
+        if chosen:
+            rows = [s.get(Document, did) for did in chosen] + [d for d in rows if d.id not in chosen]
+        for d in rows:
+            resume = d.kind.startswith("resume") or d.kind == "tailored_resume"
+            if job and resume and d.id not in chosen:
                 continue
-            a.files[d.name], a.file_notes[d.name] = d.path, kinds[d.kind]
-            if not a.resume and d.kind in ("resume_site", "resume_portal", "resume_docx"):
-                a.resume = _doc_text(d.path)
+            version = s.get(MaterialVersion, chosen[d.id]) if d.id in chosen else material_versions.current(s, d.id)
+            if not version or not material_versions.sendable(s, version.id):
+                continue
+            opts = material_versions.permission(s, version.id).allowed_for_json
+            if opts.get("channels") and scope not in opts["channels"]:
+                continue
+            if opts.get("directions") and (not job or material_plans._direction(s, job) not in opts["directions"]):
+                continue
+            name = d.name if material_versions.current(s, d.id).id == version.id else Path(version.storage_key).name
+            if name in a.files:
+                name = f"{Path(name).stem}-{d.id}{Path(name).suffix}"
+            a.files[name], a.file_notes[name] = version.storage_key, kinds.get(d.kind, d.kind)
+            if resume and not a.resume:
+                a.resume = _doc_text(version.storage_key)
     return a

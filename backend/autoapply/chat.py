@@ -249,11 +249,16 @@ def _said_before(h: list[dict[str, Any]]) -> str:
 
 def reply(text: str) -> tuple[str, list[dict[str, str]]]:
     """Answer what the applicant said. Returns the reply and the buttons under it (a confirmation, when it proposes)."""
-    from . import bots, drafts
+    from . import bots, delivery_review as review, drafts
+    from .models import Draft
 
     buttons: list[dict[str, str]] = []
     acted = {"n": 0}
     about: dict[int, dict[str, Any]] = {}      # the postings this answer looked at: what "the other one" can mean next time
+    # A question can change while the assistant is reading. Pin the open records for this turn before asking it.
+    with db.session() as s:
+        open_records = {d.id: review.reference(review.current(s, d))
+                        for d in s.query(Draft).filter_by(review_status="pending") if d.unresolved}
 
     def seen(rows: list[dict[str, Any]]) -> None:
         for r in rows[:6]:
@@ -307,7 +312,13 @@ def reply(text: str) -> tuple[str, list[dict[str, str]]]:
             v = hit[0]
         if not v:
             return "empty answer"
-        drafts.edit_answer(int(draft_id), question_id, v)
+        ref = open_records.get(int(draft_id))
+        if not ref:
+            return "open the current record to review this question"
+        try:
+            drafts.edit_answer(int(draft_id), question_id, v, seen={**ref, "request_id": f"chat-{ref['manifest_id']}"})
+        except (review.Conflict, drafts.Locked):
+            return "the record changed; open the current record to review this question"
         return f"entered: {q['question']} = {v}"
 
     S, I = {"type": "string"}, {"type": "integer"}

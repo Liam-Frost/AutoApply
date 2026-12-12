@@ -1,4 +1,5 @@
 <script setup>
+import { versioned } from '../materialForms'
 import { t as T, lang } from '../i18n/catalog'
 // Applications: every one the applicant began, from preparing it to its outcome (plan §8.4). Listed by where it stands,
 // with whose move it is and, when it is the applicant's, the one thing to press. What was the drafts page is the
@@ -10,6 +11,7 @@ import { t as T, lang } from '../i18n/catalog'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, ROOT } from '../api'
+import { reviewAction, reviewBatch, reviewReason } from '../materialReview'
 import BulkBar from '../components/BulkBar.vue'
 import DataState from '../components/DataState.vue'
 import DataTable from '../components/DataTable.vue'
@@ -147,7 +149,7 @@ function eventOf(r) {
 async function press(r) {
   if (r.act === 'answer' || r.act === 'approve') return router.push(`/applications/${r.id}#record`)
   if (r.act === 'handle') return router.push(`/applications/${r.id}`)
-  if (r.act === 'rerun') return run(() => api.post(`/jobs/${r.job_id}/draft`, {}), T('applications.rerunStarted'), load)
+  if (r.act === 'rerun') return run(() => api.post(`/jobs/${r.job_id}/draft`, versioned(r.material_revision)), T('applications.rerunStarted'), load)
   if (r.act === 'budget') return run(() => api.post(`/applications/${r.id}/budget`), T('applications.budgetGiven'), load)
   if (r.act === 'check_mail') return run(() => api.post(`/applications/${r.id}/check-mail`), T('applications.checkingMail'), load)
 }
@@ -155,7 +157,11 @@ async function press(r) {
 // --- several at once, and the same for one row (its menu) -------------------------------------------------------------
 watch(() => shown.value, (now) => { picked.value = keepVisible(picked.value, now) })
 const exportUrl = (ids) => ROOT + '/api/applications.csv' + (ids && ids.size ? '?ids=' + [...ids].join(',') : '')
-const said = (r) => T('applications.bulkDone', { n: r.done }, r.done) + (r.skipped ? T('applications.bulkSkipped', { n: r.skipped, why: Object.values(r.errors || {}).filter(Boolean)[0] || '' }, r.skipped) : '')
+const said = (r) => {
+  const reason = Object.values(r.errors || {}).filter(Boolean)[0] || ''
+  const why = /^[a-z_]+$/.test(reason) ? reviewReason(reason) : reason
+  return T('applications.bulkDone', { n: r.done }, r.done) + (r.skipped ? T('applications.bulkSkipped', { n: r.skipped, why }, r.skipped) : '')
+}
 // -> false when it was not done (the applicant said no, or the server did)
 async function several(action, ids) {
   if (action === 'withdraw' && !(await ask(T('applications.withdrawAsk', { n: ids.length }, ids.length), { ok: T('applications.bulk.withdraw'), danger: true }))) return false
@@ -188,8 +194,8 @@ async function openReview() {
 }
 const approvable = computed(() => (review.value ? review.value.items.filter((x) => x.can) : []))
 async function approveReviewed() {
-  const ids = approvable.value.map((x) => x.id)
-  if ((await run(() => api.post('/applications/bulk', { action: 'approve', ids }), (r) => said(r), load)) !== false) { review.value = null; picked.value = new Set() }
+  const body = reviewBatch('approve', approvable.value)
+  if ((await run(() => reviewAction(() => api.post('/applications/bulk', body)), (r) => said(r), load)) !== false) { review.value = null; picked.value = new Set() }
 }
 // (reads the mailbox for messages about applications and updates them: nothing is written back to the mailbox)
 const mailNow = () => run(() => api.post('/tasks', { kind: 'mail' }), T('applications.checkingMailbox'))
@@ -321,7 +327,12 @@ onMounted(async () => {
           </div>
           <div v-if="!x.draft_id" class="review-note">{{ $t('applications.reviewNothing') }}</div>
           <div v-else-if="x.unresolved" class="review-part"><span class="tag bad">{{ $t('applications.reviewOpenQuestions', { n: x.unresolved }, x.unresolved) }}</span></div>
+          <div v-else-if="!x.can" class="review-note">{{ reviewReason(x.reasons?.[0]) }}</div>
           <template v-else>
+            <div v-if="x.attachments?.length" class="review-part">
+              <div class="t-meta">{{ $t('record.files') }}</div>
+              <Trunc v-for="(name, i) in x.attachments" :key="i" :text="name" data-notr />
+            </div>
             <div v-if="x.unsure.length" class="review-part"><div class="t-meta">{{ $t('applications.reviewUnsure') }}</div><ul><li v-for="u in x.unsure" :key="u">{{ u }}</li></ul></div>
             <div v-if="x.changed.length" class="review-part"><div class="t-meta">{{ $t('applications.reviewChanged') }}</div><ul><li v-for="c in x.changed" :key="c">{{ c }}</li></ul></div>
             <div v-if="!x.unsure.length && !x.changed.length" class="review-note">{{ $t('applications.reviewClean') }}</div>

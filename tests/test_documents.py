@@ -104,7 +104,7 @@ def test_a_rewritten_letter_leaves_the_letter_before_it_as_it_was(letters):
     assert sorted(p.name for p in (config.MATERIALS / f"job_{job.id}").iterdir()) == ["cover_letter_v1", "cover_letter_v2"]
 
     # "use this version" on the first: it is the one in use, the second is not - and the next draft carries it
-    assert c.patch(f"/api/documents/{one['id']}", json={"active": True}).status_code == 200
+    assert c.patch(f"/api/documents/{one['id']}", json={"active": True, "expected_revision": listed[one["id"]]["revision"], "request_id": "switch"}).status_code == 200
     with db.session() as s:
         assert {d.id: d.active for d in s.query(Document)} == {one["id"]: 1, two["id"]: 0}
     assert materials.existing_cover_letter(job.id)["id"] == one["id"]
@@ -119,12 +119,15 @@ def test_a_rewritten_letter_leaves_the_letter_before_it_as_it_was(letters):
         s.add(Draft(application_id=a.id, version=2, schema={}, answers=[], unresolved=[], materials=[{"slot": "cl", "document_id": two["id"], "kind": "cover_letter"}], review_status="pending"))
     listed = {d["id"]: d for d in c.get("/api/documents").json()}
     assert (listed[one["id"]]["in_draft"], listed[two["id"]]["in_draft"]) == (False, True) and not listed[two["id"]]["active"]
-    # removing a version removes its own file and no other
-    assert c.delete(f"/api/documents/{two['id']}?permanent=true").status_code == 200
-    assert not Path(two["path"]).exists() and Path(one["path"]).read_bytes() == was
-    # the next one is written beside them, not over the folder the removed one had
+    # Deleting a referenced file would change what the draft can deliver.
+    assert c.delete(f"/api/documents/{two['id']}", params={"permanent": True, "expected_revision": listed[two["id"]]["revision"]}).status_code == 409
+    assert Path(two["path"]).read_bytes() == now and Path(one["path"]).read_bytes() == was
+    unused = materials.make_cover_letter(job, instructions="unused")
+    rev = next(d["revision"] for d in c.get("/api/documents").json() if d["id"] == unused["id"])
+    assert c.delete(f"/api/documents/{unused['id']}", params={"permanent": True, "expected_revision": rev}).status_code == 200
+    assert not Path(unused["path"]).exists() and Path(two["path"]).read_bytes() == now
     three = materials.make_cover_letter(job, instructions="again")
-    assert three["path"] not in (one["path"], two["path"]) and Path(one["path"]).read_bytes() == was
+    assert three["path"] not in (one["path"], two["path"], unused["path"]) and Path(one["path"]).read_bytes() == was
 
 
 def test_the_letters_from_before_each_writing_kept_its_own_file_are_said_to_be_overwritten(letters):
@@ -151,7 +154,7 @@ def test_the_letters_from_before_each_writing_kept_its_own_file_are_said_to_be_o
             {"slot": "cl2", "document_id": second, "name": old.name, "kind": "cover_letter"}]
     assert [m.get("overwritten", False) for m in drafts._files_as_they_are(mats)] == [False, True, False]
     # removing the earlier record does not take the file the later one still has
-    assert c.delete(f"/api/documents/{first}?permanent=true").status_code == 200 and old.exists()
+    assert c.delete(f"/api/documents/{first}", params={"permanent": True, "expected_revision": listed[first]["revision"]}).status_code == 200 and old.exists()
     # the file that is there counts as the writings before: the next one goes beside it, and it stays as it is
     new = materials.make_cover_letter(job, instructions="rewrite")
     assert _title(old) == "the letter written last" and Path(new["path"]) != old and Path(new["path"]).exists()

@@ -32,7 +32,8 @@ quiet.install()      # no console window for anything this server starts
 mimetypes.add_type("text/javascript", ".mjs")
 mimetypes.add_type("text/javascript", ".js")
 
-from .. import net, persona, prompts
+from .. import consents, delivery_review, material_inputs, material_versions, material_plans, net, persona, prompts
+from . import onboarding_preview, material_plans as plans_api
 from .. import auth, config, context, db, discover, drafts, handlers, humanize, knowledge, lifecycle, llm, mail, mail_cases, messages, notify, secrets, stages, tasks
 from ..models import Contact
 from ..models import SENT, UNKNOWN, Application, Document, Draft, Job, MailEvent, Notification, Run, Task, Todo, now
@@ -41,6 +42,8 @@ from ..models import SENT, UNKNOWN, Application, Document, Draft, Job, MailEvent
 def _start_up() -> None:
     """What a copy does once when it becomes the primary: the one-time work of its version, settling what the last
     start or switch left, the last update's outcome."""
+    onboarding_preview.cleanup()
+    delivery_review.recover_attempts()
     persona.migrate()
     from .. import i18n as _i18n
     from ..sources import watch as _watch
@@ -121,7 +124,7 @@ def _start_up() -> None:
         from ..agent import work as _agent_work
 
         before = _agent_work.policy_from_before()
-        if before:
+        if before and before != "auto" and consents.revision("web") == 0:
             db.set_setting("submit.policy", before)
         db.set_setting("migrated.submit_policy", True)
     if not db.get_setting("migrated.sites"):
@@ -286,6 +289,26 @@ class _Said(JSONResponse):
 
 
 app = FastAPI(title="AutoApply", lifespan=lifespan, default_response_class=_Said)
+
+
+app.include_router(onboarding_preview.router)
+app.include_router(plans_api.router)
+
+
+@app.exception_handler(delivery_review.Conflict)
+async def review_conflict(request: Request, exc: delivery_review.Conflict):
+    return _Said({"detail": exc.reason, "reason": exc.reason}, status_code=exc.status_code)
+
+
+@app.get("/api/consents")
+def get_consents():
+    with db.session() as s:
+        return consents.view(s)
+
+
+@app.put("/api/consents/{action}")
+def put_consent(action: str, body: dict[str, Any] = Body(...)):
+    return consents.choose(action, body)
 
 
 def _render_first() -> None:
@@ -538,7 +561,7 @@ def list_jobs() -> dict[str, Any]:
 
     with db.session() as s:
         ctx = applications.context(s, dates=False)
-        rows = [{**_job_row(j, j.application), **_job_app(j, j.application, ctx), "archived": j.archived_at is not None}
+        rows = [{**_job_row(j, j.application), **_job_app(j, j.application, ctx), "directions": persona.directions(j, s), "material_revision": material_plans.job_revision(j), "archived": j.archived_at is not None}
                 for j in s.query(Job).filter(Job.duplicate_of.is_(None)).all()]
         dup: dict[int, int] = {}
         for (main_id,) in s.query(Job.duplicate_of).filter(Job.duplicate_of.isnot(None)):
@@ -563,6 +586,7 @@ def get_job(job_id: int) -> dict[str, Any]:
         j = _404(s.get(Job, job_id))
         a = j.application
         out = _job_row(j, a)
+        out.update(directions=persona.directions(j, s), material_revision=material_plans.job_revision(j))
         out["duplicates"] = [{"id": x.id, "source_label": SOURCE_LABEL.get(x.source, x.source), "title": x.title, "apply_url": x.apply_url, "online": bool(x.online)}
                              for x in s.query(Job).filter(Job.duplicate_of == j.id)]
         out["source_label"] = SOURCE_LABEL.get(j.source, j.source)
@@ -590,6 +614,18 @@ def get_job(job_id: int) -> dict[str, Any]:
 def bulk_jobs(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     """One action on many jobs: skip | restore | draft | score | archive | unarchive | mark_submitted."""
     action, ids = body.get("action"), [int(i) for i in body.get("ids", [])][:500]
+    if action == "draft":
+        done, errors = 0, {}
+        for item in delivery_review.batch_items(body):
+            jid = item.get("id")
+            if type(jid) is not int:
+                raise HTTPException(422, "invalid_job")
+            try:
+                _start_draft(jid, item)
+                done += 1
+            except (HTTPException, delivery_review.Conflict) as error:
+                errors[str(jid)] = getattr(error, "detail", str(error))
+        return {"done": done, "skipped": len(errors), "errors": errors}
     if action == "mark_submitted":      # the applicant applied to these themselves
         n = skipped = 0
         for jid in ids:
@@ -633,21 +669,13 @@ def bulk_jobs(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
                     done += 1
                 else:
                     skipped += 1
-            elif action == "draft":
-                if sent or not j.apply_url or not j.online:
-                    skipped += 1
-                else:
-                    todo.append((jid, j.deadline or ""))
             elif action == "score":
                 if len((j.jd_text or "").strip()) < 200 and j.jd_partial != "summary":      # (a summary's page is read before it is scored)
                     skipped += 1
                 else:
                     todo.append((jid, ""))
     for jid, deadline in todo:  # enqueue after the session closes (single SQLite writer)
-        if action == "draft":
-            tasks.enqueue("apply", ref=f"job:{jid}", payload={"job_id": jid}, priority=tasks.deadline_priority(deadline))
-        else:
-            tasks.enqueue("score", ref=f"job:{jid}", payload={"job_id": jid})
+        tasks.enqueue("score", ref=f"job:{jid}", payload={"job_id": jid})
         done += 1
     return {"done": done, "skipped": skipped}
 
@@ -712,12 +740,27 @@ def add_job(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
 
 @app.post("/api/jobs/{job_id}/draft")
 def make_draft(job_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    return _start_draft(job_id, body)
+
+
+def _start_draft(job_id: int, body: dict[str, Any]) -> dict[str, Any]:
     from .. import browser_policy
 
     backend = body.get("browser_backend")
     payload = {"job_id": job_id, "instructions": body.get("instructions", "")}
     with db.session() as s:
+        delivery_review.writer(s)
+        scope = f"draft_job:{job_id}"
+        if old := delivery_review.request(s, scope, body):
+            return {"task_id": int(old.result_ref)}
         j = _404(s.get(Job, job_id))
+        _check_material_job(j, body)
+        if s.query(Task.id).filter_by(kind="apply", ref=f"job:{job_id}", status="running").first():
+            raise HTTPException(409, "application_in_progress")
+        if j.application and j.application.status in SENT:
+            raise HTTPException(409, "posting_unavailable")
+        if not j.online and not tasks.by_hand.get():
+            raise HTTPException(409, "posting_unavailable")
         if not j.apply_url:
             raise HTTPException(400, "job has no application URL")
         if backend:
@@ -728,9 +771,28 @@ def make_draft(job_id: int, body: dict[str, Any] = Body(default={})) -> dict[str
             a = j.application
             if not a or a.status != "failed":
                 raise HTTPException(409, "Browser retry requires a failed application before submission")
+            payload = material_inputs.resume(s, job_id)
             payload["browser_backend"] = backend
+        if body.get("input_id") is not None:
+            payload["input_id"] = material_plans.require_input(s, j, body["input_id"]).id
         prio = tasks.deadline_priority(j.deadline)
-    tid = tasks.enqueue("apply", ref=f"job:{job_id}", payload=payload, priority=prio)
+        return _queue_material(s, scope, "apply", job_id, body["request_id"], payload, prio)
+
+
+def _check_material_job(job, body):
+    if not body.get("expected_revision"):
+        raise HTTPException(428, "version_required")
+    if body["expected_revision"] != material_plans.job_revision(job):
+        raise HTTPException(409, "posting_changed")
+
+
+def _queue_material(s, scope, kind, job_id, request_id, payload, priority):
+    from ..models import RequestReceipt
+
+    payload["request_id"] = request_id
+    tid = tasks.enqueue(kind, ref=f"job:{job_id}", payload=payload, priority=priority, session=s)
+    receipt = s.query(RequestReceipt).filter_by(scope=scope, request_id=request_id.strip()).one()
+    receipt.result_ref = str(tid)
     return {"task_id": tid}
 
 
@@ -740,12 +802,20 @@ def tailor_job(job_id: int, body: dict[str, Any] = Body(default={})) -> dict[str
     from .. import tailor
 
     with db.session() as s:
+        delivery_review.writer(s)
+        scope = f"tailor_job:{job_id}"
+        if old := delivery_review.request(s, scope, body):
+            return {"task_id": int(old.result_ref)}
         j = _404(s.get(Job, job_id))
+        _check_material_job(j, body)
         if len(j.jd_text or "") < 200:
             raise HTTPException(400, T("server.api.main.thisPostingHasNo"))
-    if tailor.base_doc() is None:
-        raise HTTPException(400, T("server.api.main.noWordRSum"))
-    return {"task_id": tasks.enqueue("tailor", ref=f"job:{job_id}", payload={"job_id": job_id, "instructions": body.get("instructions", "")}, priority=30)}
+        payload = {"job_id": job_id, "instructions": body.get("instructions", "")}
+        if body.get("input_id") is not None:
+            payload["input_id"] = material_plans.require_input(s, j, body["input_id"]).id
+        if not payload.get("input_id") and tailor.base_doc() is None:
+            raise HTTPException(400, T("server.api.main.noWordRSum"))
+        return _queue_material(s, scope, "tailor", job_id, body["request_id"], payload, 30)
 
 
 def _already_sent(a: Application) -> HTTPException:
@@ -868,40 +938,34 @@ def edit_answer(draft_id: int, qid: str, body: dict[str, Any] = Body(...)) -> di
     with db.session() as s:
         _404(s.get(Draft, draft_id))
     try:
-        drafts.edit_answer(draft_id, qid, body.get("value"), save_rule=body.get("save_rule", ""), remember=bool(body.get("remember")))
+        drafts.edit_answer(draft_id, qid, body.get("value"), save_rule=body.get("save_rule", ""), remember=bool(body.get("remember")), seen=body)
     except drafts.Locked as e:
         raise HTTPException(409, str(e)) from e
     return get_draft(draft_id)
 
 
 @app.delete("/api/drafts/{draft_id}/answers/{qid:path}")
-def drop_question(draft_id: int, qid: str) -> dict[str, Any]:
+def drop_question(draft_id: int, qid: str, request: Request) -> dict[str, Any]:
     """Take a question the filling ran into out of the draft: the applicant says it is not one to answer."""
     with db.session() as s:
         _404(s.get(Draft, draft_id))
     try:
-        drafts.drop_question(draft_id, qid)
+        drafts.drop_question(draft_id, qid, seen=dict(request.query_params))
     except drafts.Locked as e:
         raise HTTPException(409, str(e)) from e
     return get_draft(draft_id)
 
 
 @app.post("/api/drafts/{draft_id}/reanswer")
-def reanswer_draft(draft_id: int) -> dict[str, Any]:
-    """Have the agent work this application again (it reads what is on the record and on the site, and goes on)."""
-    with db.session() as s:
-        d = _404(s.get(Draft, draft_id))
-        if (why := drafts.locked(d)):
-            raise HTTPException(409, why)
-        job_id, deadline = d.application.job_id, d.application.job.deadline
-    return {"task_id": tasks.enqueue("apply", ref=f"job:{job_id}", payload={"job_id": job_id}, priority=tasks.deadline_priority(deadline))}
+def reanswer_draft(draft_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    return {"task_id": drafts.reanswer(draft_id, seen=body)}
 
 
 @app.post("/api/drafts/{draft_id}/comment")
 def comment_draft(draft_id: int, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     """What the applicant writes about the record as a whole: kept with it, and the agent works the application again."""
     try:
-        return {"task_id": drafts.comment(draft_id, str(body["comment"]))}
+        return {"task_id": drafts.comment(draft_id, str(body["comment"]), seen=body)}
     except KeyError:
         raise HTTPException(404, "draft not found") from None
     except drafts.Locked as e:
@@ -909,9 +973,9 @@ def comment_draft(draft_id: int, body: dict[str, Any] = Body(...)) -> dict[str, 
 
 
 @app.post("/api/drafts/{draft_id}/approve")
-def approve_draft(draft_id: int) -> dict[str, Any]:
+def approve_draft(draft_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
     try:
-        drafts.approve(draft_id)
+        drafts.approve(draft_id, seen=body)
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
     return {"ok": True}
@@ -934,9 +998,7 @@ def execute_again(draft_id: int, body: dict[str, Any] = Body(default={})) -> dic
             raise HTTPException(400, "a run is in progress")
         if app.status == UNKNOWN and not body.get("not_submitted"):
             raise HTTPException(409, T("server.api.main.submitWasPressedFor"))
-        job_id, deadline = app.job_id, app.job.deadline
-        lifecycle.move(app, "approved", source="user", not_sent=app.status == UNKNOWN, note=T("server.api.main.youConfirmedThatThe") if app.status == UNKNOWN else "")
-    return {"task_id": tasks.enqueue("apply", ref=f"job:{job_id}", payload={"job_id": job_id}, priority=tasks.deadline_priority(deadline))}
+    return {"task_id": drafts.execute(draft_id, seen=body)}
 
 
 @app.get("/api/applications")
@@ -973,7 +1035,7 @@ def bulk_applications(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     from .. import applications
 
     try:
-        return applications.bulk(str(body.get("action") or ""), [int(i) for i in body.get("ids", [])])
+        return applications.bulk(str(body.get("action") or ""), [int(i) for i in body.get("ids", [])], seen=body)
     except applications.NotAllowed as e:
         raise HTTPException(400, str(e)) from e
 
@@ -1198,7 +1260,7 @@ def say_to_the_agent(application_id: int, body: dict[str, Any] = Body(...)) -> d
             return {"task_id": drafts.comment(current[-1], text)}
         except drafts.Locked as e:
             raise HTTPException(409, str(e)) from e
-    return {"task_id": tasks.enqueue("apply", ref=f"job:{job_id}", payload={"job_id": job_id, "instructions": text}, priority=tasks.deadline_priority(deadline))}
+    return {"task_id": _resume_application(job_id, tasks.deadline_priority(deadline), instructions=text)}
 
 
 @app.get("/api/applications/{application_id}/confirmation.png")
@@ -1236,21 +1298,25 @@ def more_budget(application_id: int, request_id: str = "") -> dict[str, Any]:
         job_id, deadline = a.job_id, a.job.deadline
     if not _work.grant(application_id, request_id):
         return {"already_granted": True}
-    return {"task_id": tasks.enqueue("apply", ref=f"job:{job_id}", payload={"job_id": job_id}, priority=tasks.deadline_priority(deadline))}
+    return {"task_id": _resume_application(job_id, tasks.deadline_priority(deadline))}
 
 
 @app.post("/api/applications/{application_id}/not-submitted")
-def not_submitted(application_id: int) -> dict[str, Any]:
+def not_submitted(application_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
     """Submit was pressed and the outcome is not known; the applicant says it did not go through. On their word the
     agent works the application again (it would be a second application if the first did go through)."""
     with db.session() as s:
+        delivery_review.writer(s)
         a = _404(s.get(Application, application_id))
         if a.status != UNKNOWN:
             raise _already_sent(a) if a.status in SENT else HTTPException(409, T("server.api.main.thisApplicationIsNot"))
-        job_id, deadline = a.job_id, a.job.deadline
+        deadline = a.job.deadline
+        delivery_review.resolve_unknown(s, application_id, seen=body or {})
         lifecycle.move(a, "approved" if any(d.review_status == "approved" for d in a.drafts) else "recon", source="user", not_sent=True, note=T("server.api.main.youConfirmedThatThe"))
+        from ..agent import work
+        task_id = work.resume_verified(s, a, body.get("manifest_id"), tasks.deadline_priority(deadline))
     notify.close_todos("failed", f"application:{application_id}")
-    return {"task_id": tasks.enqueue("apply", ref=f"job:{job_id}", payload={"job_id": job_id}, priority=tasks.deadline_priority(deadline))}
+    return {"task_id": task_id}
 
 
 @app.post("/api/applications/{application_id}/correct")
@@ -1340,7 +1406,7 @@ def draft_resume(draft_id: int, body: dict[str, Any] = Body(...)) -> dict[str, A
     if which == "tailored" and tailor.existing(job_id) is None:
         raise HTTPException(400, T("server.api.main.noTailoredRSum"))
     try:
-        drafts.use_resume(draft_id, which)
+        drafts.use_resume(draft_id, which, seen=body)
     except drafts.Locked as e:
         raise HTTPException(409, str(e)) from e
     return {"changed": 1}
@@ -1348,46 +1414,19 @@ def draft_resume(draft_id: int, body: dict[str, Any] = Body(...)) -> dict[str, A
 
 @app.post("/api/drafts/approve")
 def approve_many(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    done, errors = [], {}
-    for i in body.get("ids", []):
-        try:
-            drafts.approve(int(i))
-            done.append(i)
-        except ValueError as e:
-            errors[str(i)] = str(e)
-    return {"approved": done, "errors": errors}
+    return drafts.batch("approve", body)
 
 
 @app.post("/api/drafts/batch")
 def drafts_batch(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    """One action for several records that wait for approval: "withdraw" (not applying after all) or "rebuild" (the
-    agent works the application again). Approving several is /api/drafts/approve."""
-    action = body.get("action")
-    if action not in ("withdraw", "rebuild"):
+    if body.get("action") not in ("withdraw", "rebuild"):
         raise HTTPException(400, "unsupported action")
-    done, errors = [], {}
-    for i in body.get("ids", []):
-        try:
-            with db.session() as s:
-                d = _404(s.get(Draft, int(i)))
-                if d.review_status != "pending":
-                    raise ValueError(T("server.api.main.thisDraftHasAlready"))
-                job_id, deadline = d.application.job_id, d.application.job.deadline
-            if action == "withdraw":
-                drafts.reject(int(i), withdraw=True)
-                for kind in ("answer", "submit", "failed"):
-                    notify.close_todos(kind, f"draft:{int(i)}")
-            else:
-                tasks.enqueue("apply", ref=f"job:{job_id}", payload={"job_id": job_id}, priority=tasks.deadline_priority(deadline))
-            done.append(i)
-        except (ValueError, HTTPException) as e:
-            errors[str(i)] = str(getattr(e, "detail", e))
-    return {"done": done, "errors": errors}
+    return drafts.batch(body["action"], body)
 
 
 @app.post("/api/drafts/{draft_id}/reject")
 def reject_draft(draft_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
-    drafts.reject(draft_id, withdraw=bool(body.get("withdraw")))
+    drafts.reject(draft_id, withdraw=bool(body.get("withdraw")), seen=body)
     return {"ok": True}
 
 
@@ -1491,7 +1530,7 @@ def list_todos(status: str = "open") -> list[dict[str, Any]]:
             r["category"] = CAT.get(r["kind"], "info")
             days = None
             if j is not None:
-                r["job"] = {"id": j.id, "company": j.company, "title": j.title, "score": j.score, "deadline": j.deadline, "url": j.apply_url}
+                r["job"] = {"id": j.id, "material_revision": material_plans.job_revision(j), "company": j.company, "title": j.title, "score": j.score, "deadline": j.deadline, "url": j.apply_url}
                 try:
                     days = (datetime.fromisoformat(j.deadline.replace(" ", "T")) - datetime.now()).days if j.deadline else None
                 except ValueError:
@@ -1664,7 +1703,15 @@ def calendar_items(start: str, end: str, kinds: str = "", states: str = "", comp
     ss = tuple(x for x in states.split(",") if x in agenda.STATES)
     from .. import clock
 
-    return {"items": agenda.items(lo, hi, kinds=ks, states=ss, company=company, priority=priority, min_score=min_score, all_deadlines=all_deadlines),
+    items = agenda.items(lo, hi, kinds=ks, states=ss, company=company, priority=priority, min_score=min_score, all_deadlines=all_deadlines)
+    ids = {(item.get("about") or {}).get("job_id") for item in items} - {None}
+    if ids:
+        with db.session() as s:
+            versions = {j.id: material_plans.job_revision(j) for j in s.query(Job).filter(Job.id.in_(ids))}
+        for item in items:
+            if (jid := (item.get("about") or {}).get("job_id")) in versions:
+                item["about"]["material_revision"] = versions[jid]
+    return {"items": items,
             "kinds": list(agenda.KINDS), "shown": list(agenda.SHOWN),
             # the times are on the applicant's clock (clock.py): a page open in another zone can say so
             "utc_offset": clock.offset_minutes(), "zone": clock.zone_name()}
@@ -1826,9 +1873,16 @@ def todo_due(todo_id: int, body: dict[str, Any] = Body(default={})) -> dict[str,
     return {"ok": True}
 
 
+def _resume_application(job_id: int, priority: int, *, instructions=None) -> int:
+    with db.session() as s:
+        delivery_review.writer(s)
+        payload = material_inputs.resume(s, job_id, instructions=instructions)
+        return tasks.enqueue("apply", ref=f"job:{job_id}", payload=payload, priority=priority, session=s)
+
+
 def _take_up_now(job_id: int) -> int:
     """The applicant is here for this application: its run is the next thing done, ahead of what is queued."""
-    tid = tasks.enqueue("apply", ref=f"job:{job_id}", payload={"job_id": job_id}, priority=20)
+    tid = _resume_application(job_id, 20)
     try:
         tasks.first(tid)
     except (KeyError, tasks.NotNow):      # (it is running already)
@@ -1848,7 +1902,8 @@ def mail_out_edit(outgoing_id: int, body: dict[str, Any] = Body(...)) -> dict[st
     from .. import outbox
 
     try:
-        outbox.edit(outgoing_id, {k: body[k] for k in ("to", "cc", "subject", "body", "remove_attachment") if k in body})
+        fields = ("to", "cc", "subject", "body", "remove_attachment", "profile_reviewed", "profile_digest")
+        outbox.edit(outgoing_id, {k: body[k] for k in fields if k in body}, seen=body)
     except KeyError:
         raise HTTPException(404, "not found") from None
     except outbox.NotNow as e:
@@ -1857,12 +1912,14 @@ def mail_out_edit(outgoing_id: int, body: dict[str, Any] = Body(...)) -> dict[st
 
 
 @app.post("/api/mail/out/{outgoing_id}/send")
-def mail_out_send(outgoing_id: int) -> dict[str, Any]:
+def mail_out_send(outgoing_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
     """The applicant sends a mail the program wrote for them, from their own mailbox."""
     from .. import outbox
 
     try:
-        outbox.send(outgoing_id, by="user")
+        outbox.send(outgoing_id, by="user", seen=body)
+    except delivery_review.Conflict:
+        raise
     except KeyError:
         raise HTTPException(404, "not found") from None
     except outbox.NotNow as e:
@@ -1874,25 +1931,21 @@ def mail_out_send(outgoing_id: int) -> dict[str, Any]:
 
 
 @app.post("/api/mail/out/{outgoing_id}/discard")
-def mail_out_discard(outgoing_id: int) -> dict[str, Any]:
+def mail_out_discard(outgoing_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
     from .. import outbox
 
-    outbox.discard(outgoing_id)
+    outbox.discard(outgoing_id, seen=body)
     return {"ok": True}
 
 
 @app.get("/api/mail/out/{outgoing_id}/attachment/{name}")
-def mail_out_attachment(outgoing_id: int, name: str):  # noqa: ANN201
-    from fastapi.responses import FileResponse
+def mail_out_attachment(outgoing_id: int, name: str, request: Request):
+    from urllib.parse import quote
+    from .. import outbox
 
-    from ..models import Outgoing
-
-    with db.session() as s:
-        o = _404(s.get(Outgoing, outgoing_id))
-        path = next((a.get("path") for a in (o.attachments or []) if a.get("name") == name), None)
-    if not path or not Path(path).is_file():
-        raise HTTPException(404, "not found")
-    return FileResponse(path, filename=name)
+    data = outbox.attachment(outgoing_id, name, seen=dict(request.query_params))
+    return Response(data, media_type="application/octet-stream",
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name, safe='')}"})
 
 
 @app.post("/api/todos/{todo_id}/reply")
@@ -1926,7 +1979,7 @@ def facts_decide(todo_id: int, body: dict[str, Any] = Body(...)) -> dict[str, An
     from .. import facts
 
     try:
-        return facts.decide(todo_id, str(body.get("action") or ""), [int(i) for i in body.get("application_ids") or []])
+        return facts.decide(todo_id, str(body.get("action") or ""), [int(i) for i in body.get("application_ids") or []], seen=body)
     except ValueError as e:
         raise HTTPException(409, str(e)) from e
 
@@ -2258,34 +2311,29 @@ def get_persona() -> dict[str, Any]:
         docs = s.query(Document).filter(Document.active == 1, Document.kind.in_(("resume_site", "resume_docx", "source"))).count()
     return {"persona": p, "features": persona.features(p), "onboarding_done": bool(db.get_setting("onboarding.done")),
             "stages": [{"key": k, "name": v["name"]} for k, v in persona.STAGES.items()], "fields": [{"key": k, "name": v["name"]} for k, v in persona.FIELDS.items()],
-            "has_profile": has_profile, "resume_uploaded": docs > 0, "ai": llm.provider()}
+            "has_profile": has_profile, "resume_uploaded": docs > 0, "ai": llm.provider(), **persona.editor(p)}
 
 
 @app.post("/api/persona/suggest")
-def persona_suggest(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    """Intake rules, scoring rules and example titles for a persona. Nothing is saved."""
-    return persona.suggest({**persona.EMPTY, **(body.get("persona") or {})})
+async def persona_suggest(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    return await persona.suggest_groups(body)
 
 
 @app.post("/api/persona/apply")
 def persona_apply(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    """Finish the guide: save the persona and the defaults the user confirmed."""
-    p = {**persona.EMPTY, **(body.get("persona") or {})}
-    if p["stage"] not in persona.STAGES or p["field"] not in persona.FIELDS:
-        raise HTTPException(400, T("server.api.main.chooseYourCareerStage"))
-    st = {k: v for k, v in (body.get("settings") or {}).items() if k in config.DEFAULT_SETTINGS and (k.startswith(("intake.", "sources.")) or k in ("queue.min_score_for_draft", "policy.default"))}
-    persona.apply(p, st, str(body.get("scoring_md") or ""))
-    if body.get("scan"):
-        tasks.enqueue("discover", ref="manual", priority=20, dedupe=False)
-    return {"ok": True, "features": persona.features()}
+    saved = {"ok": True} if body.get("scan_only") and body.get("scan") else persona.save(body, finish=True)
+    result = {**saved, "scan_started": False}
+    if body.get("scan_revision") or body.get("scan"):
+        try:
+            result.update(task_id=consents.scan_once(body), scan_started=True)
+        except HTTPException as exc:
+            result["scan_error"] = exc.detail
+    return result
 
 
 @app.put("/api/persona")
 def persona_edit(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    """Change the persona later. Only display and wording follow; settings the user already has are left alone."""
-    p = {**persona.get(), **{k: v for k, v in (body.get("persona") or {}).items() if k in persona.EMPTY}}
-    db.set_setting("persona", p)
-    return {"features": persona.features(p)}
+    return persona.save(body, finish=False)
 
 
 @app.post("/api/persona/restart")
@@ -2772,14 +2820,18 @@ def takeover(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
 @app.get("/api/profile")
 def get_profile(doc: str = "profile") -> dict[str, Any]:
     md = knowledge.read(doc)
-    return {"markdown": md, "sections": knowledge.split_sections(md), "versions": knowledge.versions(doc), "agent_added": knowledge.agent_added() if doc == "profile" else []}
+    from .. import fact_review
+    return {"revision": material_inputs.profile_revision(doc), "facts": fact_review.snapshot() if doc == "profile" else {},
+            "markdown": md, "sections": knowledge.split_sections(md), "versions": knowledge.versions(doc), "agent_added": knowledge.agent_added() if doc == "profile" else []}
 
 
 @app.put("/api/profile")
 def put_profile(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     doc = body.get("doc", "profile")
     md = body["markdown"] if "markdown" in body else knowledge.join_sections(body["sections"])
-    vid = knowledge.write(doc, md, source="user", note=body.get("note", ""))
+    with material_inputs.profile_lock:
+        material_inputs.check_profile(body, doc)
+        vid = knowledge.write(doc, md, source="user", note=body.get("note", ""))
     return {"version": vid}
 
 
@@ -2809,27 +2861,39 @@ def get_profile_structured() -> dict[str, Any]:
     from .. import persona
 
     asks = " ".join(persona.profile_asks()).lower()
-    return {**knowledge.structured(), "suggested": {"compensation": "salary" in asks or "compensation" in asks or "notice" in asks, "referees": "referee" in asks}}
+    return {"revision": material_inputs.profile_revision(), **knowledge.structured(), "suggested": {"compensation": "salary" in asks or "compensation" in asks or "notice" in asks, "referees": "referee" in asks}}
 
 
 @app.put("/api/profile/structured")
 def put_profile_structured(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    return {"version": knowledge.set_structured(body)}
+    with material_inputs.profile_lock:
+        material_inputs.check_profile(body)
+        return {"version": knowledge.set_structured(body)}
 
 
 @app.post("/api/profile/restore/{version_id}")
-def restore_profile(version_id: int) -> dict[str, Any]:
-    return {"markdown": knowledge.restore(version_id)}
+def restore_profile(version_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    from ..models import ProfileVersion
+
+    with material_inputs.profile_lock:
+        with db.session() as s:
+            doc = _404(s.get(ProfileVersion, version_id)).doc
+        material_inputs.check_profile(body, doc)
+        return {"markdown": knowledge.restore(version_id)}
 
 
 @app.post("/api/profile/rule")
 def add_rule(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    return {"version": knowledge.append_rule(body["text"], source=body.get("source", "user"), section=body.get("section", "Rules"))}
+    with material_inputs.profile_lock:
+        material_inputs.check_profile(body)
+        return {"version": knowledge.append_rule(body["text"], source=body.get("source", "user"), section=body.get("section", "Rules"))}
 
 
 @app.post("/api/profile/remove-line")
 def remove_line(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    return {"removed": knowledge.remove_line(body["fragment"])}
+    with material_inputs.profile_lock:
+        material_inputs.check_profile(body)
+        return {"removed": knowledge.remove_line(body["fragment"])}
 
 
 @app.get("/api/profile/init")
@@ -2838,7 +2902,7 @@ def profile_init_state() -> dict[str, Any]:
     proposal to look at), or not done and why. Whichever page asks, whenever it is opened."""
     from .. import profile_init
 
-    return {**profile_init.state(), "current": knowledge.read("profile")}
+    return {**profile_init.state(), "current": knowledge.read("profile"), "revision": material_inputs.profile_revision()}
 
 
 @app.post("/api/profile/init")
@@ -2848,10 +2912,12 @@ def init_profile(body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
     from .. import profile_init
 
     try:
+        if "expected_revision" in body:
+            material_inputs.check_profile(body)
         task_id = profile_init.start(str(body.get("notes") or ""))
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
-    return {"task_id": task_id, **profile_init.state(), "current": knowledge.read("profile")}
+    return {"task_id": task_id, **profile_init.state(), "current": knowledge.read("profile"), "revision": material_inputs.profile_revision()}
 
 
 @app.post("/api/profile/init/{task_id}/{how}")
@@ -2860,7 +2926,14 @@ def settle_profile_proposal(task_id: int, how: str, body: dict[str, Any] = Body(
     from .. import profile_init
 
     try:
-        return profile_init.settle(task_id, how, body.get("markdown"))
+        with material_inputs.profile_lock:
+            with db.session() as s:
+                task = _404(s.get(Task, task_id))
+                if how == "adopt" and task.kind == profile_init.KIND and (task.result or {}).get("draft"):
+                    material_inputs.check_profile(body)
+                    if task.payload.get("expected_revision") != body["expected_revision"]:
+                        raise HTTPException(409, "proposal_stale")
+            return profile_init.settle(task_id, how, body.get("markdown"))
     except KeyError:
         raise HTTPException(404, "not found") from None
     except ValueError as e:
@@ -2896,7 +2969,7 @@ def list_documents() -> list[dict[str, Any]]:
             in_use = any(not w["sent"] and w["status"] not in materials.ENDED for w in went_all)
             over = materials.ended(app)
             jstage = stages.describe(stages.stage(job.status, bool(job.online), job.deadline or "", job.application.status if job.application else None)) if job else {}
-            rows.append({"id": d.id, "kind": d.kind, "name": d.name, "active": bool(d.active), "job_id": d.job_id, "created_at": d.created_at.isoformat(),
+            rows.append({**material_versions.describe(s, d), "id": d.id, "kind": d.kind, "name": d.name, "active": bool(d.active), "job_id": d.job_id, "created_at": d.created_at.isoformat(),
                          "job_stage": jstage.get("stage_label", ""), "job_tone": jstage.get("stage_tone", ""), "job_archived": bool(job and job.archived_at),
                          "job_sent": bool(job and job.application and (job.application.submitted_at is not None or job.application.status in mail.RANK)),
                          # not being prepared any more and never sent: withdrawn, turned down, the posting skipped or gone
@@ -2924,46 +2997,121 @@ def list_documents() -> list[dict[str, Any]]:
 
 
 @app.post("/api/documents")
-async def upload_document(kind: str = Form(...), file: UploadFile = File(...)) -> dict[str, Any]:
-    if kind not in DOC_KINDS:
-        raise HTTPException(400, f"kind must be one of {sorted(DOC_KINDS)}")
-    name = Path(file.filename or "upload").name
-    dest_dir = config.FILES / kind
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = dest_dir / name
-    with open(dest, "wb") as f:
-        shutil.copyfileobj(file.file, f)
-    with db.session() as s:
-        if kind in SINGLETON:  # a new upload replaces the active one
-            for old in s.query(Document).filter_by(kind=kind, active=1):
-                old.active = 0
-        d = Document(kind=kind, name=name, path=str(dest))
-        s.add(d)
-        s.flush()
-        out = {"id": d.id, "name": name}
-    from .. import profile_init
+def upload_document(kind: str = Form(...), file: UploadFile = File(...), profile_init: str = Form("auto"),
+                    replace_id: int | None = Form(None), expected_revision: str = Form(""), request_id: str = Form("")) -> dict[str, Any]:
+    from uuid import uuid4
+    from .. import profile_init as initialize
 
-    # a résumé, and nothing is known about the applicant yet: their profile is written from it now (a task)
-    out["profile_task"] = profile_init.on_upload(kind)
+    if kind not in DOC_KINDS:
+        raise HTTPException(400, "invalid_document_kind")
+    name = Path((file.filename or "upload").replace(chr(92), "/")).name
+    if not name or name in (".", "..") or ":" in name or name.rstrip(" .") != name:
+        raise HTTPException(422, "invalid_document_name")
+    dest = config.FILES / kind / uuid4().hex / name
+    dest.parent.mkdir(parents=True, exist_ok=False)
+    try:
+        with dest.open("xb") as f:
+            shutil.copyfileobj(file.file, f)
+        with db.session() as s:
+            delivery_review.writer(s)
+            receipt = None
+            if request_id or replace_id is not None:
+                from ..models import RequestReceipt
+                with dest.open("rb") as stream:
+                    signature = hashlib.file_digest(stream, "sha256").hexdigest()
+                receipt = delivery_review.request(s, "upload", {"request_id": request_id},
+                                                  [signature, kind, name, replace_id, expected_revision, profile_init])
+                if receipt:
+                    dest.unlink(missing_ok=True)
+                    d = _404(s.get(Document, int(receipt.result_ref)))
+                    return {"id": d.id, "name": d.name, "profile_task": None, **material_versions.describe(s, d)}
+                s.flush()
+                receipt = s.query(RequestReceipt).filter_by(scope="upload", request_id=request_id.strip()).one()
+            if replace_id is not None:
+                d = _404(s.get(Document, replace_id))
+                material_versions.check(s, d, expected_revision)
+                if d.job_id or d.kind != kind:
+                    raise HTTPException(409, "document_kind_changed")
+                d.name, d.path, d.active, d.meta = name, str(dest), 1, {}
+            else:
+                d = Document(kind=kind, name=name, path=str(dest))
+                s.add(d)
+                s.flush()
+            if receipt:
+                receipt.result_ref = str(d.id)
+            material_versions.ensure(s, d, replace=replace_id is not None)
+            out = {"id": d.id, "name": name, **material_versions.describe(s, d)}
+    except Exception:
+        dest.unlink(missing_ok=True)
+        raise
+    out["profile_task"] = initialize.on_upload(kind) if profile_init != "off" and out["role"] not in ("template", "example") else None
     return out
+
+
+@app.get("/api/documents/{doc_id}/versions")
+def document_versions(doc_id: int):
+    from ..models import MaterialVersion
+    with db.session() as s:
+        material_versions.ensure(s, _404(s.get(Document, doc_id)))
+        return [{"version_id": v.id, "revision": v.revision, "format": v.format, "sha256": v.sha256,
+                 "permission_revision": material_versions.permission(s, v.id).revision,
+                 "size": v.size_bytes, "state": material_versions.permission(s, v.id).state, "evidence_state": v.evidence_state}
+                for v in s.query(MaterialVersion).filter_by(document_id=doc_id).order_by(MaterialVersion.revision.desc())]
+
+
+@app.get("/api/documents/{doc_id}/versions/{version}/file")
+def document_version(doc_id: int, version: int, artifact: str = "file"):
+    from ..models import MaterialVersion
+    from urllib.parse import quote
+    import hashlib
+
+    with db.session() as s:
+        v = _404(s.query(MaterialVersion).filter_by(id=version, document_id=doc_id).first())
+        if not v.storage_key or not Path(v.storage_key).is_file():
+            raise HTTPException(409, "document_missing")
+        path, digest = Path(v.storage_key), v.sha256
+        if artifact == "project":
+            doc = _404(s.get(Document, doc_id))
+            meta = doc.meta or {}
+            if not doc.job_id or v.id != material_versions.current(s, doc_id).id or not meta.get("project_sha256"):
+                raise HTTPException(404, "project_missing")
+            path, digest = Path(meta.get("project", "")), meta["project_sha256"]
+            if not path.is_file() or config.MATERIALS.resolve() not in path.resolve().parents:
+                raise HTTPException(409, "project_missing")
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise HTTPException(409, "document_changed")
+        return Response(data, media_type="application/octet-stream",
+                        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(path.name)}"})
 
 
 @app.get("/api/documents/{doc_id}/file")
 def document_file(doc_id: int):
     with db.session() as s:
         d = _404(s.get(Document, doc_id))
-        path, name = d.path, d.name
+        v = material_versions.ensure(s, d)
+        path, name = v.storage_key, d.name
+        if not path or not material_versions.valid(s, v.id):
+            raise HTTPException(409, "document_changed")
     if not Path(path).exists():
         raise HTTPException(404, "file missing on disk")
     return FileResponse(path, filename=name, content_disposition_type="inline")
 
 
 @app.get("/api/documents/{doc_id}/preview")
-def document_preview(doc_id: int):
+def document_preview(doc_id: int, version_id: int | None = None):
     """Something the browser can show in a frame: the PDF itself, a PDF made from a Word file, or plain text."""
     with db.session() as s:
         d = _404(s.get(Document, doc_id))
-        path, name = Path(d.path), d.name
+        from ..models import MaterialVersion
+        version = s.get(MaterialVersion, version_id) if version_id else material_versions.ensure(s, d)
+        if not version or version.document_id != doc_id:
+            raise HTTPException(404, "document_missing")
+        if not material_versions.valid(s, version.id):
+            raise HTTPException(409, "document_changed")
+        if set(version.capabilities_json.get("reasons", [])) & {"unsafe_link", "unsafe_document", "too_large"}:
+            raise HTTPException(415, "unsafe_document")
+        path, name = Path(version.storage_key), d.name
     if not path.exists():
         raise HTTPException(404, "file missing on disk")
     ext = path.suffix.lower()
@@ -2972,7 +3120,7 @@ def document_preview(doc_id: int):
     if ext in (".png", ".jpg", ".jpeg", ".gif", ".webp"):
         return FileResponse(path, content_disposition_type="inline", filename=name)
     if ext in (".docx", ".doc"):
-        out = config.DATA / "tmp" / "preview" / f"{doc_id}_{int(path.stat().st_mtime)}.pdf"
+        out = config.DATA / "tmp" / "preview" / f"{doc_id}_{version.sha256}.pdf"
         if not out.exists():
             out.parent.mkdir(parents=True, exist_ok=True)
             tmp = out.with_suffix(ext)
@@ -2997,12 +3145,12 @@ def document_preview(doc_id: int):
 
 
 @app.get("/api/documents/{doc_id}/bytes")
-def document_bytes(doc_id: int):
+def document_bytes(doc_id: int, version_id: int | None = None):
     """The previewable PDF as plain bytes for the in-page viewer. Served as a generic binary on purpose:
     download managers hook responses that look like a PDF file and pull them out of the page."""
     from fastapi.responses import Response
 
-    resp = document_preview(doc_id)
+    resp = document_preview(doc_id, version_id)
     path = getattr(resp, "path", None)
     if path is None or not str(path).lower().endswith(".pdf"):
         raise HTTPException(415, "not a PDF")
@@ -3015,74 +3163,109 @@ def bulk_documents(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     deleted - it is what was sent - only archived."""
     from .. import materials
 
-    action, ids = body.get("action"), [int(i) for i in body.get("ids", [])][:500]
+    action = body.get("action")
     if action not in ("stop", "delete", "archive", "unarchive"):
         raise HTTPException(400, "unsupported action")
+    items = delivery_review.batch_items(body)
     by_id, by_path = materials.whereabouts()
-    done, kept = 0, 0
-    for i in ids:
-        with db.session() as s:
-            d = s.get(Document, i)
-            if d is None:
-                continue
-            sent = any(w["sent"] for w in by_id.get(d.id, []) + by_path.get(materials._key(d.path), []))
-            if action in ("archive", "unarchive") or (action == "delete" and sent):
-                d.meta = {**(d.meta or {}), "archived": action != "unarchive"}
-                kept += action == "delete"
-                done += 1
-                continue
+    done, kept, errors = 0, 0, {}
+    for item in items:
+        i = item.get("id")
+        if type(i) is not int:
+            raise HTTPException(422, "invalid_document")
         try:
-            delete_document(i, permanent=action == "delete")
+            with db.session() as s:
+                d = _404(s.get(Document, i))
+                sent = any(w["sent"] for w in by_id.get(i, []) + by_path.get(materials._key(d.path), []))
+            if action in ("archive", "unarchive") or action == "delete" and sent:
+                state = "active" if action == "unarchive" else "archived"
+                patch_document(i, {**item, "state": state})
+                kept += action == "delete"
+            else:
+                delete_document(i, action == "delete", item.get("expected_revision", ""), item.get("request_id", ""))
             done += 1
-        except HTTPException:
-            pass
-    return {"done": done, "archived_instead": kept}
+        except (HTTPException, delivery_review.Conflict) as exc:
+            errors[str(i)] = getattr(exc, "detail", str(exc))
+    return {"done": done, "archived_instead": kept, **({"errors": errors} if errors else {})}
+
+
+@app.post("/api/documents/{doc_id}/inspect")
+def inspect_document(doc_id: int, body: dict[str, Any] = Body(...)):
+    if not body.get("baseline"):
+        return patch_document(doc_id, body)
+    from .. import latex_project
+
+    def source():
+        with db.session() as s:
+            d = _404(s.get(Document, doc_id))
+            material_versions.check(s, d, body.get("expected_revision"))
+            v = material_versions.current(s, doc_id)
+            if not material_versions.valid(s, v.id) or body.get("entry") not in v.project_json.get("entries", []):
+                raise HTTPException(409, "mapping")
+            return Path(v.storage_key)
+    try:
+        pdf = latex_project.baseline(source(), body["entry"], body.get("engine", ""))
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
+    source()
+    return Response(pdf, media_type="application/pdf", headers={"Cache-Control": "no-store"})
 
 
 @app.patch("/api/documents/{doc_id}")
 def patch_document(doc_id: int, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    """Rename, switch on/off, or change what a file is used as."""
+    from .. import materials
+
     with db.session() as s:
+        delivery_review.writer(s)
         d = _404(s.get(Document, doc_id))
+        if delivery_review.request(s, f"document:{doc_id}", body):
+            return {"ok": True, **material_versions.describe(s, d)}
+        material_versions.check(s, d, body.get("expected_revision"))
+        if "version_id" in body and body["version_id"] != material_versions.current(s, d.id).id:
+            if body.get("state") != "revoked" or type(body["version_id"]) is not int:
+                raise HTTPException(409, "document_changed")
+            material_versions.revoke_older(s, d, body["version_id"], body.get("permission_revision"))
+            return {"ok": True, **material_versions.describe(s, d)}
         if "name" in body:
             name = Path(str(body["name"]).strip()).name
-            if not name:
-                raise HTTPException(400, "name is empty")
+            if not name or name == ".." or ":" in name:
+                raise HTTPException(400, "invalid_document_name")
             if Path(name).suffix.lower() != Path(d.name).suffix.lower():
-                name += Path(d.name).suffix  # the extension is part of the file, not of its label
+                name += Path(d.name).suffix
             d.name = name
         if "kind" in body:
             if body["kind"] not in DOC_KINDS or d.kind == "cover_letter":
                 raise HTTPException(400, "unsupported kind")
             d.kind = body["kind"]
-        if "active" in body:
-            d.active = int(bool(body["active"]))
-        if d.active and d.kind in SINGLETON:  # one file in use per kind
-            for other in s.query(Document).filter(Document.kind == d.kind, Document.active == 1, Document.id != d.id):
-                other.active = 0
-        generated = bool(d.active and "active" in body and d.job_id)
-    if generated:      # ...and one per posting, of the files written for it: "use this version" takes the place of the other
-        from .. import materials
-
-        materials.use_version(doc_id)
-    return {"ok": True}
+        material_versions.update(s, d, body)
+        if body.get("default"):
+            for other in s.query(Document).filter(Document.kind == d.kind, Document.id != d.id, Document.job_id == d.job_id):
+                if material_versions.describe(s, other).get("default"):
+                    material_versions.update(s, other, {"default": False})
+        if body.get("active") and d.job_id and d.kind in materials.GENERATED:
+            for other in s.query(Document).filter_by(job_id=d.job_id, kind=d.kind):
+                other.active = int(other.id == d.id)
+            s.flush()
+        result = material_versions.describe(s, d)
+    return {"ok": True, **result}
 
 
 @app.delete("/api/documents/{doc_id}")
-def delete_document(doc_id: int, permanent: bool = False) -> dict[str, Any]:
-    """Stop using a file; with ``permanent`` also remove the record and the file itself."""
+def delete_document(doc_id: int, permanent: bool = False, expected_revision: str = "", request_id: str = "") -> dict[str, Any]:
+    paths = set()
     with db.session() as s:
+        delivery_review.writer(s)
+        seen = {"request_id": request_id or expected_revision, "expected_revision": expected_revision, "permanent": permanent}
+        if delivery_review.request(s, f"delete_document:{doc_id}", seen):
+            return {"ok": True}
         d = _404(s.get(Document, doc_id))
-        d.active = 0
+        material_versions.check(s, d, expected_revision)
         if permanent:
-            path = Path(d.path)
-            shared = s.query(Document).filter(Document.path == d.path, Document.id != d.id).count()      # records from before each writing had its own file
-            s.delete(d)
-            try:
-                if path.exists() and config.DATA in path.parents and not shared:
-                    path.unlink()
-            except OSError:
-                pass
+            paths = material_versions.remove(s, d)
+        else:
+            material_versions.update(s, d, {"state": "revoked"})
+    for p in paths:
+        p.unlink(missing_ok=True)
     return {"ok": True}
 
 
@@ -3328,13 +3511,7 @@ def try_rules(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     """Apply intake rules (as typed in the form, not yet saved) to a list of example titles."""
     from .. import intake as intake_mod
 
-    r = {**intake_mod.rules(), **{k: v for k, v in (body.get("rules") or {}).items() if k in ("title_any", "title_role_any", "title_none", "countries", "max_age_days")}, "enabled": True}
-    out = []
-    for line in (body.get("examples") or [])[:60]:
-        title, _, loc = str(line).partition("|")
-        why = intake_mod.check({"source": "x", "title": title.strip(), "location": loc.strip()}, r)
-        out.append({"title": title.strip(), "location": loc.strip(), "kept": not why, "why": intake_mod.REASONS.get(why, "")})
-    return {"results": out}
+    return intake_mod.try_rules(body)
 
 
 @app.get("/api/settings")
@@ -3346,7 +3523,9 @@ def get_settings() -> dict[str, Any]:
     shown["agent.budgets"] = agentbudget.table(shown.get("agent.budgets"))      # every kind of work, also the ones added since it was last saved
     from .. import clock
 
-    return {"settings": shown, "secrets": {k: secrets.has(v) for k, v in SECRET_FIELDS.items()}, "gmail": mail.status(),
+    from .. import material_letters
+    return {"settings": shown, "company_revision": consents.company_revision(shown.get("policy.manual_companies", [])),
+            "letter_preview": material_letters.preview(), "secrets": {k: secrets.has(v) for k, v in SECRET_FIELDS.items()}, "gmail": mail.status(),
             "playbooks": knowledge.list_playbooks(), "system_zone": clock.system_zone()}
 
 
@@ -3379,7 +3558,7 @@ def browser_test() -> dict[str, Any]:
 
 @app.put("/api/settings")
 def put_settings(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    from .. import agentbudget, browser_policy
+    from .. import agentbudget, browser_policy, material_letters
 
     try:
         browser_policy.validate(body.get("settings") or {})
@@ -3408,6 +3587,15 @@ def put_settings(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
             kept[kind] = sorted(set(whole), reverse=True)
         body["settings"]["calendar.reminders"] = kept
     before = float(db.get_setting("queue.min_score_for_draft") or 0)
+    for key in ("submit.policy", "mail.send"):
+        if key in body.get("settings", {}) and body["settings"][key] != db.get_setting(key):
+            raise HTTPException(409, "consent_required")
+    if "policy.manual_companies" in body.get("settings", {}):
+        names = body["settings"]["policy.manual_companies"]
+        # Older pages echo all settings. A no-op never writes the list, even during a concurrent edit.
+        if body.get("expected_revision") or names != db.get_setting("policy.manual_companies"):
+            consents.save_companies(names, body)
+    material_letters.save_settings(body.get("settings") or {})
     for k, v in (body.get("settings") or {}).items():
         if k.startswith("migrated.") or k in config.STATE or k in config.RETIRED:
             continue        # the program's own bookkeeping, or a setting that is gone: sent back by a page loaded earlier
@@ -3421,7 +3609,8 @@ def put_settings(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
                 raise HTTPException(400, T("server.api.main.notATimeZone", zone=v[:60]))
         if k.startswith("prep."):
             v = _prep_setting(k, v)
-        db.set_setting(k, v)
+        if k not in ("submit.policy", "mail.send", "policy.manual_companies"):
+            db.set_setting(k, v, preference_only=True)
     for k, v in (body.get("secrets") or {}).items():
         if k not in SECRET_FIELDS:
             raise HTTPException(400, f"unknown secret {k}")
@@ -3874,8 +4063,7 @@ def list_employers() -> dict[str, Any]:
 def employer_catalog() -> dict[str, Any]:
     from .. import employers
 
-    p = persona.get()
-    return {"field": p.get("field") or "", "employers": employers.catalog(p.get("field") or "", p.get("countries") or [])}
+    return employers.recommendations(persona.get())
 
 
 @app.post("/api/employers")

@@ -879,3 +879,180 @@ class CandidateStory(Base):
     revision: Mapped[int] = mapped_column(Integer, default=1)
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class PreferenceRevision(Base):
+    __tablename__ = "preference_revisions"
+    __table_args__ = (UniqueConstraint("scope", "revision"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    scope: Mapped[str] = mapped_column(String, default="")
+    revision: Mapped[int] = mapped_column(Integer)
+    values_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    origins_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    previous_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class ActionConsent(Base):
+    __tablename__ = "action_consents"
+    __table_args__ = (UniqueConstraint("action", "revision"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    action: Mapped[str] = mapped_column(String, default="")
+    revision: Mapped[int] = mapped_column(Integer)
+    choice: Mapped[str] = mapped_column(String, default="")
+    origin: Mapped[str] = mapped_column(String, default="")
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class JobDirectionMatch(Base):
+    __tablename__ = "job_direction_matches"
+    __table_args__ = (UniqueConstraint("job_id", "rules_revision_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    job_id: Mapped[int] = mapped_column(Integer)
+    rules_revision_id: Mapped[int] = mapped_column(Integer)
+    matched_ids_json: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    selected_id: Mapped[str] = mapped_column(String, default="")
+    reasons_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class MaterialVersion(Base):
+    __tablename__ = "material_versions"
+    __table_args__ = (UniqueConstraint("document_id", "revision"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    document_id: Mapped[int] = mapped_column(Integer)
+    revision: Mapped[int] = mapped_column(Integer)
+    storage_key: Mapped[str] = mapped_column(String, default="")
+    sha256: Mapped[str] = mapped_column(String, default="")
+    size_bytes: Mapped[int] = mapped_column(Integer)
+    format: Mapped[str] = mapped_column(String, default="")
+    source_version_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    project_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    capabilities_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    evidence_state: Mapped[str] = mapped_column(String, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class MaterialPermission(Base):
+    __tablename__ = "material_permissions"
+    __table_args__ = (UniqueConstraint("material_version_id", "revision"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    material_version_id: Mapped[int] = mapped_column(Integer)
+    revision: Mapped[int] = mapped_column(Integer)
+    roles_json: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    allowed_for_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    state: Mapped[str] = mapped_column(String, default="")
+    changed_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class FactRevision(Base):
+    __tablename__ = "fact_revisions"
+    __table_args__ = (UniqueConstraint("fact_key", "revision"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    fact_key: Mapped[str] = mapped_column(String, default="")
+    revision: Mapped[int] = mapped_column(Integer)
+    project_key: Mapped[str] = mapped_column(String, default="")
+    source_kind: Mapped[str] = mapped_column(String, default="")
+    source_ref: Mapped[str] = mapped_column(String, default="")
+    source_digest: Mapped[str] = mapped_column(String, default="")
+    evidence_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    permitted_scope: Mapped[str] = mapped_column(String, default="")
+    application_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class MaterialInput(Base):
+    __tablename__ = "material_inputs"
+    __table_args__ = (UniqueConstraint("request_key"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    request_key: Mapped[str] = mapped_column(String, default="")
+    job_id: Mapped[int] = mapped_column(Integer)
+    application_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    job_digest: Mapped[str] = mapped_column(String, default="")
+    preference_ids_json: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    fact_refs_json: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    file_refs_json: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    consent_ids_json: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    constraints_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    renderer_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class ApplicationManifest(Base):
+    __tablename__ = "application_manifests"
+    __table_args__ = (UniqueConstraint("draft_id", "revision"), UniqueConstraint("outgoing_id", "revision"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    application_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    draft_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    outgoing_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    input_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    body_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    items_json: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    digest: Mapped[str] = mapped_column(String, default="")
+    previous_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class ManifestReview(Base):
+    __tablename__ = "manifest_reviews"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    manifest_id: Mapped[int] = mapped_column(Integer)
+    action: Mapped[str] = mapped_column(String, default="")
+    actor: Mapped[str] = mapped_column(String, default="")
+    consent_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    reason_code: Mapped[str] = mapped_column(String, default="")
+    recorded_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class DeliveryAttempt(Base):
+    __tablename__ = "delivery_attempts"
+    __table_args__ = (UniqueConstraint("operation_key", "attempt"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    operation_key: Mapped[str] = mapped_column(String, default="")
+    application_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    outgoing_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    manifest_id: Mapped[int] = mapped_column(Integer)
+    channel: Mapped[str] = mapped_column(String, default="")
+    attempt: Mapped[int] = mapped_column(Integer)
+    state: Mapped[str] = mapped_column(String, default="")
+    evidence_ref: Mapped[str] = mapped_column(String, default="")
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class RequestReceipt(Base):
+    __tablename__ = "request_receipts"
+    __table_args__ = (UniqueConstraint("scope", "request_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    scope: Mapped[str] = mapped_column(String, default="")
+    request_id: Mapped[str] = mapped_column(String, default="")
+    payload_digest: Mapped[str] = mapped_column(String, default="")
+    result_ref: Mapped[str] = mapped_column(String, default="")
+    status: Mapped[str] = mapped_column(String, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+# A lost confirmation cannot turn a restart into permission to try another channel.
+for _subject in ("application_id", "outgoing_id"):
+    _owner = getattr(DeliveryAttempt, _subject)
+    Index(f"uq_delivery_pending_{_subject}", _owner, unique=True,
+          sqlite_where=_owner.is_not(None) & DeliveryAttempt.state.in_(("sending", "unknown")))

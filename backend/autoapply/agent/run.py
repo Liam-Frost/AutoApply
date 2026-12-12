@@ -16,6 +16,8 @@ import json
 import re
 import tempfile
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -37,6 +39,19 @@ WAIT_MINUTES = 10            # how long a run waits for the applicant's code or 
 STAYS_SECONDS = 8            # a page that asks something of the applicant is still there after this long; one that only passes through is not
 BROWSERS = {"playwright": "the automated browser (a Chromium this program starts and drives; some sites recognise and refuse it)",
             "nodriver": "the applicant's ordinary browser (a plain Chrome window driven from outside; a site sees an ordinary visitor)"}     # what the applicant said to the agent about this application, a line each (work.say)
+
+
+_guards = ContextVar("delivery_guards", default=(None, None, None))
+
+
+@contextmanager
+def guards(*, manifest_id=None, before_send=None, check_access=None):
+    """Keep delivery authority local to one worker, including when the same browser is used twice."""
+    token = _guards.set((manifest_id, before_send, check_access))
+    try:
+        yield
+    finally:
+        _guards.reset(token)
 
 
 def snapshot_upload(folder: Path, path: str) -> str:
@@ -129,14 +144,20 @@ class Result:
     usage: dict[str, Any] = field(default_factory=dict)
     unheard: list[str] = field(default_factory=list)      # what the applicant said too late for this run to hear
     need: dict[str, str] = field(default_factory=dict)    # what the applicant is needed for, when not a sign-in (Desk.need)
+    used_files: dict[str, str] = field(default_factory=dict)
 
 
 class Desk:
     """What the agent has besides the browser: the applicant's side (accounts, questions) and its own notes."""
 
+    manifest_id: int | None = None
+
     def __init__(self, folder: Path, hands: Hands, *, site: str, mode: str, login: str = "", answers: dict[str, str] | None = None, job_id: int | None = None,
                  home: str = "", on_hand: Any = None, heard: int | None = None) -> None:
         self.folder, self.hands, self.site, self.mode, self.login, self.job_id = folder, hands, site, mode, login, job_id
+        self.manifest_id = getattr(hands, "manifest_id", None)
+        if self.hands is not None:
+            self.hands.job_id = job_id
         self.on_hand = on_hand           # called when the window is given to the applicant: the program tells them
         self.home = home.lower()         # the host of the posting: where this site is
         self.answers = dict(answers or {})
@@ -150,6 +171,11 @@ class Desk:
         self.human_seconds = 0.0
         self.upgrade_checkpoint = False
         self.sending_started = False
+        self.send_requested = False
+        self.sent_gesture = False
+        self.check_access = None
+        self.before_send = None
+        self.submission: dict[str, Any] = {}
         self.password_attempted = False
         self.automatic_sign_in = False
         self.on_checkpoint = None
@@ -263,6 +289,19 @@ class Desk:
         if len(stored) >= 6:
             self.hidden.add(stored)
 
+        def check_action(name):
+            if self.check_access:
+                self.check_access()
+            if self.send_requested and self.before_send:
+                if not self.sending_started or self.sent_gesture or name not in ("click", "press"):
+                    raise RuntimeError("Stop and verify the submission outcome before any further action.")
+                self.sent_gesture = True
+
+        def checked(actions):
+            for action in actions or []:
+                check_action(action.get("do") if isinstance(action, dict) else action)
+                yield action
+
         def kept(t: llm.Tool) -> llm.Tool:
             def run(**kw: Any) -> Any:
                 if self.on_checkpoint is not None and not self.on_checkpoint(t.name):
@@ -272,6 +311,11 @@ class Desk:
                     if tasks.retiring() or db.get_setting("runtime.upgrade_requested"):
                         self.upgrade_checkpoint = True
                         raise RuntimeError("Upgrade checkpoint reached; stop this run")
+                if t.name == "steps":
+                    kw["actions"] = checked(kw.get("actions"))
+                elif t.name in ("click", "press", "type", "choose", "upload", "script", "goto", "type_password", "back",
+                                "sending", "email_application", "cover_letter", "tailor_resume", "make_file", "hand_window"):
+                    check_action(t.name)
                 try:
                     out = self.clean(self._picture(lambda: t.fn(**kw)) if t.name == "look" else t.fn(**kw))
                     return out if t.name in ("report", "done") else self._with_words(out)
@@ -300,14 +344,33 @@ class Desk:
         self.write("log", text=str(text)[:1000])
         return "written down."
 
-    def sending(self, button: str = "") -> str:
+    def sending(self, button: str = "", answers: list[dict] | None = None, files: list[dict] | None = None) -> str:
         """Called immediately before the press that sends the application. If the run is cut off after this and
         before its report, the application may be out: the program then finds that out before anything is pressed
         again (work.py)."""
+        if self.send_requested:
+            raise RuntimeError("The submission was already requested. Stop and verify its outcome.")
+        self.send_requested = True
         if self.material_task:
             return "The required cover letter is pending. Do not submit."
         if self.mode in ("prepare", "hand_over", "verify"):
             return "This run does not send the application (see Mode). Do not press it."
+        if self.before_send:
+            from .. import delivery_review
+
+            if self.asked or self.mailed or self.email_delivery or answers is None or files is None:
+                raise delivery_review.Conflict("approval_required")
+            if any(pw in json.dumps(answers, ensure_ascii=False) for pw in self.hidden):
+                raise delivery_review.Conflict("unverified_answer")
+            self.submission = {"answers": answers, "files": files, "asked": []}
+            if self.manifest_id:
+                delivery_review.compare_submission(self.manifest_id, answers, files)
+            prior = self.reported
+            self.reported = self.submission
+            try:
+                self.before_send(self)
+            finally:
+                self.reported = prior
         self.sending_started = True
         self.write("sending", button=str(button)[:120], url=self.hands.page.url)
         return "noted. Press it now, then report what the site answers."
@@ -553,13 +616,19 @@ class Desk:
 
         if not self.job_id:
             return "No cover letter can be written here (this application is not one of the program's postings)."
-        from .. import tasks
+        from .. import material_inputs, tasks
 
+        if self.manifest_id:
+            return "Use the approved attachments. To change them, stop and request a new review."
+        input_id = material_inputs.active_input()
         got = materials.existing_cover_letter(self.job_id)
         with db.session() as session:
-            key = materials.letter_request_key(session.get(Job, self.job_id), instructions[:1000])
-        if got is None or (got.get("request_key") and got["request_key"] != key):
-            self.material_task = tasks.enqueue("cover_letter", ref=f"letter:{self.job_id}:{key}", payload={"job_id": self.job_id, "request_key": key, "instructions": instructions[:1000]}, priority=20)
+            key = materials.letter_request_key(session.get(Job, self.job_id), instructions[:1000], input_id=input_id)
+        if got is None or got.get("request_key") != key or got.get("input_id") != input_id:
+            payload = {"job_id": self.job_id, "request_key": key, "instructions": instructions[:1000]}
+            if input_id:
+                payload["input_id"] = input_id
+            self.material_task = tasks.enqueue("cover_letter", ref=f"letter:{self.job_id}:{key}", payload=payload, priority=20)
             self.write("material_requested", task_id=self.material_task)
             return f"Cover letter task {self.material_task} is queued. Finish other fields, then stop without sending. The application resumes when the PDF is ready."
         self.hands.files[got["name"]] = got["path"]
@@ -599,6 +668,10 @@ class Desk:
         if self.mail_out is None:
             return "No mail can be handed over from here. Report ready and say in the summary who the mail goes to, its subject, its text and what is attached."
         files = [str(f) for f in (files or [])]
+        if self.mailed or self.send_requested:
+            raise ValueError("A delivery was already requested. Check its outcome.")
+        if self.manifest_id and files != list(self.hands.files):
+            raise ValueError("The attachments do not match the approved record. Request another review.")
         unknown = [f for f in files if f not in self.hands.files]
         if unknown:
             raise ValueError(f"not among the files: {', '.join(repr(f) for f in unknown)} (there are: {', '.join(repr(f) for f in self.hands.files) or 'none'})")
@@ -616,7 +689,10 @@ class Desk:
         import io
 
         from pypdf import PdfReader, PdfWriter
+        from .. import delivery_review
 
+        if self.manifest_id:
+            raise ValueError("Request another review before changing an approved attachment.")
         name = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", str(name or "").strip()).strip(". ")[:120]
         if not name:
             raise ValueError("give the file a name")
@@ -629,12 +705,15 @@ class Desk:
             raise ValueError(f"{name!r} is the name of one of the applicant's own files: choose another")
         out_dir = self.folder / MADE
         out_dir.mkdir(parents=True, exist_ok=True)
-        writer, held = PdfWriter(), []
+        writer, held, source_ids = PdfWriter(), [], []
         for part in parts:
             file = str((part or {}).get("file") or "")
             if file not in self.hands.files:
                 raise ValueError(f"{file!r} is not one of the files ({', '.join(repr(f) for f in self.hands.files) or 'there are none'})")
-            path = Path(self.hands.files[file])
+            path, versions = delivery_review.ingredient(Path(self.hands.files[file]))
+            if self.job_id and not versions:
+                raise delivery_review.Conflict("unverified_attachment")
+            source_ids.extend(versions)
             kind = path.suffix.lower()
             if kind == ".pdf":
                 source: Any = str(path)
@@ -681,10 +760,13 @@ class Desk:
         try:      # in the library too: what it is, for which posting, made of what
             from .. import materials
 
-            materials.register_made(target, name, self.job_id, held)
+            materials.register_made(target, name, self.job_id, held, source_version_ids=source_ids)
         except Exception:  # noqa: BLE001 - the file is made and in the run's hands whatever the library says
             import logging
 
+            if self.job_id:
+                self.hands.files.pop(name, None)
+                raise
             logging.getLogger("autoapply.agent").exception("a made file could not be put in the library")
         return (f"Made {name!r}: {len(writer.pages)} page(s), {max(1, target.stat().st_size // 1024)} KB - {'; '.join(held)}. Upload it by that name, and say in your "
                 "report what it holds.")
@@ -692,11 +774,13 @@ class Desk:
     def tailor_resume(self, instructions: str = "") -> str:
         """Have the applicant's résumé rewritten for this posting (the program's own writer: within what the applicant's
         settings allow, checked against the original) and add it to the files that may be uploaded."""
-        from .. import db, tailor
+        from .. import db, material_inputs, tailor
         from ..models import Job
 
         if not self.job_id:
             return "No résumé can be rewritten here (this application is not one of the program's postings): use the résumé as it is."
+        if self.manifest_id or material_inputs.active_input():
+            return "Keep the selected attachments. To change the selection, stop and request a new review."
         if (tailor.settings().get("mode") or "off") == "off":
             return "The applicant has switched off rewriting their résumé for postings: use the résumé as it is."
         if tailor.base_doc() is None:
@@ -971,7 +1055,7 @@ class Desk:
             return "The program tried the saved sign-in. Read the page again before reporting or handing it over."
         if outcome == "needs_you" and self.automatic_sign_in and self.waiting:
             summary = self.waiting
-        if outcome == "submitted" and not (confirmation and str(confirmation.get('words') or '').strip() and str(confirmation.get('ties_to_posting') or '').strip()):
+        if outcome == "submitted" and not (confirmation and all(str(confirmation.get(k) or "").strip() for k in ("words", "url", "ties_to_posting"))):
             raise ValueError("an application that went out is reported with its confirmation: the page's own words, its address, and what ties it to this posting")
         try:
             at = str(self.hands.page.url)
@@ -984,6 +1068,8 @@ class Desk:
                 shot = str(self.folder / "confirmation.png")
             except Exception:  # noqa: BLE001 - the words and the address are the evidence; the picture is beside them when there is one
                 pass
+        if outcome == "submitted" and self.submission:
+            answers, files = self.submission["answers"], self.submission["files"]
         self.reported = {"outcome": outcome, "summary": str(summary)[:3000], "url": at, "answers": list(answers or []), "files": list(files or []), "open": [str(x) for x in (open or [])],
                          "confirmation": dict(confirmation or {}), "sent": bool(sent or outcome == "submitted"), "asked": list(self.asked),
                          "at": datetime.now().isoformat(timespec="seconds"), "mode": self.mode}
@@ -1003,17 +1089,23 @@ class Desk:
         s, b = {"type": "string"}, {"type": "boolean"}
         arr = {"type": "array", "items": s}
         answer = {"type": "object", "properties": {"question": s, "entered": s, "from": {"type": "string", "description": "where the answer comes from: the profile's own line, the résumé, "
-                  "an answer the applicant gave, or 'the form's default, left as it was'. What you asked the applicant with `ask` is not listed here again: it is on the record already"}, "sure": {"type": "string", "enum": ["yes", "fairly", "no"]}}, "required": ["question", "entered", "from"]}
+                  "an answer the applicant gave, or 'the form's default, left as it was'. What you asked the applicant with `ask` is not listed here again: it is on the record already"},
+                  "sure": {"type": "string", "enum": ["yes", "fairly", "no"]},
+                  "complete_history": {"type": "boolean", "description": "True for a field requiring all work history."},
+                  "full_context": {"type": "boolean", "description": "True if changes elsewhere in the profile can change this answer."}},
+                  "required": ["question", "entered", "from"]}
         gave = {"type": "object", "properties": {"field": s, "file": s}, "required": ["field", "file"]}
-        conf = {"type": "object", "properties": {"words": s, "url": s, "ties_to_posting": s}}
+        conf = {"type": "object", "properties": {"words": s, "url": s, "ties_to_posting": s},
+                "required": ["words", "url", "ties_to_posting"]}
 
         def spec(required: list[str] | None = None, **props: Any) -> dict[str, Any]:
             return {"type": "object", "properties": props, "required": required or [], "additionalProperties": False}
 
         return [
             llm.Tool("log", "Write a line in this application's journal: a milestone, what you worked around.", spec(["text"], text=s), self.log),
-            llm.Tool("sending", "Call this immediately BEFORE the one press that sends the application to the employer - every time, and only then. `button`: what that button is called.",
-                     spec(button=s), self.sending),
+            llm.Tool("sending", "Call immediately before the one click or key press that sends the application. Give the final answers and uploaded files, "
+                                "in review order, as in report. Omit credentials. Re-upload each approved attachment in this window. If this fails, stop without pressing.",
+                     spec(["answers", "files"], button=s, answers={"type": "array", "items": answer}, files={"type": "array", "items": gave}), self.sending),
             llm.Tool("hand_window", "Give the window to the applicant, who looks the application over and presses the last button themselves (a run told to stop at the last step). "
                                     "Comes back when they are done.", spec(minutes={"type": "number"}), self.hand_window),
             llm.Tool("note", "Write down something that is true of this site for whoever applies here next. `about`: a recruiting system's name (workday, greenhouse ...) when it is "
@@ -1156,17 +1248,29 @@ def journal_text(folder: Path) -> str:
 
 def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder: Path, *, mode: str = "prepare", answers: dict[str, str] | None = None,
           job_id: int | None = None, record: dict[str, Any] | None = None, budget: dict[str, float] | None = None, on_hand: Any = None, heard: int | None = None, on_checkpoint: Any = None, email_delivery: bool = False, card: Any = None,
-          changed_browser: bool = False, mail_out: Any = None) -> Result:      # noqa: PLR0913
+          changed_browser: bool = False, mail_out: Any = None, manifest_id: int | None = None,
+          before_send: Any = None, check_access: Any = None) -> Result:      # noqa: PLR0913
     """Run the agent on one application, on ``page``. Everything it leaves behind is in ``folder``."""
     from .. import agentbudget, sites
 
+    bound_manifest, bound_before, bound_check = _guards.get()
+    manifest_id = bound_manifest or manifest_id
+    before_send, check_access = bound_before or before_send, bound_check or check_access
+    if job_id and not check_access:
+        # A standalone run has no application manifest or delivery reservation.
+        if mode in ("send", "auto"):
+            from ..delivery_review import Conflict
+            raise Conflict("approval_required")
+        applicant = brief.applicant_on_file(job_id=job_id)
     site = brief.site_key(posting.url)
     hands = Hands(page, files=applicant.files, shots=folder / "shots")
+    hands.manifest_id = manifest_id
     hands.snapshot_upload = lambda path: snapshot_upload(folder, path)
     from urllib.parse import urlparse as _urlparse
 
     desk = Desk(folder, hands, site=site, mode=mode, login=applicant.login, answers=answers, job_id=job_id, home=_urlparse(posting.url).hostname or "", on_hand=on_hand, heard=heard)
     desk.on_checkpoint = on_checkpoint
+    desk.before_send, desk.check_access = before_send, check_access
     desk.card, desk.changed_browser, desk.mail_out = card, changed_browser, mail_out
     desk.email_delivery = email_delivery
     if record is None and (folder / "record.json").exists():
@@ -1212,6 +1316,7 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
     if res.steps:
         _keep_scene(folder, hands, desk)
     res.need = dict(desk.need)
+    res.used_files = dict(hands.files)
     if desk.mailed:
         res.outcome, res.record = "mailed", {"outcome": "mailed", "mail": dict(desk.mailed), "asked": []}
     elif desk.other_browser and (desk.reported is None or desk.reported["outcome"] != "submitted"):

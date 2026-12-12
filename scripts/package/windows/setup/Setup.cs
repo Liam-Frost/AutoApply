@@ -152,7 +152,7 @@ class Ui
     Dictionary<string, string> tok;
     bool zh, removing, uninstallOnly, optsSeen, pressed, cancelAsked, cancelSent;
     string state = "choose";     // choose | remove | work | done | failed
-    string target, lastError = "", statusDir, engine, langCheck = "";
+    string target, lastError = "", statusDir, engine, attempt = "", langCheck = "";
     Installed inst;
     Process proc;
     DateTime began, cancelAskedAt, removeUntil;
@@ -216,15 +216,19 @@ class Ui
     // Is a program running out of this folder's environment? Asked of Windows; nothing is stopped.
     static bool Running(string dir)
     {
-        if (!Directory.Exists(Path.Combine(dir, ".venv"))) return false;
+        if (!Directory.Exists(Path.Combine(dir, ".venv")) && !Directory.Exists(Path.Combine(dir, "data", "releases"))) return false;
         string prefix = Path.Combine(dir, ".venv") + "\\";
+        string releases = Path.Combine(dir, "data", "releases") + "\\";
+        string runtime = Path.Combine(dir, "tools", "python-");
         try
         {
             using (ManagementObjectSearcher s = new ManagementObjectSearcher("SELECT ExecutablePath FROM Win32_Process"))
                 foreach (ManagementBaseObject o in s.Get())
                 {
                     string p = o["ExecutablePath"] as string;
-                    if (p != null && p.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return true;
+                    if (p != null && (p.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+                            p.StartsWith(releases, StringComparison.OrdinalIgnoreCase) ||
+                            p.StartsWith(runtime, StringComparison.OrdinalIgnoreCase))) return true;
                 }
         }
         catch (ManagementException) { }       // Windows would not say: the installer checks again itself
@@ -328,7 +332,7 @@ class Ui
 
     string[] InstallSteps()
     {
-        return new string[] { T("复制程序文件", "Copy the program files"), T("准备 Python", "Get Python"), T("安装依赖", "Install the dependencies"), T("准备程序用的浏览器", "Get the browser the program uses") };
+        return new string[] { T("复制程序文件", "Copy the program files"), T("检查随包 Python", "Check bundled Python"), T("安装依赖", "Install the dependencies"), T("准备程序用的浏览器", "Get the browser the program uses") };
     }
 
     string[] RemoveSteps()
@@ -410,8 +414,8 @@ class Ui
         state = "choose"; ShowPage("PgChoose");
         Btn("LeftBtn").Visibility = Visibility.Collapsed; Btn("SecondBtn").Visibility = Visibility.Collapsed; Btn("MainBtn").IsEnabled = true; Btn("CloseBtn").Visibility = Visibility.Visible;
         Tog("OptDesktop").Content = T("添加桌面快捷方式", "Add a desktop shortcut"); Tog("OptStart").Content = T("添加到开始菜单", "Add to the Start menu"); Tog("OptAuto").Content = T("开机时自动启动", "Start when I sign in");
-        Text("NetNote").Text = T("安装过程会联网下载 Python 和依赖（来自 GitHub 和 pypi.org），以及程序自己用的浏览器（Chromium）。第一次约 600 MB，需要几分钟。只装在你的用户目录里，不需要管理员权限。",
-                                 "Setup downloads Python and the dependencies (from GitHub and pypi.org) and the browser the program uses (Chromium): about 600 MB and a few minutes the first time. Everything goes into your user folder; no administrator rights are needed.");
+        Text("NetNote").Text = T("安装包已包含 x64 Python。首次准备依赖和浏览器（Chromium）需要联网。只装在你的用户目录里，不需要管理员权限。",
+                                 "Setup includes x64 Python. The first installation needs internet access for dependencies and Chromium. Everything goes into your user folder; no administrator rights are needed.");
         if (inst != null)
         {
             bool same = inst.Version == Build.Version;
@@ -524,12 +528,17 @@ class Ui
         switch (code)
         {
             case "cancelled": return T("你停止了安装。如果之前装有旧版本，它已经恢复原样。再试一次会接着来，已经下载的内容不会重新下载。", "You stopped the installation. If a version was installed before, it is back in place. Trying again continues; what was already downloaded is kept.");
-            case "bootstrap": return T("Python 下载失败（多数是网络问题）。之前安装的内容没有被改动。", "Python could not be downloaded (usually the network). Nothing that was installed before was changed.");
+            case "bootstrap": return T("随包解释器未启动，请检查目录权限和本次启动日志。", "The included Python could not start. Check folder access and this attempt’s startup log.");
+            case "runtime": return T("未能核实 Python 文件或版本。请核对安装包和本次日志。", "Python files or version could not be verified. Check this package and this attempt’s log.");
+            case "access": return T("安装目录不可用。请检查当前用户权限及磁盘空间。", "Check current user access to the installation folder and available disk space.");
+            case "interrupted": return T("检测到上次安装中断。请保留旧版目录，核对日志。", "An earlier installation was interrupted. Keep the previous directory and check the log.");
+            case "import": return T("新环境中未能加载程序或托盘。", "The application or tray could not load in the new environment.");
             case "files": return T("新版本的文件放置失败（可能有文件被别的程序占用）。之前的版本没有被改动。", "The new files could not be put in place (a file may be open in another program). The previous version is untouched.");
-            case "deps": return T("依赖安装失败（多数是网络问题）。再试一次会接着来，已经下载的内容不会重新下载。", "The dependencies could not be installed (usually the network). Trying again continues; what was already downloaded is kept.");
+            case "deps": return T("依赖安装失败。请查看本次日志中记录的错误类型。", "Dependency installation failed. Check this attempt’s log for the cause.");
             case "deps_restored": return T("新版本的依赖安装失败（多数是网络问题）。之前的版本已经恢复，可以照常使用。", "The dependencies of the new version could not be installed (usually the network). The previous version was put back and works.");
             case "deps_broken": return T("依赖安装失败，旧版本的依赖也没能恢复。你的数据没有被改动。请在网络正常时再试一次。", "The dependencies could not be installed, and the previous version's could not be restored. Your data is untouched. Try again when the network works.");
-            case "browser": return T("程序用的浏览器下载失败（多数是网络问题）。其余部分已经装好，再试一次即可完成。", "The browser the program uses could not be downloaded (usually the network). Everything else is installed; trying again finishes it.");
+            case "browser": return T("浏览器下载失败。请查看本次日志后重试。", "The browser download failed. Check this attempt’s log and try again.");
+            case "browser_libs": return T("浏览器已下载但无法启动。", "The downloaded browser could not launch.");
             case "running": return T("AutoApply 还在运行，所以什么都没有改动。请先从托盘图标退出它。", "AutoApply is still running, so nothing was changed. Quit it from its tray icon first.");
             case "remove": return T("有些程序文件没能删除（可能还有程序开着它们）。你的数据没有被改动。", "Some program files could not be deleted (a program may still have them open). Your data is untouched.");
             case "engine": return T("安装程序本身不完整，请重新下载。", "This setup program is incomplete. Download it again.");
@@ -574,8 +583,11 @@ class Ui
         string log = null;
         try
         {
-            DirectoryInfo d = new DirectoryInfo(Path.Combine(target, "data", "logs"));
-            if (d.Exists) foreach (FileInfo f in d.GetFiles("setup-*.log")) if (log == null || f.LastWriteTime > File.GetLastWriteTime(log)) log = f.FullName;
+            string prefix = Path.Combine(target, "data", "logs", "setup-" + attempt);
+            foreach (string suffix in new string[] { ".log", "-start.log", "-installer.log" })
+            {
+                if (attempt.Length > 0 && File.Exists(prefix + suffix)) { log = prefix + suffix; break; }
+            }
         }
         catch (IOException) { }
         if (log != null) Process.Start("notepad.exe", "\"" + log + "\"");
@@ -650,7 +662,8 @@ class Ui
             if (engine == null) engine = Engine.Extract();
             if (engine == null) { EnterWork(); Finish("engine"); return; }
             exe = engine;
-            statusDir = Path.Combine(Path.GetDirectoryName(engine), "status-" + DateTime.Now.Ticks);
+            attempt = DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture);
+            statusDir = Path.Combine(Path.GetDirectoryName(engine), "status-" + attempt);
             Directory.CreateDirectory(statusDir);
             List<string> tasks = new List<string>();
             if (!Has("notasks"))
@@ -659,7 +672,7 @@ class Ui
                 if (Tog("OptStart").IsChecked == true) tasks.Add("startmenuicon");
                 if (Tog("OptAuto").IsChecked == true) tasks.Add("autostart");
             }
-            arguments = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=\"" + target + "\" /LANG=" + (zh ? "zh" : "en") + " /TASKS=\"" + string.Join(",", tasks.ToArray()) + "\" /STATUSDIR=\"" + statusDir + "\"";
+            arguments = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=\"" + target + "\" /LANG=" + (zh ? "zh" : "en") + " /TASKS=\"" + string.Join(",", tasks.ToArray()) + "\" /STATUSDIR=\"" + statusDir + "\" /ATTEMPT=" + attempt;
         }
         EnterWork();
         try { proc = Engine.Start(exe, arguments); }

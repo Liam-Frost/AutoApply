@@ -57,7 +57,21 @@ def documents_for_init() -> list[Document]:
 
     with db.session() as s:
         rows = s.query(Document).filter(Document.active == 1, Document.kind.in_(
-            ("resume_site", "resume_docx", "resume_portal", "transcript", "cl_example", "source"))).order_by(Document.id).all()
+            ("resume_site", "resume_docx", "resume_portal", "transcript", "source"))).order_by(Document.id).all()
+        from . import material_versions
+
+        for doc in rows[:]:
+            version = material_versions.current(s, doc.id)
+            if version:
+                perm = material_versions.permission(s, version.id)
+                if (not perm or not material_versions.valid(s, version.id)
+                        or perm.state != "active" or not set(perm.roles_json) & {"finished", "source", "scan"}
+                        or set(version.capabilities_json.get("reasons", [])) & {"placeholder", "unsafe_link", "unreadable", "project", "legacy_doc"}
+                        or version.format != "pdf" and "empty" in version.capabilities_json.get("reasons", [])):
+                    rows.remove(doc)
+                    continue
+                s.expunge(doc)
+                doc.path = version.storage_key
         s.expunge_all()
     out, seen = [], set()
     for d in rows:
@@ -72,6 +86,39 @@ def documents_for_init() -> list[Document]:
 
 
 NOTHING_TO_READ = T("server.profile_init.uploadARSum")
+
+
+def can_score_any() -> bool:
+    """A text-bearing, finished résumé can stand in for a still-empty profile."""
+    from . import material_versions
+
+    with db.session() as s:
+        for doc in s.query(Document).filter(Document.active == 1, Document.job_id.is_(None), Document.kind.in_(RESUMES)):
+            version = material_versions.current(s, doc.id)
+            if version.capabilities_json.get("can_read") and material_versions.sendable(s, version.id):
+                return True
+    return False
+
+
+def scoring_material(job=None) -> str:
+    """Do not combine conflicting résumés or substitute a different posting's chosen file."""
+
+    from . import material_plans, material_selection, material_versions
+    from .models import MaterialVersion
+
+    with db.session() as s:
+        if job is None:
+            chosen = material_selection.select(list(material_plans.candidates(s, None, "direct")), {"channel": "web"})
+            vid = chosen["selected"]
+        else:
+            result = material_plans.files_for_job(s, job)
+            vid = next(iter(result["version_ids"]), None)
+        if not vid or not material_versions.sendable(s, vid):
+            return ""
+        version = s.get(MaterialVersion, vid)
+        if not version.capabilities_json.get("can_read"):
+            return ""
+        return material_selection.read_text(Path(version.storage_key)).strip()
 
 
 def in_flight() -> int | None:
@@ -111,13 +158,19 @@ def run(notes: str = "") -> dict[str, Any]:
     """Write the profile (the task's work). With no profile there is nothing to compare it with and nothing to lose:
     it is saved, and everything that waited for a profile goes on. With one, what was written is a proposal - kept in
     the task's result until the applicant has adopted or discarded it."""
+    before = knowledge.read("profile")
     md = draft_profile(notes)
     if knowledge.blank(md):
         raise ValueError(T("server.profile_init.theAiDidNot"))
     todos = len(re.findall(r"TODO:", md))
-    if knowledge.blank():
-        knowledge.write("profile", md, source="init", note=NOTE)
-        return {"applied": True, "todos": todos}
+    from . import material_inputs
+
+    with material_inputs.profile_lock:
+        if knowledge.blank(before) and knowledge.read("profile") == before:
+            with db.session() as s:
+                material_inputs.check_task(s)
+            knowledge.write("profile", md, source="init", note=NOTE)
+            return {"applied": True, "todos": todos}
     return {"applied": False, "todos": todos, "draft": md}
 
 
@@ -191,6 +244,7 @@ def state() -> dict[str, Any]:
             r = t.result or {}
             why = humanize.explain(re.sub(r"^[A-Za-z_.]+(Error|Exception|Unavailable|Refused): ", "", t.error or ""))
             task = {"id": t.id, "status": t.status, "error": why["message"], "detail": why["detail"],
+                    "expected_revision": (t.payload or {}).get("expected_revision"),
                     "applied": bool(r.get("applied")), "todos": int(r.get("todos") or 0), "settled": str(r.get("settled") or ""),
                     "draft": str(r.get("draft") or "") if t.status == "done" and not r.get("settled") else "",
                     "notes": str((t.payload or {}).get("notes") or ""),
@@ -238,7 +292,7 @@ def draft_profile(notes: str = "") -> str:
         else:
             content.append({"type": "text", "text": f"<document kind=\"{d.kind}\" name=\"{d.name}\">\n{_doc_text(d.path)}\n</document>"})
     existing = knowledge.read("profile")
-    has_existing = "TODO" not in existing and len(existing) > 400
+    has_existing = not knowledge.blank(existing)
     content.append({"type": "text", "text": (
         f"Uploaded files:\n" + "\n".join(listing) + "\n\n"
         + (f"<applicant_notes>\n{notes}\n</applicant_notes>\n\n" if notes.strip() else "")
@@ -253,18 +307,18 @@ def draft_profile(notes: str = "") -> str:
                 parts.append(c["text"])
         for d in docs:
             if Path(d.path).suffix.lower() == ".pdf":
-                parts.insert(0, f"<document kind=\"{d.kind}\" name=\"{d.name}\">\n{_pdf_text(d.path)}\n</document>")
+                parts.insert(0, f"<document kind=\"{d.kind}\" name=\"{d.name}\">\n{_pdf_text(d.path, d.name)}\n</document>")
         return _strip_fence(llm.text("\n\n".join(parts), system=prompts.get("profile_init")))
     resp = llm._create(small=False, max_tokens=16000, system=prompts.get("profile_init"), messages=[{"role": "user", "content": content}])
     return _strip_fence(llm._text_of(resp))
 
 
-def _pdf_text(path: str) -> str:
+def _pdf_text(path: str, name: str = "") -> str:
     from pypdf import PdfReader
 
     text = "\n".join((pg.extract_text() or "") for pg in PdfReader(path).pages).strip()
     if not text:
-        raise ValueError(T("server.profile_init.noTextCouldBe", p0=Path(path).name))
+        raise ValueError(T("server.profile_init.noTextCouldBe", p0=name or Path(path).name))
     return text[:60000]
 
 

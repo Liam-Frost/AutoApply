@@ -64,9 +64,12 @@ def test_file_endpoints(app_env):
     assert r.status_code == 200 and r.headers["content-type"] == "application/octet-stream" and r.content.startswith(b"%PDF")
     assert "attachment" not in r.headers.get("content-disposition", "")
     assert c.get("/api/documents/%d/bytes" % docs["notes"]["id"]).status_code == 415
-    assert c.post("/api/documents/bulk", json={"action": "stop", "ids": [docs["notes"]["id"]]}).json()["done"] == 1
+    assert c.post("/api/documents/bulk", json={"action": "stop", "request_id": "stop-notes",
+                                              "items": [{"id": docs["notes"]["id"], "expected_revision": docs["notes"]["revision"]}]}).json()["done"] == 1
     assert pdf.exists() and txt.exists()
-    c.post("/api/documents/bulk", json={"action": "delete", "ids": [d["id"] for d in docs.values()]})
+    refreshed = c.get("/api/documents").json()
+    c.post("/api/documents/bulk", json={"action": "delete", "request_id": "delete-files",
+                                       "items": [{"id": d["id"], "expected_revision": d["revision"]} for d in refreshed]})
     assert not pdf.exists() and c.get("/api/documents").json() == []
     assert c.post("/api/documents/bulk", json={"action": "wipe", "ids": []}).status_code == 400
 

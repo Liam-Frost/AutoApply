@@ -3,6 +3,7 @@ import { t as T } from '../i18n/catalog'
 // The employers to watch: the user's own list. Paste a careers-page address; the program works out how to read it.
 import { computed, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
+import { listed } from '../i18n/format'
 import { ask, run, toast } from '../ui'
 import CardHead from './CardHead.vue'
 import DataTable from './DataTable.vue'
@@ -17,6 +18,7 @@ const rows = ref([])
 const form = ref({ name: '', url: '', priority: true })
 const hint = ref(null)
 const cat = ref({ field: '', employers: [] })
+const catalogLabel = e => listed((e.matched_fields || []).map(f => cat.value.names?.[f] || f))
 const moreCat = ref(false)
 const shownCat = computed(() => (moreCat.value ? cat.value.employers : cat.value.employers.filter((e) => e.match || !cat.value.field).slice(0, 14)))
 let t
@@ -62,7 +64,7 @@ onMounted(load)
     <div v-if="cat.employers.length" class="emp-cat">
       <div class="t-meta">{{ $t('settings.employers.readyToAddAddress', { p0: cat.field ? $t('settings.employers.showingOnesRelatedTo') : '' }) }}</div>
       <div class="chips">
-        <button v-for="e in shownCat" :key="e.url" v-tip="e.kind_label + ' · ' + e.url" class="sm chip" @click="quick(e)"><Icon name="plus" />{{ e.name }}</button>
+        <button v-for="e in shownCat" :key="e.url" v-tip="[e.kind_label, catalogLabel(e), e.url].filter(Boolean).join(' · ')" class="sm chip" @click="quick(e)"><Icon name="plus" />{{ e.name }}</button>
         <button v-if="cat.employers.length > shownCat.length || moreCat" class="sm ghost" @click="moreCat = !moreCat">{{ moreCat ? $t('settings.employers.collapse') : $t('settings.employers.all', { p0: cat.employers.length }) }}</button>
       </div>
     </div>
