@@ -1,0 +1,296 @@
+"""Offline checks for public career-site discovery."""
+
+import httpx
+import pytest
+
+from autoapply import employers
+from autoapply.sources.careers_access import inspect_site
+
+
+@pytest.mark.parametrize("host", ["boards.greenhouse.io", "job-boards.eu.greenhouse.io"])
+def test_embedded_board_uses_tenant_not_widget(host):
+    board = employers.detect(f"https://{host}/embed/job_board/?lang=en&for=demo%2Dteam_2")
+    assert board == employers.detect(f"https://{host}/demo-team_2/jobs/42")
+    assert board["ref"] == {"board": "demo-team_2"}
+
+
+@pytest.mark.parametrize("query", ["", "for=", "for=a&for=b", "for=a&for=", "for=..%2Fother", "for=a%23b"])
+def test_unresolved_embed_never_picks_a_tenant(query):
+    assert employers.detect(f"https://boards.greenhouse.io/embed/job_board?{query}")["kind"] == "page"
+
+
+HOME = "https://example.test/careers"
+BOARD = "https://jobs.lever.co/demo"
+FRAME = "https://boards.greenhouse.io/embed/job_board?for=demo"
+
+
+def test_confirmed_home_checks_each_candidate_before_and_after_access():
+    calls = []
+
+    def respond(request):
+        calls.append(str(request.url))
+        assert "cookie" not in request.headers
+        if str(request.url) == HOME:
+            return httpx.Response(200, headers={"set-cookie": "demo=1"}, text=f"""
+                <footer><a class="jobs" href="https://jobs.lever.co/other">Partner</a></footer>
+                <section id="jobs"><a href="{BOARD}">Apply</a></section>
+                <iframe src="{FRAME}"></iframe>
+                <iframe src="https://unknown.test/board"></iframe>
+                <script src="https://jobs.ashbyhq.com/script"></script>""")
+        owner = "Demo" if str(request.url) == BOARD else "Unrelated"
+        return httpx.Response(200, text=f'<meta property="og:site_name" content="{owner}">')
+
+    found = inspect_site(HOME, "Demo", transport=httpx.MockTransport(respond))
+    assert calls == [HOME, BOARD, FRAME]
+    assert {row.url: row.reason for row in found} == {
+        BOARD: "verified", FRAME: "confirm", "https://jobs.lever.co/other": "confirm",
+        "https://jobs.ashbyhq.com/script": "confirm",
+        "https://unknown.test/board": "confirm",
+    }
+
+
+@pytest.mark.parametrize("destination", ["https://unknown.test/jobs", "https://jobs.lever.co/other",
+                                          "https://jobs.ashbyhq.com/demo"])
+def test_redirect_cannot_delegate_a_boards_access(destination):
+    calls = []
+
+    def respond(request):
+        calls.append(str(request.url))
+        return httpx.Response(302, headers={"location": BOARD if len(calls) == 1 else destination})
+
+    found = inspect_site(HOME, "Demo", transport=httpx.MockTransport(respond))
+    assert calls == [HOME, BOARD]
+    assert [(row.url, row.reason) for row in found] == [(destination, "confirm")]
+
+
+@pytest.mark.parametrize(("status", "reason"), [(403, "restricted"), (429, "restricted"), (503, "failed")])
+def test_inaccessible_site_is_not_empty(status, reason):
+    transport = httpx.MockTransport(lambda request: httpx.Response(status))
+    assert inspect_site(HOME, "Demo", transport=transport)[0].reason == reason
+
+
+def test_cycle_is_reported_without_repeating_a_request():
+    calls = []
+
+    def respond(request):
+        calls.append(str(request.url))
+        return httpx.Response(302, headers={"location": HOME})
+
+    assert inspect_site(HOME, "Demo", transport=httpx.MockTransport(respond))[0].reason == "redirect_loop"
+    assert calls == [HOME]
+
+
+@pytest.mark.parametrize(("url", "title", "expected"), [
+    ("https://jobs.ashbyhq.com/demo/1", "Engineer @ Demo", "verified"),
+    ("https://job-boards.greenhouse.io/demo/jobs/42", "Job Application for Engineer at Demo", "verified"),
+    ("https://jobs.ashbyhq.com/demo/1", "Engineer @ Demo Systems", "confirm"),
+    ("https://jobs.ashbyhq.com/demo/1", "Engineer @ Other", "confirm"),
+])
+def test_direct_job_action_and_platform_title(url, title, expected):
+    calls = []
+
+    def respond(request):
+        calls.append(str(request.url))
+        if len(calls) == 1:
+            return httpx.Response(200, text=f"""
+                <nav><a href="{url}">View <span>open positions</span></a></nav>
+                <section id="jobs"><a href="https://jobs.lever.co/demo/login">Log in</a></section>
+                <footer><a href="{BOARD}">See all openings</a></footer>""")
+        return httpx.Response(200, text=f'<title>{title}</title><meta property="og:site_name" content="Demo">')
+
+    found = inspect_site(HOME, "Demo", transport=httpx.MockTransport(respond))
+    assert calls == [HOME, url]
+    assert {x.url: x.reason for x in found} == {url: expected, BOARD: "confirm"}
+
+
+def test_oracle_static_resource_boundary(monkeypatch):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from autoapply.sources import careers_readers as readers
+
+    origin = "https://demo.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/DEMO/jobs"
+    static = "https://static.oracle.com/cdn/fa/demo/main.js"
+    page = Mock()
+    monkeypatch.setattr(readers.browser, "open_page", lambda *a, **kw: nullcontext(page))
+    get = Mock(return_value=httpx.Response(200, content=b"test"))
+    monkeypatch.setattr(httpx, "get", get)
+
+    def visit(url, oracle=True, method="GET", resource="script"):
+        with readers.public_page(origin, oracle_site=oracle):
+            handle = page.context.route.call_args.args[1]
+            route = Mock()
+            route.request.url = url
+            route.request.method = method
+            route.request.resource_type = resource
+            route.request.headers = {"cookie": "local-only"}
+            handle(route)
+            route.fetch.assert_not_called()
+            return route
+
+    for url in (static + "?token=private", static.replace("fa/", "other/"), static.replace("demo", ".."),
+                static.replace("oracle.com", "oracle.com.example.test"), static.replace("main.js", "api")):
+        visit(url).abort.assert_called_once()
+    visit(static, oracle=False).abort.assert_called_once()
+    visit(static, method="POST").abort.assert_called_once()
+    visit(static, resource="document").abort.assert_called_once()
+    get.assert_not_called()
+    visit(static).fulfill.assert_called_once()
+    get.assert_called_once_with(static, timeout=15, follow_redirects=False)
+    get.return_value = httpx.Response(302, headers={"location": HOME})
+    visit(static).abort.assert_called_once()
+    assert get.call_count == 2
+
+
+@pytest.mark.parametrize("mode", ["scroll", "timeout", "empty"])
+def test_oracle_listing_total_and_infinite_scroll(monkeypatch, mode):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from autoapply.sources import careers_readers as readers
+
+    url = "https://demo.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/DEMO/"
+    e = {"name": "Demo", "url": url + "jobs", **employers.detect(url)}
+    page = Mock()
+    monkeypatch.setattr(readers, "public_page", lambda *a, **kw: nullcontext(page))
+    page.get_by_role.return_value.count.return_value = 0
+    page.locator.return_value.inner_text.return_value = "No jobs" if mode == "empty" else "Job search results 2"
+    first = dict(url=url + "job/1", title="Intern", location="Remote")
+    second = dict(first, url=url + "job/2")
+    page.evaluate.side_effect = [[]] if mode == "empty" else [
+        [first, first, dict(first, url=url.replace("DEMO", "OTHER") + "job/42")], [first, second]]
+    if mode == "timeout":
+        page.wait_for_function.side_effect = TimeoutError()
+    rows = list(readers.oracle(e, lambda *_: False))
+    assert [r["source_id"].split(":")[-1] for r in rows] == {
+        "empty": [], "scroll": ["1", "2"], "timeout": ["1"]}[mode]
+    assert bool(e.get("partial")) == (mode == "timeout")
+    if mode != "empty":
+        page.locator.return_value.last.scroll_into_view_if_needed.assert_called_once()
+
+
+@pytest.mark.parametrize(("url", "kind"), [
+    ("https://demo.eightfold.ai/careers", "eightfold"),
+    ("https://demo.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/DEMO/jobs", "oracle"),
+    ("https://demo.wd1.myworkdayjobs.com/External", "workday"),
+])
+def test_host_based_boards_and_disabled_aliases(url, kind):
+    calls = []
+
+    def read(request):
+        calls.append(str(request.url))
+        html = f'<iframe src="{url}"></iframe>' if str(request.url) == HOME else '<meta property="og:site_name" content="Demo">'
+        return httpx.Response(200, text=html)
+
+    assert employers.detect(url)["kind"] == kind
+    transport = httpx.MockTransport(read)
+    assert inspect_site(HOME, "Demo", transport=transport)[0].reason == "verified"
+    calls.clear()
+    inspect_site(HOME, "Demo", transport=transport, excluded=[url + "?lang=fr"])
+    assert calls == [HOME]
+
+
+def test_distinct_job_links_confirm_one_board_but_never_an_indirect_reference():
+    calls = []
+    root = "https://boards.greenhouse.io/demo/jobs/"
+    def read(req):
+        url = str(req.url)
+        calls.append(url)
+        if url == HOME:
+            return httpx.Response(200, text=f"""
+                <main><a href="{root}101">Engineer</a><a href="{root}102">Writer</a></main>
+                <footer><a href="{BOARD}/21">Engineer</a><a href="{BOARD}/22">Writer</a></footer>""")
+        if url == root + "101":
+            return httpx.Response(301, headers={"location": url.replace("boards.", "job-boards.")})
+        return httpx.Response(200, text="<title>Jobs at Demo</title>")
+
+    found = inspect_site(HOME, "Demo", transport=httpx.MockTransport(read))
+    assert calls == [HOME, root + "101", root.replace("boards.", "job-boards.") + "101"]
+    assert sorted(hit.reason for hit in found) == ["confirm", "verified"]
+
+
+@pytest.mark.parametrize(("owner", "tenant", "reason"), [
+    ("Demo", "demo", "verified"), ("Demo Labs", "demo", "confirm"), ("Demo", "other", "confirm")
+])
+def test_workday_identity_and_filter_retention(owner, tenant, reason):
+    from types import SimpleNamespace
+    from autoapply import careers
+
+    url = "https://demo.wd3.myworkdayjobs.com/Staff?q=intern"
+    def read(req):
+        if str(req.url) == HOME:
+            return httpx.Response(200, text=f'<a href="{url}">Staff positions</a>')
+        return httpx.Response(200, text=f"""<meta property="og:description" content="{owner} is hiring.">
+                            <script>const cfg = {{tenant: "{tenant}", siteId: "Staff"}}</script>""")
+    found = inspect_site(HOME, "Demo", transport=httpx.MockTransport(read))
+    assert [hit.reason for hit in found] == [reason]
+    follow = SimpleNamespace(sites=[])
+    careers._merge(follow, found)
+    assert follow.sites[0]["ref"]["search"] == "intern"
+
+
+@pytest.mark.parametrize("hidden", ["hidden", "aria-hidden=true", 'style="display: none"', 'class="d-none"'])
+def test_inactive_html_cannot_close_an_open_posting(monkeypatch, hidden):
+    from autoapply import careers_review
+
+    body = f"<div {hidden}><span>This job is no longer available.</span></div><a>Apply to this position</a>"
+    monkeypatch.setattr(httpx, "get", lambda *a, **kw: httpx.Response(200, text=body))
+    assert careers_review.check("https://demo.test/jobs/123") == "unknown"
+
+
+@pytest.mark.parametrize("suffix", [";jsessionid=private", "%3Bjsessionid%3Dprivate", "/token/private"])
+def test_session_paths_never_reach_samples_or_site_detection(suffix):
+    from autoapply import careers
+    from autoapply.sources.careers_access import _public_link
+
+    url = "https://demo.test/jobs/123" + suffix
+    assert not _public_link("", url)
+    assert not careers._target(url)
+
+
+@pytest.mark.parametrize(("name","title","reason"), [
+    ("Demo","Demo jobs","verified"), ("Other","Demo jobs","confirm"), ("Demo","Other jobs","confirm")
+])
+def test_lever_list_title_must_agree_with_employer_and_metadata(name, title, reason):
+    def read(req):
+        if str(req.url) == HOME:
+            return httpx.Response(200, text=f'<section id="jobs"><a href="{BOARD}">View roles</a></section>')
+        return httpx.Response(200, text=f'<title>{name}</title><meta property="og:title" content="{title}">')
+    found = inspect_site(HOME, "Demo", transport=httpx.MockTransport(read))
+    assert [candidate.reason for candidate in found] == [reason]
+
+
+def test_redirect_after_a_same_origin_hop_is_checked_before_request(monkeypatch):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from autoapply.sources import careers_readers as readers
+    page = Mock()
+    monkeypatch.setattr(readers.browser, "open_page", lambda *a, **kw: nullcontext(page))
+    route = Mock()
+    route.request.url, route.request.method = HOME, "GET"
+    route.fetch.side_effect = [
+        Mock(status=302, headers={"location": "/jobs"}),
+        Mock(status=302, headers={"location": "https://another.test/jobs"})]
+    with readers.public_page(HOME):
+        page.context.route.call_args.args[1](route)
+    assert [call.kwargs["url"] for call in route.fetch.call_args_list] == [HOME, "https://example.test/jobs"]
+    route.abort.assert_called_once()
+    route.fulfill.assert_not_called()
+
+
+def test_late_fetch_disposal_does_not_release_the_request(monkeypatch):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from autoapply.sources import careers_readers as readers
+
+    page = Mock()
+    page.is_closed.return_value = False
+    monkeypatch.setattr(readers.browser, "open_page", lambda *a, **kw: nullcontext(page))
+    route = Mock()
+    route.request.url, route.request.method = HOME, "GET"
+    route.fetch.return_value = Mock(status=200)
+    route.fulfill.side_effect = readers.BrowserError("Fetch response has been disposed")
+    with readers.public_page(HOME):
+        intercept = page.context.route.call_args.args[1]
+        with pytest.raises(readers.BrowserError):
+            intercept(route)
+    intercept(route)
+    route.continue_.assert_not_called()

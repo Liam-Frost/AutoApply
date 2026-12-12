@@ -137,6 +137,7 @@ class Desk:
     def __init__(self, folder: Path, hands: Hands, *, site: str, mode: str, login: str = "", answers: dict[str, str] | None = None, job_id: int | None = None,
                  home: str = "", on_hand: Any = None, heard: int | None = None) -> None:
         self.folder, self.hands, self.site, self.mode, self.login, self.job_id = folder, hands, site, mode, login, job_id
+        self.target = None
         self.on_hand = on_hand           # called when the window is given to the applicant: the program tells them
         self.home = home.lower()         # the host of the posting: where this site is
         self.answers = dict(answers or {})
@@ -263,6 +264,16 @@ class Desk:
         if len(stored) >= 6:
             self.hidden.add(stored)
 
+        def check_posting():
+            from .. import careers
+            if self.job_id and self.mode != "verify" and careers.blocked(self.job_id, self.target):
+                raise RuntimeError("Posting needs verification. Stop without sending.")
+
+        def checked(actions):
+            for action in actions or []:
+                check_posting()
+                yield action
+
         def kept(t: llm.Tool) -> llm.Tool:
             def run(**kw: Any) -> Any:
                 if self.on_checkpoint is not None and not self.on_checkpoint(t.name):
@@ -272,6 +283,11 @@ class Desk:
                     if tasks.retiring() or db.get_setting("runtime.upgrade_requested"):
                         self.upgrade_checkpoint = True
                         raise RuntimeError("Upgrade checkpoint reached; stop this run")
+                if t.name == "steps":
+                    kw["actions"] = checked(kw.get("actions"))
+                elif t.name in ("click", "press", "type", "choose", "upload", "script", "goto", "type_password",
+                                "sending", "email_application"):
+                    check_posting()
                 try:
                     out = self.clean(self._picture(lambda: t.fn(**kw)) if t.name == "look" else t.fn(**kw))
                     return out if t.name in ("report", "done") else self._with_words(out)
@@ -308,6 +324,9 @@ class Desk:
             return "The required cover letter is pending. Do not submit."
         if self.mode in ("prepare", "hand_over", "verify"):
             return "This run does not send the application (see Mode). Do not press it."
+        from .. import careers
+        if self.job_id and careers.blocked(self.job_id, self.target):
+            return "Posting needs verification. Do not press it."
         self.sending_started = True
         self.write("sending", button=str(button)[:120], url=self.hands.page.url)
         return "noted. Press it now, then report what the site answers."
@@ -602,6 +621,9 @@ class Desk:
         unknown = [f for f in files if f not in self.hands.files]
         if unknown:
             raise ValueError(f"not among the files: {', '.join(repr(f) for f in unknown)} (there are: {', '.join(repr(f) for f in self.hands.files) or 'none'})")
+        from .. import careers
+        if self.job_id and careers.blocked(self.job_id, self.target):
+            return "Posting needs verification. Do not send mail."
         got = self.mail_out(str(to), str(cc), str(subject), str(body), {f: self.hands.files[f] for f in files})
         self.mailed = dict(got)
         self.write("mailed", id=got.get("id"), to=str(to)[:300], subject=str(subject)[:300], files=files, sent=bool(got.get("sent")))
@@ -1167,6 +1189,7 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
 
     desk = Desk(folder, hands, site=site, mode=mode, login=applicant.login, answers=answers, job_id=job_id, home=_urlparse(posting.url).hostname or "", on_hand=on_hand, heard=heard)
     desk.on_checkpoint = on_checkpoint
+    desk.target = posting.url
     desk.card, desk.changed_browser, desk.mail_out = card, changed_browser, mail_out
     desk.email_delivery = email_delivery
     if record is None and (folder / "record.json").exists():

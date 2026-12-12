@@ -29,7 +29,8 @@ BUILTIN_HOSTS = {  # host suffix -> reader in sources/bigtech.py
 }
 BUILTIN_NAMES = {"amazon": "Amazon", "apple": "Apple", "google": "Google", "microsoft": "Microsoft", "meta": "Meta", "nvidia": "NVIDIA", "amd": "AMD", "intel": "Intel"}
 KIND_LABEL = {"builtin": T("server.employers.companyWebsiteFullySupported"), "greenhouse": "Greenhouse", "lever": "Lever", "ashby": "Ashby", "smartrecruiters": "SmartRecruiters", "workday": "Workday",
-              "page": T("server.employers.careersPageReadBy"), "feed": T("server.employers.jobSiteFeedRss")}
+              "page": T("server.employers.careersPageReadBy"), "feed": T("server.employers.jobSiteFeedRss"),
+              "eightfold": "Eightfold", "oracle": "Oracle Cloud HCM"}
 FEED_URL = re.compile(r"(/jobsrss/?|/rss/?|/feed/?|\.rss|\.atom|[?&](format|display)=rss|rss--|job-?feed|rssfeed)([?#]|$)", re.I)
 
 
@@ -43,7 +44,18 @@ def detect(url: str) -> dict[str, Any]:
         if (host == h or host.endswith("." + h)) and (not p or path.startswith(p)):
             return {"kind": "builtin", "ref": {"key": key}}
     if host in ("boards.greenhouse.io", "job-boards.greenhouse.io", "boards.eu.greenhouse.io", "job-boards.eu.greenhouse.io") and parts:
-        return {"kind": "greenhouse", "ref": {"board": parts[1] if parts[0] == "embed" and len(parts) > 1 else parts[0]}}
+        if parts[0] == "embed":
+            boards = parse_qs(u.query, keep_blank_values=True).get("for", [])
+            if len(boards) != 1 or not re.fullmatch(r"[A-Za-z0-9_-]+", boards[0]):
+                return {"kind": "page", "ref": {}}
+            return {"kind": "greenhouse", "ref": {"board": boards[0]}}
+        return {"kind": "greenhouse", "ref": {"board": parts[0]}}
+    if re.fullmatch(r"[a-z0-9-]+\.eightfold\.ai", host) and parts and parts[0] in ("careers", "jobs"):
+        return {"kind": "eightfold", "ref": {"host": host}}
+    if host.endswith(".oraclecloud.com") and "sites" in parts:
+        pos = parts.index("sites") + 1
+        if pos < len(parts) and re.fullmatch(r"[a-zA-Z0-9_-]+", parts[pos]):
+            return {"kind": "oracle", "ref": {"host": host, "site": parts[pos]}}
     if host == "jobs.lever.co" and parts:
         return {"kind": "lever", "ref": {"company": parts[0]}}
     if host == "jobs.ashbyhq.com" and parts:
@@ -100,36 +112,46 @@ def save(rows: list[dict[str, Any]]) -> None:
 
 
 def add(name: str, url: str, *, priority: bool = True) -> dict[str, Any]:
+    from . import careers
+
+    with careers.edit() as (s, rows):
+        row = _new(rows, name, url, priority)
+        rows.append(row)
+        careers.initialize(s, row, added=True)
+        return row
+
+
+def _new(rows: list, name: str, url: str, priority: bool) -> dict[str, Any]:
+    from .sources.careers_access import _public_link
+
     name, url = name.strip(), url.strip()
     if url and "//" not in url:
         url = "https://" + url
-    if not url or not urlparse(url).netloc:
+    if not _public_link("", url):
         raise ValueError(T("server.employers.enterTheUrlOf"))
     d = detect(url)
     if not name:
         name = BUILTIN_NAMES.get(d["ref"].get("key", ""), "") or next(iter(d["ref"].values()), "") if d["kind"] != "page" else ""
         name = str(name or urlparse(url).netloc.removeprefix("www.").split(".")[0]).replace("-", " ").title()
-    rows = listing()
     for r in rows:
         if r["kind"] == d["kind"] and (r["ref"].get("url") == d["ref"].get("url") if d["kind"] == "feed" else r["ref"] == d["ref"]) and (d["kind"] != "page" or r["url"] == url):
             raise ValueError(T("server.employers.isAlreadyOnThe", p0=r['name']))
     if d["kind"] == "feed":   # how this board writes its titles, when the catalog knows it
         d["ref"]["style"] = next((r.get("style", "employer: title") for r in _catalog_rows() if r["url"] == url), "employer: title")
     row = {"id": _id(name, url), "name": name, "url": url, "kind": d["kind"], "ref": d["ref"], "priority": bool(priority), "enabled": True}
-    save([*rows, row])
     return row
 
 
 def update(emp_id: str, **changes: Any) -> None:
-    rows = listing()
-    for r in rows:
-        if r["id"] == emp_id:
-            r.update({k: v for k, v in changes.items() if k in ("name", "priority", "enabled")})
-    save(rows)
+    from . import careers
+
+    careers.change(emp_id, changes)
 
 
-def remove(emp_id: str) -> None:
-    save([r for r in listing() if r["id"] != emp_id])
+def remove(emp_id: str, revision: str | None = None) -> None:
+    from . import careers
+
+    careers.change(emp_id, {"revision": revision}, remove=True)
 
 
 def source_of(e: dict[str, Any]) -> tuple[str, str | None]:
@@ -142,6 +164,8 @@ def source_of(e: dict[str, Any]) -> tuple[str, str | None]:
         return ref["key"], None
     if k == "workday":
         return "workday", ref["host"].split(".myworkday")[0]
+    if k == "oracle":
+        return k, ref["host"] + "/" + ref["site"]
     if k in ("page", "feed"):
         return k, e["id"]
     return k, next(iter(ref.values()))
@@ -153,6 +177,12 @@ def rows_for(e: dict[str, Any], terms: list[str], keep: Callable[..., bool]) -> 
     k, ref = e["kind"], e["ref"]
     if k == "builtin":
         return bigtech.scan(ref["key"], terms, keep)
+    if k == "eightfold":
+        from .sources.careers_readers import eightfold
+        return eightfold(e, terms, keep)
+    if k == "oracle":
+        from .sources.careers_readers import oracle
+        return oracle(e, keep)
     if k == "greenhouse":
         return public.greenhouse(ref["board"])
     if k == "lever":
@@ -184,58 +214,47 @@ BOARD_PAGES = "sources:workday"      # (the browser's record for the boards' pag
 
 def read_in_browser(boards: list[dict[str, Any]], terms: list[str], keep: Callable[..., bool]) -> list[tuple[list[dict[str, Any]] | None, dict[str, Any], BaseException | None]]:
     """Workday boards whose service refused the program's requests, read through their own pages in the program's
-    browser instead - one after the other, in one browser. (rows, intake stats, error) for each board, in order.
+    browser instead - each in a fresh public context. (rows, intake stats, error) for each board, in order.
 
     A page that shows a check while the browser is hidden is opened once more in a window (it opens and closes by
     itself); a check there too, or a 429 from the page, ends the turn of the boards that are left."""
     from . import browser, intake
     from .sources import public
 
-    def each(page: Any) -> list[tuple[list[dict[str, Any]] | None, dict[str, Any], BaseException | None]]:
-        out: list[tuple[list[dict[str, Any]] | None, dict[str, Any], BaseException | None]] = []
-        stop: BaseException | None = None
-        for e in boards:
-            stats: dict[str, Any] = {}
-            if stop is not None:
-                out.append((None, stats, stop))
-                continue
-            host, tenant, site, search = workday_board(e) or ("", "", "", "")
-            try:
-                if search is None:      # (by the applicant's search terms, each once)
-                    seen: set[str] = set()
-                    rows = []
-                    for q in terms:
-                        for r in public.workday_in_page(page, host, tenant, site, search=q, limit=200, keep=keep, company=e.get("name", "")):
-                            if r["source_id"] not in seen:
-                                seen.add(r["source_id"])
-                                rows.append({**r, "source": e["ref"]["key"], "company": e.get("name") or r.get("company", "")})
-                else:
-                    rows = list(public.workday_in_page(page, host, tenant, site, search=search, keep=keep, company=e.get("name", "")))
-                out.append((list(intake.apply(iter(rows), stats)), stats, None))
-            except public.Challenged:
-                raise
-            except (public.Resting, public.Refused) as err:
-                stop = err
-                out.append((None, stats, err))
-            except Exception as err:  # noqa: BLE001 - reported for this board; the others are still read
-                out.append((None, stats, err))
-        return out
+    def read(e: dict[str, Any]) -> list[dict[str, Any]]:
+        host, tenant, site, search = workday_board(e) or ("", "", "", "")
+        routes = public._workday_routes(host, tenant, site)
+        with browser.open_page(BOARD_PAGES, url=f"https://{host}/en-US/{site}", operation="scan",
+                               public_only=True, _public_routes=routes) as page:
+            if search is not None:
+                return list(public.workday_in_page(page, host, tenant, site, search=search, keep=keep, company=e.get("name", "")))
+            seen: set[str] = set()
+            rows = []
+            for q in terms:
+                for r in public.workday_in_page(page, host, tenant, site, search=q, limit=200, keep=keep, company=e.get("name", "")):
+                    if r["source_id"] not in seen:
+                        seen.add(r["source_id"])
+                        rows.append({**r, "source": e["ref"]["key"], "company": e.get("name") or r.get("company", "")})
+            return rows
 
-    if not boards:
-        return []
-    first = workday_board(boards[0]) or ("", "", "", "")
-    url = f"https://{first[0]}/"
-    try:
-        with browser.open_page(BOARD_PAGES, url=url, operation="scan") as page:
-            return each(page)
-    except public.Challenged as err:
-        if not browser.needs_window(BOARD_PAGES):      # (a window did not help either)
-            return [(None, {}, err) for _ in boards]
-    try:
-        with browser.open_page(BOARD_PAGES, url=url, operation="scan") as page:
-            return each(page)
-    except public.Challenged as err:
-        return [(None, {}, err) for _ in boards]
+    out: list[tuple[list[dict[str, Any]] | None, dict[str, Any], BaseException | None]] = []
+    for e in boards:
+        stats: dict[str, Any] = {}
+        try:
+            try:
+                rows = read(e)
+            except public.Challenged:
+                if not browser.needs_window(BOARD_PAGES):
+                    raise
+                rows = read(e)
+            stats["_filtered"] = []
+            out.append((list(intake.apply(iter(rows), stats, getattr(keep, "rules", None))), stats, None))
+        except (public.Resting, public.Refused) as err:
+            out.extend((None, {}, err) for _ in boards[len(out):])
+            break
+        except Exception as err:  # noqa: BLE001 - reported for this board; the others are still read
+            out.append((None, stats, err))
+    return out
 
 
 def priority_names() -> set[str]:

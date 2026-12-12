@@ -136,16 +136,101 @@ def quiet_now(at: Any = None) -> bool:
     return start <= now_m < end if start < end else (now_m >= start or now_m < end)
 
 
+def career_summary(status, results):
+    """Only aggregate counts and a closed vocabulary can leave the machine."""
+    from .say import join
+
+    labels = {"failed": T("server.careers.failed"), "partial": T("server.careers.partial"),
+              "succeeded": T("server.careers.succeeded"), "empty": T("server.careers.empty"),
+              "matched": T("server.careers.matched"), "unmatched": T("server.careers.unmatched"),
+              "unrecognized": T("server.careers.unrecognized"), "restricted": T("server.careers.restricted"),
+              "timeout": T("server.careers.timeout")}
+    outcomes = dict.fromkeys([status, *(r["outcome"] for r in results)])
+    return T("server.careers.summary", p0=sum(r.get("count", 0) for r in results),
+             p1=sum(r.get("matched", 0) for r in results),
+             p2=join(" · ", [labels[k] for k in outcomes if k in labels]))
+
+
+def _current_preview(s, ref, preferences):
+    from .careers import _preference_key
+    from .models import CareerBatch, CareerFollow
+
+    parts = ref.split(":")
+    if len(parts) != 5:
+        return None
+    _, generation, revision, key, batch_id = parts
+    if key != _preference_key(generation, preferences):
+        return None
+    batch = s.get(CareerBatch, int(batch_id))
+    if not batch or batch.generation != generation or batch.revision != revision:
+        return None
+    if not s.query(CareerFollow).filter_by(generation=generation, revision=revision).first():
+        return None
+    newer = s.query(CareerBatch).filter_by(generation=generation, operation="preview").filter(
+        CareerBatch.id > batch.id)
+    if batch.site_id:
+        newer = newer.filter((CareerBatch.site_id == batch.site_id) | CareerBatch.site_id.is_(None))
+    return None if newer.first() else batch
+
+
+def flush_careers(at: Any = None) -> int:
+    """Claim each local summary once, respecting channel preferences even after quiet hours."""
+    from sqlalchemy import text
+    from . import careers, i18n
+
+    if quiet_now(at):
+        return 0
+    with db.session() as s:
+        s.execute(text("BEGIN IMMEDIATE"))
+        rows = [(n.id, n.ref) for n in s.query(Notification).filter(
+            Notification.held == 1, Notification.ref.startswith("career:"))]
+        if rows:
+            s.query(Notification).filter(Notification.id.in_([r[0] for r in rows])).update({"held": 0})
+    if rows and db.get_setting("notify.task_result"):
+        try:
+            channels = _channels()
+        except Exception:
+            log.warning("Could not resolve career notification channels")
+            with db.session() as s:
+                s.query(Notification).filter(Notification.ref.in_([ref for _, ref in rows])).update(
+                    {"error": i18n.tr(T("server.careers.deliveryFailed"))})
+            return len(rows)
+        for ch in channels:
+            if not _wants(ch, "task_result", "") or not db.get_setting("notify.task_result"):
+                continue
+            preferences = careers._preferences()
+            with db.session() as s:
+                current = [(i, ref, batch) for i, ref in rows if (batch := _current_preview(s, ref, preferences))]
+            if current:
+                # Never forward stored local text, even when a quiet-hours summary is due.
+                payload = career_summary(
+                    "failed" if all(b.status == "failed" for _, _, b in current) else
+                    "partial" if any(b.status != "succeeded" for _, _, b in current) else "succeeded",
+                    [result for _, _, b in current for result in b.results])
+                try:
+                    ch.send(i18n.tr(payload))
+                except Exception:
+                    log.warning("Career summary delivery failed")
+                    update = {"error": i18n.tr(T("server.careers.deliveryFailed"))}
+                else:
+                    update = {"sent": 1}
+                with db.session() as s:
+                    s.query(Notification).filter(Notification.ref.in_([ref for _, ref, _ in current])).update(update)
+    return len(rows)
+
+
 def flush_held(at: Any = None) -> int:
     """The quiet hours are over: what was kept back goes out, as one message (not a burst of them at eight in the morning)."""
     if quiet_now(at):
         return 0
     from . import i18n
 
+    careers_count = flush_careers(at)
     with db.session() as s:
-        rows = [(n.id, n.text) for n in s.query(Notification).filter_by(held=1).order_by(Notification.id)]
+        rows = [(n.id, n.text) for n in s.query(Notification).filter(
+            Notification.held == 1, ~Notification.ref.startswith("career:")).order_by(Notification.id)]
     if not rows:
-        return 0
+        return careers_count
     head = i18n.tr(T("server.notify.noticeSFromThe", p0=len(rows)))
     parts, size = [], len(head)
     for _, text in rows:
@@ -166,7 +251,7 @@ def flush_held(at: Any = None) -> int:
     with db.session() as s:
         for n in s.query(Notification).filter(Notification.id.in_([i for i, _ in rows])):
             n.held, n.sent, n.error = 0, int(sent), err
-    return len(rows)
+    return len(rows) + careers_count
 
 
 def send(category: str, card: Card | str, *, ref: str = "", path: str = "", tag: str = "", through_quiet: bool = False, todo_id: int | None = None) -> bool:

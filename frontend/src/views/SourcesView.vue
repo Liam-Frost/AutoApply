@@ -93,6 +93,8 @@ function lastOf(r) {
       <DataTable :columns="COLUMNS" :rows="rep.sources" row-key="name" density="standard" clickable :expanded-key="open" :label="$t('sources.whatEachSourceGave')"
                  :row-class="(r) => (more(r) ? null : 'src-plain')" @row="toggle">
         <template #cell-source="{ row }">
+          <span v-if="row.decline || row.partial" class="tag">{{ $t(row.partial ? 'careers.partial' : 'careers.decline') }}</span>
+          <span v-if="['model', 'rule', 'structured'].includes(row.method)" class="t-meta">{{ $t('careers.' + row.method) }}</span>
           <EntityCell :primary="row.name === 'pdportal' ? row.label : row.name" :secondary="row.name === 'pdportal' ? '' : row.label">
             <template v-if="row.priority" #after><span v-tip="$t('sources.priority')" class="mark prio" role="img" :aria-label="$t('sources.priority')"><Icon name="star" /></span></template>
           </EntityCell>

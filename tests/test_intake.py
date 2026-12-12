@@ -86,9 +86,8 @@ def test_pdportal_import_endpoint(app_env):
         assert s.query(Job).count() == 2  # bare ids never create rows
 
 
-def test_one_opening_listed_twice_by_one_source_with_the_same_description_is_one_posting(app_env):
-    """An employer's site listed one opening under two numbers - same title, same place, the description word for word
-    the same: both were taken for postings of their own and both were applied for."""
+def test_identical_copy_with_different_numbers_stays_separate_and_blocks_repeat_applications(app_env):
+    """Shared copy can indicate a repost or two openings. Keep both numbers and prevent a second application."""
     from autoapply import db, discover
     from autoapply.models import Job
 
@@ -103,8 +102,18 @@ def test_one_opening_listed_twice_by_one_source_with_the_same_description_is_one
                   apply_url="https://www.amazon.jobs/en/jobs/10000003/x", jd_text=text))
         s.add(Job(source="amazon", source_id="10000004", company="Amazon", title="Software Engineering Intern", location="San Francisco, California, USA", status="new", online=1,
                   apply_url="https://www.amazon.jobs/en/jobs/10000004/x", jd_text=text + "This team works on payments."))
-    assert discover.link_duplicates() == 1
+    assert discover.link_duplicates() == 0
     with db.session() as s:
         rows = {j.source_id: j for j in s.query(Job)}
-        assert rows["10000002"].duplicate_of == rows["10000001"].id
+        first, second = rows["10000001"], rows["10000002"]
+        assert first.duplicate_of is None and second.duplicate_of is None
+        assert first.career_pairs == {str(second.id): "possible"}
+        assert second.career_pairs == {str(first.id): "possible"}
         assert rows["10000003"].duplicate_of is None and rows["10000004"].duplicate_of is None
+        assert not rows["10000003"].career_pairs and not rows["10000004"].career_pairs
+        from autoapply.models import Application
+        s.add(Application(job_id=first.id, status="submitted"))
+        second_id = second.id
+    assert discover.link_duplicates() == 0
+    from autoapply import careers
+    assert careers.blocked(second_id)

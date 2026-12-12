@@ -12,6 +12,19 @@ from .models import Application, Task
 from .tasks import asked_again, enqueue, handler
 
 
+@handler("career_recheck")
+def _recheck(t: Task) -> dict[str, Any]:
+    from . import careers_review
+    return careers_review.execute(t)
+
+
+@handler("careers")
+def _careers(t: Task) -> dict[str, Any]:
+    from . import careers
+
+    return careers.execute(t.id, attempt=t.attempts)
+
+
 @handler("discover")
 def _discover(t: Task) -> dict[str, Any]:
     return discover.run()

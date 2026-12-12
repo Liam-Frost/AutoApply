@@ -7,6 +7,25 @@ A derived view of every decision log and ADR. The source column says where the f
 
 | ID | Date | Tier | Status | By | Reviewed | Decision | Source |
 |---|---|---|---|---|---|---|---|
+| D-20261213-careers-amazon | 2026-12-13 | C | active | human | true | 相同正文与不同招聘编号 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261213-careers-evidence | 2026-12-13 | B | active | agent | false | 复核边界与重复申请保护 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261213-careers-learn | 2026-12-13 | B | active | agent | false | 普通网页规则及自有域名 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261213-careers-notify | 2026-12-13 | B | active | agent | false | 试读资格和通知认领 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261213-careers-oracle-assets | 2026-12-13 | B | active | agent | false | Oracle 公开页面静态资源 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261213-careers-owner | 2026-12-13 | B | active | agent | false | 平台归属与列表补充证据 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261213-careers-retention | 2026-12-13 | B | active | agent | false | 试读翻页与请求重放 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261213-careers-routing | 2026-12-13 | B | active | agent | false | 读取入口与最后一次完整结果 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261213-careers-snapshot | 2026-12-13 | B | active | agent | false | 扫描、复核和申请时的身份检查 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261212-careers-acceptance | 2026-12-12 | C | active | human | true | 90% 识别率的分母和多系统成功条件是什么？如何判定规则复用、改版恢复和两家旧来源迁移达到验收要求？ | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261212-careers-access | 2026-12-12 | C | active | human | true | 官网跳到第三方时，哪些证据足以确认雇主归属并允许自动访问？Oracle 缺少公开接口时，公开页面读取能否计为达标？ | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261212-careers-api | 2026-12-12 | C | active | human | true | 站点确认、启停、重新识别与试读历史如何扩展现有雇主公共接口？ | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261212-careers-batches | 2026-12-12 | B | active | agent | false | 关注批次和任务同事务登记 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261212-careers-closure | 2026-12-12 | C | active | human | true | 下线前核实覆盖哪些来源？多来源结果冲突、访问受限或无法确认时，岗位应显示什么状态？ | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261212-careers-identity | 2026-12-12 | C | active | human | true | 同一雇主下是否要求各系统可单独停用、同一岗位只展示一次？重新识别换源后，旧岗位与申请按什么条件认作同一条？ | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261212-careers-job-review | 2026-12-12 | C | active | human | true | 岗位状态复核与疑似重复判定的公共接口 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261212-careers-preview | 2026-12-12 | C | active | human | true | 试读历史保留哪些岗位信息、保留多久、取消关注后如何处理？哪些内容可通过已配置的外部通知发送？ | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261212-careers-probe | 2026-12-12 | B | active | agent | false | 静态探测先于动态页面读取 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261212-careers-read-budget | 2026-12-12 | B | active | agent | false | 公开页面访问与试读预算 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261208-characterise-on-late-placement | 2026-12-08 | B | active | agent | true | 事后归属的邮件（手动挂、`rematch_unplaced`、网站查到）在改状态、记轮次之前按所属申请定性；不调用模型，只用收据规则 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
 | D-20261208-latest-message-for-keys | 2026-12-08 | B | active | agent | true | 编号、职位名和模型引文只按最新一封（引用的旧信截掉）核对；事实里的编号也只保留最新一封里有的 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
 | D-20261208-replay-sent-threads-in-time | 2026-12-08 | B | active | agent | true | 回放中程序自己发出的信的会话，到了发出时间才加入案卷 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
@@ -45,4 +64,6 @@ A derived view of every decision log and ADR. The source column says where the f
 
 | ID | Status | Title | Summary | File |
 |---|---|---|---|---|
-| — | | No ADRs yet | | |
+| ADR-0001 | accepted | 关注雇主的站点、岗位与试读记录 | 分站管理已核实的公开入口，按岗位证据聚合状态，试读记录与正式岗位隔离。 | docs/adr/ADR-0001-careers-sources.md |
+| ADR-0002 | accepted | 关注雇主的站点修改与后台任务接口 | 保留已有雇主接口，独立处理站点修改、重新识别、试读与历史查询。 | docs/adr/ADR-0002-careers-api.md |
+| ADR-0003 | accepted | 分开处理岗位核实与人工重复判定 | 保留岗位编辑，另行处理证据复核和重复判定。 | docs/adr/ADR-0003-careers-review.md |

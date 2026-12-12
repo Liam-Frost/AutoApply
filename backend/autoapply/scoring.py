@@ -107,7 +107,7 @@ def score_job(job_id: int) -> dict[str, Any] | None:
     _whole_text(job_id)
     with db.session() as s:
         j = s.get(Job, job_id)
-        if j is None or len((j.jd_text or "").strip()) < 200:
+        if j is None or j.review_reason or len((j.jd_text or "").strip()) < 200:
             return None  # no description: stay unscored rather than score from the title
         partial = j.jd_partial or ""
         note = fulltext.partial_note(partial)
@@ -120,6 +120,8 @@ def score_job(job_id: int) -> dict[str, Any] | None:
     out["reason"] = _said_partial(out["reason"], partial)
     with db.session() as s:
         j = s.get(Job, job_id)
+        if j is None or j.review_reason:
+            return None
         j.score = 0.0 if out["excluded"] else float(out["score"])
         j.score_reason = out["reason"]
         j.exclusion = out["exclusion_rule"] if out["excluded"] else ""
@@ -128,7 +130,7 @@ def score_job(job_id: int) -> dict[str, Any] | None:
         j.brief = out.get("brief") or j.brief
         j.term = j.term or out["term"]
         j.months = j.months or out["months"]
-        if j.application is None:
+        if j.application is None and not j.review_reason:
             j.status = "skipped" if out["excluded"] else "scored"
     return out
 
@@ -166,7 +168,7 @@ def set_aside_by_rule(ids: list[int]) -> list[int]:
         for jid in ids:
             j = s.get(Job, jid)
             why = intake.not_for_me(j.jd_text or "", mine) if j is not None else ""
-            if why and j.application is None:
+            if why and j.application is None and not j.review_reason:
                 j.status, j.score, j.exclusion, j.score_reason = "skipped", 0.0, why, T("server.scoring.thePostingSaysWhich")
             else:
                 left.append(jid)
@@ -198,7 +200,7 @@ def score_pending(limit: int | None = None) -> dict[str, int]:
     limit = limit or int(db.get_setting("scoring.max_per_run") or 60)
     with db.session() as s:
         # only postings that can be scored (a description to read) and are not another listing of the same job
-        rows = s.query(Job).filter(Job.status == "new", Job.online == 1, Job.duplicate_of.is_(None)).order_by(Job.id.desc()).all()
+        rows = s.query(Job).filter(Job.status == "new", Job.online == 1, Job.review_reason.is_(None), Job.duplicate_of.is_(None)).order_by(Job.id.desc()).all()
         short = [j.id for j in rows if len((j.jd_text or "").strip()) < 200 and j.jd_partial == "summary"]
     # A summary too short to score has its own page read first - before the places of this run are given out, so that
     # one whose page cannot be read takes none of them, now or at the next run (it is tried again after some hours,
@@ -215,7 +217,7 @@ def score_pending(limit: int | None = None) -> dict[str, int]:
         tried += 1
         _whole_text(jid)
     with db.session() as s:
-        rows = s.query(Job).filter(Job.status == "new", Job.online == 1, Job.duplicate_of.is_(None)).order_by(Job.id.desc()).all()
+        rows = s.query(Job).filter(Job.status == "new", Job.online == 1, Job.review_reason.is_(None), Job.duplicate_of.is_(None)).order_by(Job.id.desc()).all()
         able = [j.id for j in rows if len((j.jd_text or "").strip()) >= 200]
     left = set_aside_by_rule(able)
     by_rule = len(able) - len(left)
@@ -305,7 +307,7 @@ def _start_best(limit: int, fresh: set[int] | frozenset[int] = frozenset()) -> i
     """Start drafts for the best postings that qualify, at most ``limit`` of them: scored, open, with no application, at
     the score at which a draft is prepared - highest score first. ``fresh``: postings scored just now; they qualify
     whatever their source (a posting of the school portal gets its draft when it is scored, not later by the clock)."""
-    from . import tasks
+    from . import careers_review, tasks
     from .models import Task
 
     if limit <= 0 or knowledge.blank():     # (no drafts are started for an applicant nothing is known about)
@@ -314,13 +316,16 @@ def _start_best(limit: int, fresh: set[int] | frozenset[int] = frozenset()) -> i
     todo: list[tuple[int, str]] = []
     with db.session() as s:
         busy = {t.ref for t in s.query(Task).filter(Task.kind == "apply", Task.status.in_(("queued", "running", "waiting_human", "held")))}
-        rows = (s.query(Job).filter(Job.status == "scored", Job.online == 1, Job.duplicate_of.is_(None), Job.archived_at.is_(None), Job.score.isnot(None))
+        rows = (s.query(Job).filter(Job.status == "scored", Job.online == 1, Job.review_reason.is_(None), Job.duplicate_of.is_(None), Job.archived_at.is_(None), Job.score.isnot(None))
                 .order_by(Job.score.desc(), Job.id.desc()).all())
         for j in rows:
             if j.application is not None or j.exclusion or not j.apply_url or (j.source == "pdportal" and j.id not in fresh) or f"job:{j.id}" in busy:
                 continue
+            if careers_review.blocked(s, j) or any(f"job:{other}" in busy for other in careers_review.possible(j)):
+                continue
             if j.score >= line(j.company, j.source):
                 j.status = "queued"
+                busy.add(f"job:{j.id}")
                 todo.append((j.id, j.deadline or ""))
                 if len(todo) >= limit:
                     break
@@ -332,5 +337,5 @@ def _start_best(limit: int, fresh: set[int] | frozenset[int] = frozenset()) -> i
 def unscored_count() -> int:
     """Postings that could be scored and have not been."""
     with db.session() as s:
-        return sum(1 for j in s.query(Job).filter(Job.status == "new", Job.online == 1, Job.duplicate_of.is_(None), Job.archived_at.is_(None))
+        return sum(1 for j in s.query(Job).filter(Job.status == "new", Job.online == 1, Job.review_reason.is_(None), Job.duplicate_of.is_(None), Job.archived_at.is_(None))
                    if len((j.jd_text or "").strip()) >= 200)

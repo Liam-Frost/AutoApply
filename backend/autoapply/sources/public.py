@@ -6,7 +6,8 @@ from ..say import say as T
 
 import html
 import re
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
+from urllib.parse import unquote, urlsplit
 
 import httpx
 
@@ -227,6 +228,13 @@ def _send(c: httpx.Client, method: str, url: str, *, gap: float = 0.5, **kw: Any
     return r
 
 
+def _workday_base(host: str, tenant: str, site: str) -> str:
+    board = re.fullmatch(r"([a-z0-9-]+)\.wd\d+\.myworkday(?:jobs|site)\.com", host)
+    if not board or board[1] != tenant or not re.fullmatch(r"[A-Za-z0-9_-]+", site):
+        raise ValueError("Unconfirmed Workday board")
+    return f"/wday/cxs/{tenant}/{site}"
+
+
 def workday(host: str, tenant: str, site: str, *, search: str = "", limit: int = 200, keep=lambda *a: True, company: str = "") -> Iterator[dict[str, Any]]:  # noqa: ANN001
     """Workday candidate-experience JSON API (the same one the careers page calls).
 
@@ -234,7 +242,7 @@ def workday(host: str, tenant: str, site: str, *, search: str = "", limit: int =
     for postings that are new here and that the intake rules would keep - a posting already in the library (with its
     description) is only marked as still online. A scan used to fetch all two hundred descriptions every time, back to
     back, and sites answered 429."""
-    base = f"https://{host}/wday/cxs/{tenant}/{site}"
+    base = f"https://{host}" + _workday_base(host, tenant, site)
     hdr = {**UA, "Accept": "application/json", "Content-Type": "application/json"}
     with httpx.Client(timeout=60, headers=hdr) as c:
         def listing(body: dict[str, Any]) -> dict[str, Any]:
@@ -265,6 +273,9 @@ def _workday_rows(listing: Any, detail: Any, host: str, tenant: str, site: str, 
             break
         for p in posts:
             path = p.get("externalPath", "")
+            if (not path.startswith("/job/") or re.search(r"[\\?#]", unquote(path))
+                    or any(part in {".", ".."} for part in unquote(path).split("/"))):
+                raise ValueError("Unconfirmed Workday job path")
             tail = path.rsplit("_", 1)[-1]
             ids = [f"{tenant}:{x}" for x in (*(str(b) for b in p.get("bulletFields") or []), tail, re.sub(r"-\d+$", "", tail)) if x]
             row = {"source": "workday", "title": p.get("title", ""), "location": p.get("locationsText", ""),
@@ -310,10 +321,60 @@ def challenged(page: Any) -> bool:
         return False
 
 
+def _workday_routes(host: str, tenant: str, site: str) -> Callable:
+    """Scope a fresh browser context to one board before its first navigation."""
+    from .careers_access import _public_link
+
+    base = _workday_base(host, tenant, site)
+
+    def allowed(request, url):
+        if not _public_link("", url) or urlsplit(url).netloc != host:
+            return False
+        if request.method in ("GET", "HEAD"):
+            return True
+        if request.method != "POST" or url != f"https://{host}{base}/jobs":
+            return False
+        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+            return False
+        try:
+            body = request.post_data_json
+        except Exception:
+            return False
+        return (isinstance(body, dict) and set(body) == {"appliedFacets", "limit", "offset", "searchText"}
+                and body["appliedFacets"] == {} and type(body["offset"]) is int and body["offset"] >= 0
+                and type(body["limit"]) is int and 0 < body["limit"] <= 20 and isinstance(body["searchText"], str))
+
+    def route_request(route):
+        request = route.request
+        current = request.url
+        for _ in range(6):
+            if not current or not allowed(request, current):
+                break
+            try:
+                response = route.fetch(url=current, max_redirects=0, timeout=15000)
+            except Exception:
+                break
+            if not (300 <= response.status < 400 and response.headers.get("location")):
+                route.fulfill(response=response)
+                return
+            # Never replay a query body at another endpoint or let Chromium follow an unchecked hop.
+            if request.method == "POST":
+                break
+            current = _public_link(current, response.headers["location"])
+        route.abort()
+
+    def install(context):
+        context.route("**/*", route_request)
+        context.route_web_socket("**/*", lambda ws: ws.close())
+
+    return install
+
+
 def workday_in_page(page: Any, host: str, tenant: str, site: str, *, search: str = "", limit: int = 200, keep=lambda *a: True, company: str = "") -> Iterator[dict[str, Any]]:  # noqa: ANN001
     """A Workday board read through its own page in the program's browser (see above); the same rows as ``workday``."""
     from urllib.parse import quote
 
+    base = _workday_base(host, tenant, site)
     who = service(host)
     page.goto(f"https://{host}/en-US/{site}" + (f"?q={quote(search)}" if search else ""), wait_until="domcontentloaded", timeout=60000)
     for _ in range(20):           # (a check that passes by itself is given the time it takes)
@@ -322,7 +383,6 @@ def workday_in_page(page: Any, host: str, tenant: str, site: str, *, search: str
         page.wait_for_timeout(1000)
     else:
         raise Challenged(f"{who} shows a check only a person can answer, also in the browser")
-    base = f"/wday/cxs/{tenant}/{site}"
 
     def ask(method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any] | None:
         page.wait_for_timeout(PAGE_GAP_MS)
@@ -447,8 +507,13 @@ def split_title(title: str, style: str) -> tuple[str, str]:
 def feed(url: str, board: str, scope: str, style: str = "employer: title") -> Iterator[dict[str, Any]]:
     from urllib.parse import urlparse
 
-    with httpx.Client(timeout=40, follow_redirects=True, headers={**UA, "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*"}) as c:
+    with httpx.Client(timeout=40, follow_redirects=False, headers={**UA, "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*"}) as c:
         r = c.get(url)
+        for _ in range(5):
+            redirect = getattr(r, "next_request", None)
+            if not redirect or redirect.url.host != urlparse(url).hostname or redirect.url.scheme != "https":
+                break
+            r = c.get(redirect.url)
         r.raise_for_status()
     body = r.text.lstrip()
     if not re.match(r"<\?xml|<rss|<feed|<rdf", body[:300], re.I):

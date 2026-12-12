@@ -127,7 +127,7 @@ def enqueue(kind: str, *, ref: str = "", payload: dict[str, Any] | None = None, 
 # A fourth is preparation for a hiring round (prep/): researching it, writing material, evaluating a practice answer,
 # drafting a debrief - writing and reading the web, never an application's form. One at a time as well; it never takes
 # a forms slot and is never counted among the applications being worked.
-BACKGROUND = ("discover", "score", "mail")
+BACKGROUND = ("discover", "score", "mail", "careers", "career_recheck")
 DESK = ("profile_init", "cover_letter", "mail_reply")
 PREPARATION = ("prep_research", "prep_generate", "prep_evaluate", "prep_reflect")
 LANES = ("forms", "background", "desk", "preparation")

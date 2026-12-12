@@ -15,7 +15,7 @@ import threading
 
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from playwright.sync_api import BrowserContext, Page, sync_playwright
 
@@ -460,7 +460,8 @@ def idle(page: Any, seconds: float) -> None:
 
 @contextmanager
 def open_page(tenant_key: str | None = None, *, headless: bool = True, downloads: Path | None = None,
-              url: str = "", operation: str = "apply", backend: str | None = None) -> Iterator[Page]:
+              url: str = "", operation: str = "apply", backend: str | None = None, public_only: bool = False,
+              _public_routes: Callable[[BrowserContext], None] | None = None) -> Iterator[Page]:
     """Yield a page in a fresh context, restoring the tenant's saved session if any.
 
     headless=False asks for a window a person can see and use. Where there is a screen that is a browser window on
@@ -472,7 +473,8 @@ def open_page(tenant_key: str | None = None, *, headless: bool = True, downloads
 
     for_person = not headless          # as asked for, before a site that refuses the hidden window changes it
 
-    selected = browser_policy.select(tenant_key, url, operation, backend)
+    public_only = public_only or _public_routes is not None
+    selected = browser_policy.select(tenant_key, url, operation, "playwright" if public_only else backend)
     from . import metering
     metering.stage(f"browser:{selected.backend} ({selected.reason})")
     logging.getLogger("autoapply.browser").info("Browser backend %s (%s)", selected.backend, selected.reason)
@@ -541,7 +543,7 @@ def open_page(tenant_key: str | None = None, *, headless: bool = True, downloads
             place.__exit__(None, None, None)
             raise
         try:
-            state = with_identities(load_state(tenant_key) if tenant_key else None, tenant_key, "playwright")
+            state = None if public_only else with_identities(load_state(tenant_key) if tenant_key else None, tenant_key, "playwright")
             # The page is as large as its window wherever there is one - on a virtual screen (as large as that screen),
             # and on this computer's screen, where the window is the person's to size. A page of a fixed size there did
             # not follow the window: with the screen scaled (150%), 1366 x 900 was larger than the screen, and a site's
@@ -549,7 +551,11 @@ def open_page(tenant_key: str | None = None, *, headless: bool = True, downloads
             # changed nothing (2026-11-24). Hidden pages, and the pictures sent to the web page, keep a size of their own.
             size: dict[str, Any] = ({"no_viewport": True} if place.env or on_this_screen
                                     else {"viewport": remote.VIEWPORT if shown_remotely else {"width": 1366, "height": 900}})
+            if public_only:
+                size["service_workers"] = "block"
             ctx = browser.new_context(storage_state=state, locale="en-US", accept_downloads=bool(downloads), **size)
+            if _public_routes is not None:
+                _public_routes(ctx)
             ctx.set_default_timeout(15000)
             ctx.set_default_navigation_timeout(75000)  # large career sites take 30-45 s to load over a slow link; 15 s gave up on them
             page = ctx.new_page()

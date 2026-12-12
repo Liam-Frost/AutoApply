@@ -26,13 +26,13 @@ import { daysUntil, deadlineLabel, isPast, keepVisible, parseDeadline } from '..
 import { renderMarkdown } from '../md'
 import { fromQuery, sameQuery, toQuery } from '../urlstate'
 import { ask, persona, run, toast } from '../ui'
-import { dateOf, dateTimeOf, dayText } from '../i18n/format'
+import { asDate, dateOf, dateTimeOf, dayText } from '../i18n/format'
 import { dirLabel, filterOptions, under } from '../directions'
 
 const route = useRoute()
 const router = useRouter()
 const jobs = ref([])
-const GROUPS = ['todo', 'started', 'skip', 'closed', 'archived']
+const GROUPS = ['todo', 'pending', 'started', 'skip', 'closed', 'archived']
 const group = ref('todo')
 const sortKey = ref('score')
 const sortDir = ref(-1)
@@ -63,7 +63,8 @@ const behind = computed(() => ['term', 'channel'].filter((k) => f[k]).length + (
 const activeFilters = computed(() => ['q', 'direction', 'deadline'].filter((k) => f[k]).length + behind.value)
 function clearFilters() { Object.assign(f, F0) }
 
-const inScope = computed(() => jobs.value.filter((j) => j.group === group.value))
+const jobGroup = (j) => !j.archived && j.availability === 'pending' ? 'pending' : j.group
+const inScope = computed(() => jobs.value.filter((j) => jobGroup(j) === group.value))
 const options = (key) => computed(() => {
   const m = new Map()
   for (const j of inScope.value) { const v = j[key]; if (v) m.set(v, (m.get(v) || 0) + 1) }
@@ -73,7 +74,7 @@ const options = (key) => computed(() => {
 const directions = computed(() => filterOptions(inScope.value.map((j) => j.direction)))
 const terms = options('term')
 const channels = options('channel_label')
-const groupCount = (g) => jobs.value.filter((j) => j.group === g).length
+const groupCount = (g) => jobs.value.filter((j) => jobGroup(j) === g).length
 function pickGroup(k) { group.value = k; picked.value = new Set() }
 
 const matches = (j, needle) => `${j.company} ${j.title} ${j.source_id} ${dirLabel(j.direction, { whole: true })} ${j.summary} ${j.location}`.toLowerCase().includes(needle)
@@ -81,7 +82,7 @@ const matches = (j, needle) => `${j.company} ${j.title} ${j.source_id} ${dirLabe
 // read as "this posting is not here" when it sits under "not applying" or "started".
 const elsewhere = computed(() => {
   const needle = f.q.trim().toLowerCase()
-  return needle ? jobs.value.filter((j) => j.group !== group.value && matches(j, needle)).length : 0
+  return needle ? jobs.value.filter((j) => jobGroup(j) !== group.value && matches(j, needle)).length : 0
 })
 const rows = computed(() => {
   const needle = f.q.trim().toLowerCase()
@@ -193,7 +194,17 @@ async function show(id) {
   if (!id) { sel.value = null; editing.value = null; return }
   try { sel.value = await api.get('/jobs/' + id); showJd.value = false; if (editNext) startEdit() } catch (e) { toast(e.message, 'bad'); closeSel() } finally { editNext = false }
 }
-const refreshSel = async () => { if (sel.value) sel.value = await api.get('/jobs/' + sel.value.id) }
+const refreshSel = async () => {
+  const id = sel.value?.id
+  if (!id) return
+  const row = await api.get('/jobs/' + id)
+  if (sel.value?.id === id) sel.value = row
+}
+watch(sel, (row, _, cleanup) => {
+  if (!['queued', 'running'].includes(row?.recheck?.status)) return
+  const timer = setTimeout(() => run(refreshSel, '', load, { el: null }), 2500)
+  cleanup(() => clearTimeout(timer))
+})
 const briefing = ref(false)
 async function writeBrief() {
   briefing.value = true
@@ -205,7 +216,20 @@ const act = (fn, ok) => run(fn, ok, async () => { await load(); await refreshSel
 const appEnded = (a) => !a || ['withdrawn', 'returned'].includes(a.stage)
 const live = (j) => !!j.app && !appEnded(j.app)
 const isSent = (j) => ['submitted', 'confirmed', 'rejected', 'interview', 'assessment', 'offer'].includes(j.app_status)
-const canStart = (j) => !live(j) && !!j.apply_url && j.online
+const canStart = (j) => !live(j) && !!j.apply_url && j.online && !j.review_blocked
+const requests = new Map()
+function recheck(j) {
+  const key = j.id + '/' + j.revision
+  if (!requests.has(key)) requests.set(key, Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-'))
+  return act(async () => {
+    const result = await api.post('/jobs/' + j.id + '/recheck', { revision: j.revision, request_id: requests.get(key) })
+    requests.delete(key)
+    return result
+  }, T('careers.queued'))
+}
+const decide = (j, p, decision) => act(() => api.post('/jobs/' + j.id + '/duplicate-review', {
+  other_job_id: p.other_job_id, pair_revision: p.pair_revision, decision,
+}), '')
 const start = (j) => act(() => api.post(`/jobs/${j.id}/draft`), T('postings.started'))
 const rescore = (j) => act(() => api.post(`/jobs/${j.id}/score`), T('postings.scoring'))
 const setStatus = (j, s) => act(() => api.patch(`/jobs/${j.id}`, { status: s }), s === 'skipped' ? T('postings.skipped') : T('postings.restored'))
@@ -328,7 +352,7 @@ onMounted(async () => { await load(); if (route.query.open) show(route.query.ope
     <div class="actions"><button class="primary" :disabled="!add.url" @click="addJob">{{ $t('postings.add') }}</button><button class="ghost" @click="adding = false">{{ $t('postings.cancel') }}</button></div>
   </div>
 
-  <Tabs class="list-tabs" :model-value="group" :label="$t('postings.groupsLabel')" :items="GROUPS.map((g) => ({ id: g, label: $t('postings.group.' + g), count: groupCount(g) }))" @update:model-value="pickGroup" />
+  <Tabs class="list-tabs" :model-value="group" :label="$t('postings.groupsLabel')" :items="GROUPS.map((g) => ({ id: g, label: g === 'pending' ? $t('careers.pendingJob') : $t('postings.group.' + g), count: groupCount(g) }))" @update:model-value="pickGroup" />
 
   <div class="filters" role="group" :aria-label="$t('postings.filter.more')">
     <input v-model="f.q" class="search" type="search" :placeholder="$t('postings.search')" :aria-label="$t('postings.search')" />
@@ -385,6 +409,7 @@ onMounted(async () => { await load(); if (route.query.open) show(route.query.ope
     <!-- the application it led to; else why nothing is begun; else the one thing to do with it -->
     <template #cell-app="{ row }">
       <router-link v-if="live(row)" :to="'/applications/' + row.app.id" class="app-link"><Status :tone="row.app.tone" :label="row.app.stage_label" /><Icon name="chevron_right" /></router-link>
+      <Status v-else-if="row.availability === 'pending'" :label="$t('careers.pendingJob')" />
       <Status v-else-if="row.group === 'skip'" :label="row.exclusion ? $t('postings.byRule', { rule: row.exclusion }) : $t('postings.byYou')" />
       <Status v-else-if="row.group === 'closed'" :label="row.online ? $t('postings.deadlinePassed') : $t('postings.takenDown')" />
       <button v-else-if="row.group === 'todo' && canStart(row)" class="sm ghost" @click="start(row)"><Icon name="draft" />{{ $t('postings.do.start') }}</button>
@@ -415,7 +440,20 @@ onMounted(async () => { await load(); if (route.query.open) show(route.query.ope
   <SideDrawer v-if="sel" :title="sel.company" :sub="sel.title" :wide="false" @close="closeSel">
     <div class="job-state">
       <span class="score-num" :class="scoreCls(sel.score)">{{ sel.score == null ? $t('postings.notScored') : $t('postings.scoreIs', { n: sel.score }) }}</span>
-      <span v-if="!sel.online" class="tag">{{ $t('postings.takenDown') }}</span>
+      <span v-if="sel.reason" class="tag job-review-reason">{{ $t('careers.pendingJob') }} · {{ $t('careers.' + sel.reason) }}</span>
+      <span v-else-if="!sel.online" class="tag">{{ $t('postings.takenDown') }}</span>
+      <span v-else-if="sel.review_blocked && !sel.possible_duplicate_count && !live(sel)" class="tag job-review-reason">{{ $t('careers.sourceInactive') }}</span>
+      <span v-if="sel.checked_at" class="t-meta">{{ $t('careers.lastChecked', { when: dateTimeOf(asDate(sel.checked_at)) }) }}</span>
+      <button v-if="sel.revision" :disabled="['queued', 'running'].includes(sel.recheck?.status)" class="sm" @click="recheck(sel)">{{ $t('careers.recheck') }}</button>
+      <span v-if="sel.recheck" class="t-meta">{{ $t('careers.' + sel.recheck.status) }}</span>
+      <span v-for="(state, source) in sel.evidence?.sites" :key="source" class="t-meta">
+        {{ source }} · {{ $t('careers.' + state) }} · {{ dateTimeOf(asDate(sel.evidence.at)) }}
+      </span>
+      <div v-for="pair in sel.possible_duplicates" :key="pair.other_job_id">
+        <span>{{ $t('careers.possible') }} · {{ pair.company }} · {{ pair.title }} #{{ pair.other_job_id }}</span>
+        <button class="sm" @click="decide(sel, pair, 'same')">{{ $t('careers.same') }}</button>
+        <button class="sm" @click="decide(sel, pair, 'different')">{{ $t('careers.different') }}</button>
+      </div>
       <Trunc v-if="sel.exclusion" class="tag bad" :text="sel.exclusion" />
       <span v-if="sel.status === 'skipped' && !sel.exclusion" class="meta">{{ $t('postings.group.skip') }}</span>
       <span v-if="sel.archived" class="meta">{{ $t('postings.group.archived') }}</span>
@@ -434,7 +472,6 @@ onMounted(async () => { await load(); if (route.query.open) show(route.query.ope
       <Menu :label="$t('postings.row.menu')" :items="menuOf(sel, true)" align="start" @pick="(id) => onMenu(sel, id)" />
     </div>
     <p v-if="!sel.apply_url" class="callout warn"><Icon name="alert" /><span>{{ $t('postings.noLink') }}</span></p>
-
     <div v-if="editing" class="card">
       <SectionHead :title="$t('postings.editTitle')" :help="$t('postings.editHow')" />
       <div class="kv">
@@ -521,3 +558,8 @@ onMounted(async () => { await load(); if (route.query.open) show(route.query.ope
   </SideDrawer>
   </template>
 </template>
+
+<style scoped>
+.actions.job-acts, .job-state { flex-wrap: wrap; }
+.job-state .job-review-reason { white-space: normal; height: auto; overflow-wrap: anywhere; }
+</style>

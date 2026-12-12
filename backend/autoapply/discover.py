@@ -11,9 +11,11 @@ import logging
 import re
 from typing import Any, Iterable
 
+from sqlalchemy import text
+
 from . import db, fulltext, intake, messages, notify
 from .errors import NeedsHuman
-from .models import Job, now
+from .models import CareerFollow, Job, now
 from .sources import bigtech, public
 
 log = logging.getLogger("autoapply.discover")
@@ -22,10 +24,30 @@ FIELDS = ("company", "title", "location", "work_type", "salary", "apply_url", "a
           "term", "months", "deadline", "docs_required", "posted")
 
 
-def upsert(rows: Iterable[dict[str, Any]], *, source: str, scope: str | None = None, complete: bool = True, stale_days: int = 0) -> dict[str, int]:
+def _belongs(job, entry):
+    """Workday shares one tenant across several independent boards."""
+    origin = (job.career_evidence or {}).get("origin")
+    if origin:
+        return origin["site"] == entry.get("site_id") and origin["employer"] == entry["id"]
+    if job.source == "workday" and job.apply_url and entry.get("kind") == "workday":
+        from . import employers
+
+        site = employers.detect(job.apply_url)["ref"].get("site")
+        return not site or site == entry["ref"]["site"]
+    return True
+
+
+def _older_read(job, observed):
+    return any(at and at.replace(tzinfo=None) > observed.replace(tzinfo=None)
+               for at in (job.last_seen, job.missed_since)) or (job.career_evidence or {}).get("at", "") > observed.isoformat()
+
+
+def upsert(rows: Iterable[dict[str, Any]], *, source: str, scope: str | None = None, complete: bool = True, stale_days: int = 0,
+           listing: dict | None = None, filtered: Iterable[str] = ()) -> dict[str, int]:
     """Store what one listing showed, and take offline what it has stopped showing.
 
-    A posting goes offline on the word of its own listing and of nothing else. ``scope`` names that listing among the
+    A followed employer's missing postings are rechecked instead of taken offline. For legacy callers
+    a posting goes offline on the word of its own listing. ``scope`` names that listing among the
     ones a source has (a board, a tenant, a watched page); without it the source is one listing (PD Portal).
 
     - a ``complete`` listing: what it does not show is gone, now;
@@ -40,21 +62,40 @@ def upsert(rows: Iterable[dict[str, Any]], *, source: str, scope: str | None = N
     from datetime import timedelta
 
     new = back = offline = seen_n = 0
-    seen: set[str] = set()
+    seen: set[str] = set(filtered)
+    if listing:
+        prefix = f"{listing['id']}:{listing['site_id']}" if listing.get("site_id") else scope
+        seen |= {f"{prefix}:{sid}" for sid in seen}
+    observed = (listing or {}).get("_observed_at") or now()
     rows = list(rows)  # read the source completely first: fetching inside the transaction would lock the database for minutes
     with db.session() as s:
+        follow = None
+        if listing:
+            s.execute(text("BEGIN IMMEDIATE"))
+            if listing.get("_revision"):
+                follow = s.get(CareerFollow, listing["id"])
+                if not follow or follow.revision != listing["_revision"]:
+                    return {"seen": 0, "new": 0, "back": 0, "offline": 0}
         for r in rows:
             sid = str(r["source_id"])
+            j = s.query(Job).filter_by(source=source, source_id=sid).first()
+            if listing and j and ((scope and j.tenant and j.tenant != scope) or not _belongs(j, listing)):
+                sid = f"{prefix}:{sid}"
+                j = s.query(Job).filter_by(source=source, source_id=sid).first()
             seen.add(sid)
             seen_n += 1
-            j = s.query(Job).filter_by(source=source, source_id=sid).first()
+            if listing and j and _older_read(j, observed):
+                continue
             if j is None:
                 if not r.get("title"):
                     continue  # a bare id only keeps a known posting online
                 j = Job(source=source, source_id=sid, status="new")
                 s.add(j)
                 new += 1
-            elif not j.online:
+            elif listing and not j.online and not j.career_pending:
+                # A reappearing list item warrants a new detail check, never an automatic reopening.
+                j.career_pending = "unavailable"
+            elif not j.online and not j.career_pending and not j.career_evidence:
                 j.online = 1
                 if j.status == "offline":
                     j.status = "scored" if j.score is not None else "new"
@@ -64,9 +105,22 @@ def upsert(rows: Iterable[dict[str, Any]], *, source: str, scope: str | None = N
             # was read from the posting's own page (fulltext.complete says so on the posting: "whole", or "cut" when the
             # page was longer than is kept), the summary does not replace it. Nothing else is taken for that: a posting
             # from before texts were marked has no mark, and its text may be a teaser like any other.
+            if follow:
+                origin = {"site": listing["site_id"], "employer": follow.employer, "generation": follow.generation,
+                          "number": str(r["source_id"])}
+                j.career_evidence = {**(j.career_evidence or {}), "origin": origin}
             partial = str(r.get("jd_partial") or "")
             keep_text = partial == "summary" and j.jd_partial in fulltext.FROM_PAGE and bool((j.jd_text or "").strip())
             edited = dict(j.edited or {})
+            changed_target = (listing and any(
+                r.get(k) and getattr(j, k) and getattr(j, k) != r[k] for k in ("apply_url", "ats", "tenant", "channel", "term"))
+                and j.application)
+            if changed_target:
+                from .careers_review import protect_target
+                protect_target(j, j.apply_url)
+                j.career_pending = "target"
+                j.last_seen = observed
+                continue
             for f in FIELDS:
                 v = r.get(f)
                 if not v or (f == "jd_text" and keep_text):
@@ -81,7 +135,7 @@ def upsert(rows: Iterable[dict[str, Any]], *, source: str, scope: str | None = N
                 j.jd_partial = partial
             if scope and not j.tenant:
                 j.tenant = scope        # which listing it belongs to is how it is found again below
-            j.last_seen = now()
+            j.last_seen = observed
             j.missed_since = None
         if complete or stale_days:
             q = s.query(Job).filter(Job.source == source, Job.online == 1)
@@ -91,12 +145,20 @@ def upsert(rows: Iterable[dict[str, Any]], *, source: str, scope: str | None = N
             for j in q:
                 if j.source_id in seen:
                     continue
+                if listing and (not _belongs(j, listing) or listing.get("partial")
+                                or _older_read(j, observed)):
+                    continue
                 if not complete:
                     if j.missed_since is None:
-                        j.missed_since = now()
+                        j.missed_since = observed
                         continue
                     if j.missed_since.replace(tzinfo=None) > cut:
                         continue
+                if listing:
+                    from . import careers
+                    if not j.career_pending:
+                        careers.observe(j, listing.get("site_id", listing["id"]), "unknown", observed.isoformat())
+                    continue
                 j.online = 0
                 offline += 1
                 # keep applied jobs' status; only undecided ones become "offline"
@@ -123,7 +185,7 @@ def company_name(name: str) -> str:
     What was kept is not changed - this is how it is read."""
     text = " ".join(str(name or "").split())
     m = _GLUED.search(text)
-    return (text[: m.start()].strip(" -–—·|,;") if m and m.start() > 0 else text)[:200]
+    return (text[: m.start()].strip(" -â€“â€”Â·|,;") if m and m.start() > 0 else text)[:200]
 
 
 def norm_title(title: str) -> str:
@@ -160,6 +222,8 @@ def archive_old() -> int:
     n = 0
     with db.session() as s:
         for j in s.query(Job).filter(Job.archived_at.is_(None)):
+            if j.review_reason:
+                continue
             a = j.application
             st = stages.stage(j.status, bool(j.online), j.deadline or "", a.status if a else None)
             last = max(x.replace(tzinfo=None) for x in (j.last_seen, a.updated_at if a else None, a.submitted_at if a else None, j.first_seen) if x is not None)
@@ -195,31 +259,40 @@ def history(job_id: int) -> list[dict[str, Any]]:
 
 def link_duplicates() -> int:
     """The same posting often arrives twice: once from PD Portal and once from the employer's own site.
-    Two jobs are the same posting when their application links match, or the employer and the title match - or, from
-    one source, when employer, title, place and the whole description are the same (an employer's site that lists one
-    opening under two numbers: both were applied for, and both led to the same form).
+    Public postings require a stable identity. Names, titles and shared list pages are only hints.
     One row stays the main one (the one already applied to, else the PD Portal row, else the older one);
     the others point at it with ``duplicate_of`` and drop out of lists, scoring and drafting."""
+    from . import careers
+    from .careers_review import detail_key
+
     n = 0
     window = int(db.get_setting("dedupe.window_days") or 150)
     with db.session() as s:
-        jobs = s.query(Job).filter(Job.duplicate_of.is_(None), Job.archived_at.is_(None)).order_by(Job.id).all()
-        groups: dict[str, list[Job]] = {}
+        s.execute(text("BEGIN IMMEDIATE"))
+        # Archiving hides previous applications from the list, not from duplicate protection.
+        previous = Job.application.has() & Job.source.notin_(("manual", "pdportal"))
+        jobs = (s.query(Job).filter(Job.duplicate_of.is_(None), Job.archived_at.is_(None) | previous)
+                .order_by(Job.id).all())
+        groups: dict[Any, list[Job]] = {}
         req_ids: dict[tuple[str, str], Job] = {}
         for j in jobs:
             keys = []
+            detail = detail_key(j.apply_url)
+            if detail:
+                keys.append(("detail", detail))
+            if j.source == "workday":
+                origin = (j.career_evidence or {}).get("origin") or {}
+                keys.append(("workday", j.tenant, origin.get("number", j.source_id)))
             if norm_url(j.apply_url):
                 keys.append("u:" + norm_url(j.apply_url))
             if norm_company(j.company) and norm_title(j.title):
                 # the term is left out on purpose: sources word it differently ("Summer 2027" vs "2027")
                 keys.append(f"t:{norm_company(j.company)}|{norm_title(j.title)}")
-            text = " ".join((j.jd_text or "").split()).lower()
-            if len(text) >= 400 and norm_company(j.company) and norm_title(j.title):
-                # word for word the same description, for the same title at the same place: one opening listed twice.
-                # (Two teams hiring under one title differ somewhere in the text; a description too short to tell is left.)
+            description = " ".join((j.jd_text or "").split()).lower()
+            if len(description) >= 400 and norm_company(j.company) and norm_title(j.title):
                 import hashlib
 
-                keys.append(f"d:{norm_company(j.company)}|{norm_title(j.title)}|{' '.join((j.location or '').split()).lower()}|{hashlib.sha256(text.encode()).hexdigest()}")
+                keys.append(f"d:{norm_company(j.company)}|{norm_title(j.title)}|{' '.join((j.location or '').split()).lower()}|{hashlib.sha256(description.encode()).hexdigest()}")
             if j.source not in ("pdportal", "manual") and REQ_ID.fullmatch(j.source_id.split(":")[-1] or ""):
                 req_ids[(norm_company(j.company), j.source_id.split(":")[-1].lower())] = j
             for k in keys:
@@ -230,33 +303,62 @@ def link_duplicates() -> int:
             for j in jobs:
                 if j is not official and norm_company(j.company) == company and pat.search(f"{j.note or ''} {j.apply_url or ''}"):
                     groups.setdefault(f"r:{company}|{rid}", [official]).append(j)
-        done: set[int] = set()
-        for k, g in groups.items():
-            g = [j for j in g if j.id not in done and j.duplicate_of is None]
-            if len(g) < 2 or not k.startswith("d:") and len({j.source for j in g}) < 2:  # two rows from one source are two postings (same title, different teams)
+        from itertools import combinations
+
+        # Resolve concrete identities before looking for weaker hints. Each decision is pair-specific.
+        for k, g in sorted(groups.items(), key=lambda item: not isinstance(item[0], tuple)):
+            if len(g) < 2:
                 continue
-            main = sorted(g, key=lambda j: (j.application is None, j.source != "pdportal", j.id))[0]
-            for j in g:
-                if j is main or j.application is not None:
+            ordered = sorted(g, key=lambda j: (j.application is None, j.source != "pdportal", j.id))
+            for main, j in combinations(ordered, 2):
+                if j.duplicate_of or main.duplicate_of:
                     continue
-                if abs((j.first_seen - main.first_seen).days) > window:
-                    continue  # same title a season later is a new posting, not another listing of the old one
+                archived = j.archived_at or main.archived_at
+                if archived and (j.archived_at and main.archived_at or j.source in ("manual", "pdportal")
+                                 or main.source in ("manual", "pdportal")):
+                    continue
+                # Matching long descriptions justify review even within one board, never a merge on their own.
+                same_copy = isinstance(k, str) and k.startswith("d:") and j.source not in ("manual", "pdportal")
+                same_number = isinstance(k, tuple) and k[0] == "workday" and bool(k[-1])
+                if (j.source == main.source and j.tenant == main.tenant and not same_copy
+                        and not same_number and not careers.same_posting(main, j)):
+                    continue
+                if abs((j.first_seen - main.first_seen).days) > window or (j.term and main.term and j.term != main.term):
+                    continue
+                if j.source not in ("manual", "pdportal") and main.source not in ("manual", "pdportal"):
+                    if isinstance(k, str) and k.startswith("u:"):
+                        continue  # norm_url is a compatibility key for school and manually entered postings only
+                    if (j.career_pairs or {}).get(str(main.id)) in ("different", "same"):
+                        continue
+                    if archived or not careers.same_posting(main, j) or j.application:
+                        if same_number or norm_company(main.company) == norm_company(j.company) or (isinstance(k, tuple) and k[0] == "detail"):
+                            for left, right in ((j, main), (main, j)):
+                                left.career_pairs = {**(left.career_pairs or {}), str(right.id): "possible"}
+                                if right.application and not left.career_pending:
+                                    left.career_pending = "duplicate"
+                        continue
+                if j.application is not None:
+                    continue
                 j.duplicate_of = main.id
-                done.add(j.id)
+                for left, right in ((j, main), (main, j)):
+                    if (left.career_pairs or {}).get(str(right.id)) == "possible":
+                        left.career_pairs = {k: v for k, v in left.career_pairs.items() if k != str(right.id)}
                 n += 1
                 # the main row takes whatever the other listing knows better
-                if not norm_url(main.apply_url) and norm_url(j.apply_url):
+                edited = main.edited or {}
+                if not main.application and not norm_url(main.apply_url) and norm_url(j.apply_url) and "apply_url" not in edited:
                     main.apply_url, main.ats, main.tenant = j.apply_url, j.ats, j.tenant
-                if len(j.jd_text or "") > len(main.jd_text or ""):
+                if "jd_text" not in edited and len(j.jd_text or "") > len(main.jd_text or ""):
                     main.jd_text = j.jd_text
                 for f in ("location", "salary", "work_type", "posted"):
-                    if not getattr(main, f) and getattr(j, f):
+                    if f not in edited and not getattr(main, f) and getattr(j, f):
                         setattr(main, f, getattr(j, f))
     return n
 
 
 def run(*, notify_user: bool = True) -> dict[str, Any]:
     st = db.all_settings()
+    rules = intake.rules(st)
     summary: dict[str, Any] = {"sources": {}, "errors": {}}
     if notify_user:
         from . import employers as _emp
@@ -272,12 +374,9 @@ def run(*, notify_user: bool = True) -> dict[str, Any]:
             # Filtered listings cannot tell "taken down" from "no longer matches the rules": age them out instead.
             kw.setdefault("complete", False)
             kw.setdefault("stale_days", 5)
-            if _stats is not None:          # fetched and screened already (side by side, above)
-                stats = _stats
-                summary["sources"][name] = upsert(rows_fn(), source=source, scope=scope, **kw)
-            else:
-                stats = {}
-                summary["sources"][name] = upsert(intake.apply(rows_fn(), stats), source=source, scope=scope, **kw)
+            stats = _stats if _stats is not None else {"_filtered": []}
+            rows = rows_fn() if _stats is not None else list(intake.apply(rows_fn(), stats, rules))
+            summary["sources"][name] = upsert(rows, source=source, scope=scope, filtered=stats.pop("_filtered", []), **kw)
             summary["intake"][name] = stats
         except NeedsHuman:
             raise
@@ -289,19 +388,21 @@ def run(*, notify_user: bool = True) -> dict[str, Any]:
 
     employers.migrate_legacy()
     terms = [t for t in (st["sources.search_terms"] or []) if t.strip()] or ["intern"]
-    keep = intake.keeper()
+    keep = intake.keeper(rules)
     # Fetching a listing is waiting for its site, and the sites are different ones: several are fetched at once
     # (sources.parallel). Storing what came back is done here, one source after the other - the database has one writer.
     from concurrent.futures import ThreadPoolExecutor
 
     from . import context
 
-    todo = [e for e in employers.listing() if e.get("enabled", True)]
+    from . import careers
+    todo = careers.sources()
 
     def fetch(e: dict[str, Any]) -> tuple[list[dict[str, Any]] | None, dict[str, Any], BaseException | None]:
-        stats: dict[str, Any] = {}
+        stats: dict[str, Any] = {"_filtered": []}
+        e["_observed_at"] = now()
         try:
-            return list(intake.apply(employers.rows_for(e, terms, keep), stats)), stats, None
+            return list(intake.apply(employers.rows_for(e, terms, keep), stats, rules)), stats, None
         except BaseException as err:  # noqa: BLE001 - reported per source below
             return None, stats, err
 
@@ -325,6 +426,7 @@ def run(*, notify_user: bool = True) -> dict[str, Any]:
             log.exception("the Workday boards could not be read in the browser")
     needs_someone: NeedsHuman | None = None
     for e, (rows, stats, err) in zip(todo, fetched):
+        e = {**e, "name": e.get("report_name", e["name"])}
         source, scope = employers.source_of(e)
         if isinstance(err, NeedsHuman):
             needs_someone = needs_someone or err
@@ -343,7 +445,9 @@ def run(*, notify_user: bool = True) -> dict[str, Any]:
             continue
         # a feed shows only a board's newest postings: one that has scrolled off it is usually still open, so it is given much longer
         extra = {"stale_days": 45} if e["kind"] == "feed" else {}
-        one(e["name"], source, lambda rows=rows: rows, scope, _stats=stats, **extra)
+        stats.update(method=e.get("method", e["kind"]), partial=bool(e.get("partial")),
+                     selection_calls=e.get("selection_calls", 0), expansion_calls=e.get("expansion_calls", 0))
+        one(e["name"], source, lambda rows=rows: rows, scope, _stats=stats, listing=e, **extra)
     if needs_someone is not None:
         raise needs_someone
     if st["sources.pdportal"]:
@@ -358,6 +462,8 @@ def run(*, notify_user: bool = True) -> dict[str, Any]:
             summary["errors"]["pdportal"] = f"{type(e).__name__}: {str(e)[:200]}"
 
     summary["duplicates"] = link_duplicates()
+    from . import careers_review
+    careers_review.schedule_due()
     summary["archived"] = archive_old()
     remember(summary)
     tot = {k: sum(v[k] for v in summary["sources"].values()) for k in ("seen", "new", "back", "offline")}
@@ -389,7 +495,13 @@ def remember(summary: dict[str, Any]) -> None:
             row.update(error=str(err)[:300], error_at=at, fails=int(row.get("fails", 0)) + 1)
         else:
             st, ik = summary.get("sources", {}).get(name, {}), summary.get("intake", {}).get(name, {})
-            row.update(ok_at=at, error="", error_at="", fails=0, read=int(ik.get("read", st.get("seen", 0))), kept=int(ik.get("kept", st.get("seen", 0))),
+            read = int(ik.get("read", st.get("seen", 0)))
+            baseline = row.get("last_complete", row.get("read") if not row.get("partial") else None)
+            row.update(method=ik.get("method"), partial=bool(ik.get("partial")),
+                       decline=read * 2 < int(baseline or 0))
+            if not row["partial"]:
+                row.update(ok_at=at, last_complete=read)
+            row.update(error="", error_at="", fails=0, read=read, kept=int(ik.get("kept", st.get("seen", 0))),
                        new=int(st.get("new", 0)), dropped={k: int(v) for k, v in (ik.get("dropped") or {}).items()}, screened="read" in ik)
         hist[name] = row
     # a source that is gone from the list and was not read for a month is forgotten
@@ -411,8 +523,9 @@ def report() -> dict[str, Any]:
     line = scoring.draft_line()      # the queue's own line, posting by posting: what is counted here is what gets a draft there
     with db.session() as s:
         # (source, listing, score, status, ruled out, the line this posting is held to)
-        jobs = [(j.source, j.tenant or "", j.score, j.status, bool(j.exclusion), line(j.company, j.source))
-                for j in s.query(Job).filter(Job.online == 1, Job.duplicate_of.is_(None), Job.archived_at.is_(None))]
+        jobs = [(j.source, j.tenant or "", j.score, j.status, bool(j.exclusion), line(j.company, j.source),
+                 ((j.career_evidence or {}).get("origin") or {}).get("site"))
+                for j in s.query(Job).filter(Job.online == 1, Job.review_reason.is_(None), Job.duplicate_of.is_(None), Job.archived_at.is_(None))]
 
     def stand(mine: list[tuple[Any, ...]]) -> dict[str, int]:
         return {"total": len(mine), "unscored": sum(1 for j in mine if j[2] is None), "excluded": sum(1 for j in mine if j[2] is not None and (j[4] or j[3] == "skipped")),
@@ -426,15 +539,18 @@ def report() -> dict[str, Any]:
         lines = sorted({j[5] for j in mine}) or [own]      # more than one on a board that lists several employers, some of them priority
         return {"name": name, "label": label, "ok_at": h.get("ok_at") or None, "error": h.get("error") or "", "error_at": h.get("error_at") or None, "fails": int(h.get("fails", 0)),
                 "read": h.get("read"), "kept": h.get("kept"), "new": h.get("new"), "screened": bool(h.get("screened")), "dropped": dropped, "now": stand(mine),
+                "method": h.get("method"), "partial": h.get("partial"), "decline": h.get("decline"),
                 "line": lines[0], "lines": lines, **more}
 
     rows = []
-    for e in employers.listing():
+    from . import careers
+    for e in careers.sources():
         if not e.get("enabled", True):
             continue
         src, scope = employers.source_of(e)
-        mine = [j for j in jobs if j[0] == src and (scope is None or j[1] == scope)]
-        rows.append(row(e["name"], employers.KIND_LABEL.get(e["kind"], e["kind"]), mine, line(e["name"], src), priority=bool(e.get("priority"))))
+        mine = [j for j in jobs if j[0] == src and (scope is None or j[1] == scope)
+                and (not j[6] or j[6] == e.get("site_id"))]
+        rows.append(row(e.get("report_name", e["name"]), employers.KIND_LABEL.get(e["kind"], e["kind"]), mine, line(e["name"], src), priority=bool(e.get("priority"))))
     if st["sources.pdportal"]:
         rows.append(row("pdportal", "UBC PD Portal", [j for j in jobs if j[0] == "pdportal"], line("", "pdportal"), priority=False, exempt=True))
     last = max((str(h.get("last_at") or "") for h in hist.values()), default="") or None

@@ -20,6 +20,12 @@ from __future__ import annotations
 from .say import say as T
 
 import re
+
+# Labels and status messages read from public postings, never presented as UI copy.
+NEXT_POSTINGS = re.compile(
+    r"^(?:next(?: page)?|load more(?: jobs)?|show more jobs|view all jobs|加载更多|下一页|suivant)$", re.I)
+CLOSED_POSTING = re.compile(
+    r"(?:this (?:job|position) (?:is no longer available|has been filled|is closed)|该职位已关闭)", re.I)
 from datetime import date, datetime
 from typing import Any, Iterable, Iterator
 
@@ -79,8 +85,8 @@ def countries_of(location: str) -> set[str]:
     return out
 
 
-def rules() -> dict[str, Any]:
-    st = db.all_settings()
+def rules(settings: dict | None = None) -> dict[str, Any]:
+    st = settings or db.all_settings()
     return {k: st[f"intake.{k}"] for k in ("enabled", "title_any", "title_role_any", "title_none", "countries", "max_age_days", "exempt_sources")}
 
 
@@ -206,18 +212,21 @@ def keeper(r: dict[str, Any] | None = None):  # noqa: ANN201
     def keep(title: str, location: str = "") -> bool:
         return not check({"title": title, "location": location}, r)
 
+    keep.rules = r
     return keep
 
 
-def apply(rows: Iterable[dict[str, Any]], stats: dict[str, Any]) -> Iterator[dict[str, Any]]:
+def apply(rows: Iterable[dict[str, Any]], stats: dict[str, Any], r: dict | None = None) -> Iterator[dict[str, Any]]:
     """Yield the rows to store; count the rest by reason in ``stats`` ({"read", "kept", "dropped": {reason: n}})."""
-    r = rules()
+    r = r or rules()
     stats.update(read=0, kept=0, dropped={})
     for row in rows:
         stats["read"] += 1
         why = check(row, r)
         if why:
             stats["dropped"][why] = stats["dropped"].get(why, 0) + 1
+            if "_filtered" in stats and row.get("source_id"):
+                stats["_filtered"].append(str(row["source_id"]))
             continue
         stats["kept"] += 1
         yield row

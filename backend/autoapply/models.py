@@ -5,7 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, TypeDecorator, UniqueConstraint
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, TypeDecorator, UniqueConstraint, case
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -52,8 +53,52 @@ class Setting(Base):
     value: Mapped[str] = mapped_column(Text)
 
 
+class CareerFollow(Base):
+    __tablename__ = "career_follows"
+    employer: Mapped[str] = mapped_column(String, primary_key=True)
+    generation: Mapped[str] = mapped_column(String, unique=True)
+    revision: Mapped[str] = mapped_column(String)
+    sites: Mapped[list] = mapped_column(JSON)
+    upgraded: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class CareerBatch(Base):
+    __tablename__ = "career_batches"
+    __table_args__ = (UniqueConstraint("generation", "operation", "request_id"), {"sqlite_autoincrement": True})
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    generation: Mapped[str] = mapped_column(String, index=True)
+    revision: Mapped[str] = mapped_column(String)
+    operation: Mapped[str] = mapped_column(String)
+    request_id: Mapped[str] = mapped_column(String)
+    site_id: Mapped[str | None] = mapped_column(String)
+    task_id: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String, default="queued")
+    results: Mapped[list] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
 class Job(Base):
     __tablename__ = "jobs"
+    career_evidence: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    career_pending: Mapped[str | None] = mapped_column(String, nullable=True)
+    career_pairs: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+    @hybrid_property
+    def review_reason(self) -> str | None:
+        if self.career_pending:
+            return self.career_pending
+        if self.online and (self.career_evidence or {}).get("inactive_target"):
+            return "unavailable"
+        return None
+
+    @review_reason.inplace.expression
+    @classmethod
+    def _review_reason_expression(cls):
+        return case(
+            (cls.career_pending.is_not(None), cls.career_pending),
+            ((cls.online == 1) & cls.career_evidence["inactive_target"].as_boolean().is_(True), "unavailable"),
+        )
+
     __table_args__ = (UniqueConstraint("source", "source_id"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
