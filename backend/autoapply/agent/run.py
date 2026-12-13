@@ -26,7 +26,7 @@ from typing import Any
 from .. import llm
 from ..errors import tolerated
 from . import brief
-from .hands import Hands
+from .hands import Hands, attachment_script
 
 OUTCOMES = ("ready", "submitted", "needs_you", "cannot", "gone")
 STOP = "stop"       # a file of this name in the application's folder: the applicant says "stop" (work.stop)
@@ -642,13 +642,13 @@ class Desk:
         """Anchor the request in the site's visible control or missing-document row."""
         from .. import supplements
 
-        field = self.hands.page.evaluate("""selector => {
-            const hit = [...document.querySelectorAll(selector)].filter(e => e.getClientRects().length);
+        field = self.hands.page.evaluate(attachment_script("""selector => {
+            const hit = visible(selector);
             if (hit.length !== 1 || hit[0].matches('body,html,textarea')) return null;
             const e = hit[0];
             const label = e.labels?.[0]?.innerText || e.getAttribute('aria-label') || e.innerText;
             return {label, control:e.id || e.name || '', required:e.required || e.getAttribute('aria-required') === 'true', accept:e.accept};
-        }""", selector)
+        }"""), selector)
         label = (field or {}).get("label") or ""
         if not label.strip() or len(label) > 350 or self.mode == "verify":
             return "Use a single visible document label or missing attachment row."
@@ -879,37 +879,41 @@ class Desk:
             self.attachment_rows.pop(file, None)
         if targets:
             # Read the complete row and its selection atomically, even when given a nested filename.
-            observed = self.hands.page.evaluate("""([selector, root]) => {
-                const rows = [...document.querySelectorAll(selector)].filter(e => e.getClientRects().length);
+            observed = self.hands.page.evaluate(attachment_script("""([selector, root]) => {
+                const rows = visible(selector);
                 if (rows.length !== 1 || rows[0].matches('html,body,input,textarea')) return {};
-                const packages = root ? document.querySelectorAll(root) : [];
-                const pkg = packages.length === 1 && !packages[0].matches('html,body') &&
-                    packages[0].contains(rows[0]) ? packages[0] : null;
+                const packages = root ? visible(root) : [];
+                let pkg = null;
+                if (packages.length === 1 && !packages[0].matches('html,body')) {
+                    for (let node = rows[0]; node; node = parentOf(node)) {
+                        if (node === packages[0]) { pkg = node; break; }
+                    }
+                }
                 const control = 'input[type=checkbox], input[type=radio], [role=checkbox], [role=radio]';
                 const boundary = '[data-document-id], [data-file-id], [aria-selected], tr, li, [role=row]';
                 let entry = rows[0];
-                for (let node = entry; node && node !== pkg && !node.matches('form,html,body'); node = node.parentElement) {
-                    if (node.matches(boundary) || node.querySelector(control)) {
+                for (let node = entry; node && node !== pkg && !node.matches('form,html,body'); node = parentOf(node)) {
+                    if (node.matches(boundary) || matches(control, node).length) {
                         entry = node;
                         break;
                     }
                 }
                 const error = 'progress, [aria-busy=true], [role=alert], .error, [aria-invalid=true]';
-                if (entry.matches(error) || entry.querySelector(error) || entry === pkg) return {};
-                const options = entry.querySelectorAll(control);
+                if (entry.matches(error) || matches(error, entry).length || entry === pkg) return {};
+                const options = matches(control, entry);
                 const chosen = [...options].every(e => e.checked || e.getAttribute('aria-checked') === 'true');
                 const selected = chosen && !entry.closest('[aria-selected=false], [aria-checked=false]');
                 return {text: (entry.innerText || '').trim(), package: pkg && selected ? pkg.innerText : '',
                         remote: entry.dataset.documentId || entry.dataset.fileId ||
                             entry.querySelector('[data-document-id]')?.dataset.documentId || ''};
-            }""", [selector, package_selector])
+            }"""), [selector, package_selector])
             row = observed.get("text", "")
         else:
-            row = self.hands.page.evaluate("""(selector) => {
-                const rows = [...document.querySelectorAll(selector)].filter(e => e.getClientRects().length);
+            row = self.hands.page.evaluate(attachment_script("""(selector) => {
+                const rows = visible(selector);
                 if (rows.length !== 1 || rows[0].matches('html, body, input, textarea')) return '';
                 return (rows[0].innerText || '').trim();
-            }""", selector)
+            }"""), selector)
         local = Path(self.hands.uploaded.get(file) or self.hands.files[file])
         if not row or len(row) > 500 or local.name.casefold() not in row.casefold():
             return "Unverified: the named file was not read back in a single visible attachment row."

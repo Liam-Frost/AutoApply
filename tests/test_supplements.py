@@ -482,3 +482,51 @@ def test_file_size_limits_parse_whole_values_only():
     assert requirement("Portfolio PDF 2.5 MB", "form")["limit"] == 2621440
     assert requirement("Proof 512KB", "form")["limit"] == 524288
     assert requirement("9" * 338 + "MB", "form")["limit"] == 0
+
+
+def test_supplement_link_validation_keeps_single_recipient_rules():
+    from autoapply.material_selection import safe_link
+
+    assert safe_link("mailto:test@example.invalid")
+    assert safe_link("https://example.invalid/work")
+    for invalid in ("@domain.invalid", "example@", "one@two@three", "one@two?to=other", "one@two#id", '"' * 24000):
+        assert not safe_link("mailto:" + invalid)
+
+
+def test_open_shadow_roots_for_request_upload_and_readback(agent, tmp_path):
+    from playwright.sync_api import sync_playwright
+    from autoapply.agent import run
+    from autoapply.agent.hands import Hands
+
+    aid = start(agent, "Proof of enrollment")
+    key = api.get(aid)["items"][0]["id"]
+    entry = choose(aid, tmp_path, key)["items"][0]
+    with sync_playwright() as pw:
+        chrome = pw.chromium.launch(headless=True)
+        page = chrome.new_page(offline=True)
+        page.set_content("""<section id="package">Application package a1<div id="host"></div></section>
+            <script>
+            const outer = host.attachShadow({mode:'open'});
+            outer.innerHTML = '<div id="nested"></div>';
+            const form = outer.querySelector('#nested').attachShadow({mode:'open'});
+            form.innerHTML = '<input type=file aria-label="Proof of enrollment" id="proof"><output id="file"></output>';
+            form.querySelector('#proof').onchange = e => form.querySelector('#file').innerText = e.target.files[0].name;
+            </script>""")
+        from autoapply.models import MaterialVersion
+        with db.session() as s:
+            path = s.get(MaterialVersion, entry["choice"]["version_id"]).storage_key
+        hands = Hands(page, files={"Proof.pdf": path})
+        hands.snapshot_upload = lambda path, alias="": run.snapshot_upload(tmp_path, path, alias)
+        hands.supplement_targets, hands.package_id = {"Proof.pdf": [entry]}, "a1"
+        desk = run.Desk(tmp_path, hands, site="synthetic", mode="prepare", job_id=agent.job)
+        desk.request_document("#proof")
+        assert desk.supplements[0]["control"] == "proof"
+        hands.controls()
+        ref = page.locator("#proof").get_attribute("data-aa")
+        hands.upload("Proof.pdf", ref=ref)
+        desk.verify_attachment("Proof.pdf", "#file", "#package")
+        assert desk.supplement_evidence[key] == "package"
+        page.locator("body").evaluate("e => e.insertAdjacentHTML('beforeend', '<p id=file>Proof.pdf</p>')")
+        assert "Unverified" in desk.verify_attachment("Proof.pdf", "#file", "#package")
+        assert key not in desk.supplement_evidence
+        chrome.close()

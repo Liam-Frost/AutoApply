@@ -26,7 +26,8 @@ def safe_link(value: str) -> bool:
         if not value or re.search(r"[\s\\\x00-\x1f]|%0[ad]", value, re.I):
             return False
         if url.scheme == "mailto":
-            return bool(re.fullmatch(r"[^@?#]+@[^@?#]+", url.path) and not url.query and not url.fragment)
+            local, _, domain = url.path.partition("@")
+            return bool(local and domain and "@" not in domain and not url.query and not url.fragment)
         return bool(url.scheme in ("https", "http") and url.hostname and url.username is None)
     except ValueError:
         return False

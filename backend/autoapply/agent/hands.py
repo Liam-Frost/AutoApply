@@ -21,6 +21,24 @@ from typing import Any, Callable
 from .. import llm
 from ..errors import tolerated
 
+def attachment_script(reader: str) -> str:
+    """Look up attachment controls and rows across the same open roots as numbered controls."""
+    return """args => {
+        const parentOf = e => e.parentElement || e.getRootNode().host || e.ownerDocument.defaultView?.frameElement;
+        function matches(selector, root = document) {
+            const hits = [...root.querySelectorAll(selector)];
+            for (const el of root.querySelectorAll('*')) {
+                if (el.shadowRoot) hits.push(...matches(selector, el.shadowRoot));
+                if (el.tagName === 'IFRAME' && el.contentDocument && el.getClientRects().length)
+                    hits.push(...matches(selector, el.contentDocument));
+            }
+            return hits;
+        }
+        const visible = selector => matches(selector).filter(e => e.getClientRects().length);
+        return (""" + reader + """)(args);
+    }"""
+
+
 # The controls of the page, numbered. Run in the page; returns lines of text.
 _CONTROLS = r"""(opts) => {
   const want = (opts && opts.filter || '').toLowerCase(), all = !!(opts && opts.all), limit = (opts && opts.limit) || 300;
@@ -373,12 +391,12 @@ class Hands:
             import hashlib
             from .. import supplements
 
-            label, control, duplicates = self.page.evaluate("""() => {
+            label, control, duplicates = self.page.evaluate(attachment_script("""() => {
                 const e = window.__aaAt;
                 const name = node => node.labels?.[0]?.innerText || node.getAttribute('aria-label') || node.innerText || '';
-                const count = [...e.ownerDocument.querySelectorAll('input[type=file]')].filter(n => name(n) === name(e)).length;
+                const count = matches('input[type=file]').filter(n => name(n) === name(e)).length;
                 return [name(e), e.id || e.name || '', count > 1];
-            }""")
+            }"""))
             selected = targets.get(file, [])
             matching = [i for entries in targets.values() for i in entries if supplements.matches_slot(i, label)
                         and (i.get("control") == control if i.get("control") else not duplicates)]
