@@ -19,9 +19,16 @@ const details = ref(null)
 const current = ref({})
 let generation = 0
 let readId = 0
-const blank = () => ({ method: 'direct', version: '', pages: 1, capacity: 3, choices: {}, instructions: '', language: '', completeHistory: false,
-  channel: props.job?.channel === 'email' ? 'mail' : props.job?.channel === 'PD Portal' || props.job?.ats === 'pdportal' ? 'portal' : 'web' })
+const blank = () => ({ method: 'direct', version: '', pages: 1, capacity: 3, choices: {}, instructions: '', language: '', completeHistory: false, channel: '' })
 const form = reactive({ ...blank(), entry: '' })
+// An application summary can omit the channel. Only an explicit choice overrides the loaded posting.
+const channel = computed({
+  get() {
+    const job = current.value.id ? current.value : props.job
+    return form.channel || (job?.channel === 'email' ? 'mail' : job?.channel === 'PD Portal' || job?.ats === 'pdportal' ? 'portal' : 'web')
+  },
+  set(value) { form.channel = value },
+})
 const file = computed(() => eligible.value.find(d => String(d.version_id) === String(form.version)))
 watch(() => form.version, () => { form.entry = file.value?.entry || '' })
 function invalidate() {
@@ -74,7 +81,7 @@ async function submit(generate = false) {
     const job = current.value
     const result = generate
       ? await api.post('/jobs/' + job.id + '/tailor', versioned(job.material_revision, { input_id: plan.value.input_id }))
-      : await api.post('/jobs/' + job.id + '/material-plans', { ...planBody(job, form, props.applicationId), entry: form.entry })
+      : await api.post('/jobs/' + job.id + '/material-plans', { ...planBody(job, { ...form, channel: channel.value }, props.applicationId), entry: form.entry })
     if (id !== generation) return
     if (generate) task.value = result.task_id
     else {
@@ -111,7 +118,7 @@ async function submit(generate = false) {
         </AaSelect>
       </label>
       <label class="f">{{ $t('materialPlan.channel') }}
-        <AaSelect v-model="form.channel" :aria-label="$t('materialPlan.channel')">
+        <AaSelect v-model="channel" :aria-label="$t('materialPlan.channel')">
           <option v-for="c in channels" :key="c" :value="c">{{ $t('materialPlan.channels.' + c) }}</option>
         </AaSelect>
       </label>

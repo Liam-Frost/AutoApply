@@ -476,3 +476,39 @@ def test_a22_keyboard_wizard_and_personal_preview_across_languages_and_themes(br
     with db.session() as s:
         for model in (Job, Application, Draft, Outgoing, Task):
             assert not s.query(model).count()
+
+
+@pytest.mark.parametrize("channel,ats,expected", [
+    ("email", "", "mail"),
+    ("PD Portal", "", "portal"),
+    ("", "pdportal", "portal"),
+    ("", "generic", "web"),
+])
+def test_application_plan_defaults_to_the_loaded_channel_and_keeps_a_manual_choice(browser_page, app_env, channel, ats, expected):
+    page = browser_page
+    aid = _application("channel")
+    with db.session() as s:
+        job = s.get(Application, aid).job
+        job.channel, job.ats = channel, ats
+        jid = job.id
+    _doc(app_env / "resume", "Built SQL reports and API tests.")
+    page.goto(f"/applications/{aid}#materials")
+    panel = page.locator(".job-materials")
+    panel.locator("summary").first.click()
+    panel.get_by_role("combobox", name="How to use the files").click()
+    page.get_by_role("option", name="Adjust the original only").click()
+    with page.expect_response(f"**/api/jobs/{jid}/material-plans") as preview:
+        panel.locator(".form-acts button").last.click()
+    response = preview.value
+    assert response.request.post_data_json["channel"] == expected
+    assert response.ok and response.json()["can_act"], response.text()
+    if expected == "mail":
+        panel.get_by_role("combobox", name="Channel").click()
+        page.get_by_role("option", name="Employer site").click()
+        panel.locator("summary").first.click()
+        with page.expect_response(f"**/api/jobs/{jid}"):
+            panel.locator("summary").first.click()
+        with page.expect_response(f"**/api/jobs/{jid}/material-plans") as changed:
+            panel.locator(".form-acts button").last.click()
+        assert changed.value.request.post_data_json["channel"] == "web"
+        assert "channel" in changed.value.json()["reasons"]

@@ -299,8 +299,9 @@ def reply(text: str) -> tuple[str, list[dict[str, str]]]:
             return f"could not: {getattr(e, 'detail', None) or e}"
 
     def t_answer(draft_id: int, question_id: str, value: str) -> str:
+        draft_id = int(draft_id)
         with db.session() as s:
-            qs = {q["question_id"]: q for q in _questions(s, int(draft_id))}
+            qs = {q["question_id"]: q for q in _questions(s, draft_id)}
         q = qs.get(question_id)
         if q is None:
             return "that question is not open (answered already, or not on this record)"
@@ -312,13 +313,15 @@ def reply(text: str) -> tuple[str, list[dict[str, str]]]:
             v = hit[0]
         if not v:
             return "empty answer"
-        ref = open_records.get(int(draft_id))
+        ref = open_records.get(draft_id)
         if not ref:
             return "open the current record to review this question"
         try:
-            drafts.edit_answer(int(draft_id), question_id, v, seen={**ref, "request_id": f"chat-{ref['manifest_id']}"})
+            written = drafts.edit_answer(draft_id, question_id, v, seen={**ref, "request_id": f"chat-{_random.token_hex(16)}"})
         except (review.Conflict, drafts.Locked):
             return "the record changed; open the current record to review this question"
+        if written:
+            open_records[draft_id] = written
         return f"entered: {q['question']} = {v}"
 
     S, I = {"type": "string"}, {"type": "integer"}

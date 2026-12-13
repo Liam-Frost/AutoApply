@@ -177,3 +177,55 @@ def test_no_unverified_cids_when_the_isolated_map_is_unavailable(monkeypatch):
 
     monkeypatch.setattr(tex, "_unicode_map", unavailable)
     assert latex_project._verify(_cid_pdf(), ["中文"]) == (1, ["missing_text"])
+
+
+def test_chinese_planned_letter_uses_the_verified_cid_text(app_env, monkeypatch):
+    from pathlib import Path
+    from autoapply import config, db, latex_project, material_plans, materials, material_versions
+    from autoapply.models import Document, Job
+    from docx import Document as Word
+
+    resume, template = config.FILES / "source.docx", config.FILES / "letter.tex"
+    doc = Word()
+    doc.add_paragraph("中文")
+    doc.save(resume)
+    template.write_bytes(br"\documentclass{article}\begin{document}Original\end{document}")
+    config.PROFILE_MD.write_text("## Identity & contact\n- Name: 中文", encoding="utf-8")
+    with db.session() as s:
+        job = Job(source="manual", source_id="cid-letter", title="Role", company="Team")
+        cv = Document(kind="resume_site", name=resume.name, path=str(resume))
+        tpl = Document(kind="cl_template", name=template.name, path=str(template))
+        s.add_all([job, cv, tpl])
+        version = material_versions.ensure(s, cv)
+        region = latex_project.inspect(template)["regions"][0]["id"]
+        material_versions.update(s, tpl, {"entry": template.name, "engine": "xelatex",
+                                          "fields": {"body": region, "identity": True}})
+        plan = material_plans.create(s, job, {"expected_revision": material_plans.job_revision(job),
+                                              "version_id": version.id})
+        s.expunge_all()
+    # This fixture draws two CIDs, so every field must be drawn using the same two characters.
+    letter = {"recipient": "中文", "re_line": "中文", "salutation": "中文", "paragraphs": ["中文"]}
+    monkeypatch.setattr(materials, "write_letter", lambda *a, **kw: letter)
+    monkeypatch.setattr(materials, "check_letter", lambda *a, **kw: [])
+    monkeypatch.setattr(tex, "capabilities", lambda: {"image": "fixture"})
+    data = _cid_pdf()
+    monkeypatch.setattr(tex, "compile_pdf", lambda *args: data)
+    cmap = b"begincmap\n/CMapName /Adobe-GB1-UCS2 def\n2 beginbfchar\n<11cf> <4e2d>\n<0ed3> <6587>\nendbfchar\nendcmap\n"
+    monkeypatch.setattr(tex, "_unicode_map", lambda _: cmap)
+    result = materials.make_cover_letter(job, input_id=plan.id)
+    assert not result["problems"] and Path(result["path"]).read_bytes() == data
+    with db.session() as s:
+        assert material_versions.sendable(s, material_versions.current(s, result["id"]).id)
+    letter["paragraphs"] = ["未绘制"]
+    rejected = materials.make_cover_letter(job, input_id=plan.id)
+    assert "missing_text" in rejected["problems"]
+    assert materials.existing_cover_letter(job.id)["id"] == result["id"]
+
+
+def test_latex_letter_checks_visible_numbers_placeholders_and_unknown_fonts():
+    from autoapply import latex_project
+    from test_onboarding_render_journey import _text_pdf
+
+    assert latex_project._verify(_text_pdf("Reduced by 30"), ["Reduced by 30%"], letter=True) == (1, ["missing_text"])
+    assert latex_project._verify(_text_pdf("Hello [Name]"), ["Hello"], letter=True) == (1, ["placeholder"])
+    assert latex_project._verify(_cid_pdf(registry="Private"), ["中文"], letter=True) == (1, ["missing_text"])

@@ -456,23 +456,49 @@ def _letter_phrases(job):
 
 
 def _letter_claims_supported(job, paragraphs, resume, profile):
-    """Whole-line evidence prevents a correct metric or verb from being transferred to a different project."""
+    """Quote a whole entry or its sentences without pooling fragments from unrelated projects."""
     def normal(text):
         return " ".join(text.casefold().replace("’", "'").split()).strip(" .。!?？！")
 
+    def parts(text):
+        return [s.strip() for s in re.split(r"(?<=[.!?])\s+|(?<=[。！？])|\n", text) if normal(s)]
+
+    def may_start(line, j):
+        # Judge abbreviations in the source, never across two separately attested entries.
+        if not j or not line[j - 1].endswith("."):
+            return True
+        return not line[j][0].islower() and not re.search(
+            r"\b(?:[a-z]|inc|co|corp|ltd|dr|mr|mrs|ms|prof|etc|vs)\.$", line[j - 1], re.I)
+
     neutral = {normal(phrase) for phrase in _letter_phrases(job)}
-    evidence = {normal(line.lstrip(" -•*")) for line in resume.splitlines() if line.strip()}
-    evidence.update(normal(line.lstrip(" -•*")) for line in profile.splitlines() if line.lstrip().startswith("- "))
+    entries = [line.lstrip(" -•*") for line in resume.splitlines() if line.strip()]
+    entries.extend(line.lstrip(" -•*") for line in profile.splitlines() if line.lstrip().startswith("- "))
+    sources = [parts(line) for line in entries]
+    # A quotation can start at any complete sentence. Switching entries requires finishing
+    # the first and starting the next at its beginning, even across paragraph breaks.
+    boundaries = {(i, j) for i, line in enumerate(sources) for j in range(len(line)) if may_start(line, j)}
+    starts = {(i, 0) for i, line in enumerate(sources) if line}
+    positions = boundaries
     for text in paragraphs:
         if normal(text) in neutral:
             continue
-        for sentence in re.split(r"(?<=[.!?])\s+|(?<=[。！？])|\n", text):
-            claim = normal(sentence)
-            if not claim or claim in neutral:
+        for part in parts(text):
+            claim = normal(part)
+            if claim in neutral:
                 continue
-            if claim not in evidence and re.sub(LANGUAGE["prefix_pattern"], "", claim) not in evidence:
+            bare = re.sub(LANGUAGE["prefix_pattern"], "", claim)
+            following = set()
+            for i, j in positions:
+                source = normal(sources[i][j])
+                if claim == source or ((i, j) in boundaries and bare == source):
+                    if j + 1 == len(sources[i]):
+                        following.update(starts)
+                    else:
+                        following.add((i, j + 1))
+            if not following:
                 return False
-    return True
+            positions = following
+    return not positions or not positions.isdisjoint(boundaries)
 
 
 def check_letter(job: Job, letter: dict[str, Any], *, input_id=None) -> list[str]:
@@ -694,7 +720,8 @@ def make_cover_letter(job: Job, *, instructions: str = "", request_key: str = ""
             problems = check_letter(job, letter, **ref)
             rendered = render_letter(letter, out_dir, base, requirements=_requirements(job, input_id))
             problems.extend(rendered.get("problems", []))
-            if input_id:
+            # TeX checks the letter and placeholders on the CID-decoded pages during rendering.
+            if input_id and rendered.get("layout") != "latex":
                 from .material_composition import pdf_problems
                 problems.extend(pdf_problems(rendered["pdf"], [*letter["paragraphs"], _sender()[0], letter["re_line"]]))
             if rendered["pages"] != 1:

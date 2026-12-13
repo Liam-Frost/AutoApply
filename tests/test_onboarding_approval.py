@@ -254,3 +254,51 @@ def test_batch_prompts_for_unanswered_questions_without_queueing_delivery(app_en
     with db.session() as s:
         assert s.get(Draft, did).review_status == "pending"
         assert not s.query(Task).filter_by(status="queued", kind="apply").count()
+
+
+@pytest.mark.parametrize("intervene", [False, True])
+def test_chat_answers_advance_only_the_revision_written_in_this_turn(app_env, monkeypatch, intervene):
+    from autoapply import chat, llm
+    from autoapply.models import RequestReceipt
+
+    aid, _ = _make()
+    questions = [{"question": "Start date?"}, {"question": "Length?", "options": ["Four", "Eight"]},
+                 {"question": "Location?"}]
+    did = work.keep_record(aid, {"asked": questions}, {}, "https://example.invalid/form")
+    first = _seen(did, "before-turn")
+    if intervene:
+        # A web edit commits between the first chat write and its return to the caller.
+        save = drafts.edit_answer
+
+        def interrupted(*args, **kwargs):
+            result = save(*args, **kwargs)
+            if args[1] == "q1":
+                save(did, "q3", "Local", seen=_seen(did, "other-tab"))
+            return result
+
+        monkeypatch.setattr(drafts, "edit_answer", interrupted)
+
+    def agent(goal, tools, **kwargs):
+        answer = next(tool.fn for tool in tools if tool.name == "answer")
+        messages = [answer(did, "q1", "June"), answer(did, "q2", "four")]
+        if not intervene:
+            messages.append(answer(did, "q3", "Remote"))
+        return llm.AgentResult(final_text=" | ".join(messages))
+
+    monkeypatch.setattr(llm, "agent", agent)
+    message, _ = chat.reply("June, four" if intervene else "June, four, remote")
+    result = drafts.get(did)
+    values = [row["value"] for row in result["answers"]]
+    if intervene:
+        assert "record changed" in message
+        assert values == ["June", "", "Local"]
+        assert [q["id"] for q in result["unresolved"]] == ["q2"]
+    else:
+        assert values == ["June", "Four", "Remote"]
+        assert message.count("entered:") == 3 and not result["unresolved"]
+    assert result["revision"] == first["expected_revision"] + (2 if intervene else 3)
+    with db.session() as s:
+        receipts = s.query(RequestReceipt).filter_by(scope=f"draft:{did}:edit").all()
+        assert len({r.request_id for r in receipts}) == (2 if intervene else 3)
+        assert s.get(Draft, did).review_status == "pending"
+        assert not s.query(Task).filter_by(status="queued", kind="apply").count()

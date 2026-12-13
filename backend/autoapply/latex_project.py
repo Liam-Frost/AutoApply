@@ -286,14 +286,18 @@ def _resolve_cid_fonts(page):
         font[NameObject("/ToUnicode")] = stream
 
 
-def _verify(data, expected):
+def _verify(data, expected, *, letter=False):
     reader = PdfReader(io.BytesIO(data))
     try:
         for page in reader.pages:
             _resolve_cid_fonts(page)
     except ValueError:
         return len(reader.pages), ["missing_text"]
-    text = "".join(page.extract_text() or "" for page in reader.pages)
+    text = "\n".join(page.extract_text() or "" for page in reader.pages)
+    if letter:
+        from .material_composition import text_problems
+
+        return len(reader.pages), text_problems(text, expected)
     norm = lambda s: re.sub(r"\W+", "", unicodedata.normalize("NFKC", s).casefold())
     extracted = norm(text)
     missing = any(norm(s) not in extracted for s in expected)
@@ -324,7 +328,7 @@ def render(path: Path, target: Path, *, entry: str, fields: dict, projects: list
     for root in changes[0]["entries"]:
         latex_engine.compile_pdf(files, root, engine)
         data = latex_engine.compile_pdf(modified, root, engine)
-        count, problems = _verify(data, expected)
+        count, problems = _verify(data, expected, letter=True) if body is not None else _verify(data, expected)
         if root == entry and count > pages:
             problems.append("overflow")
         affected[root] = {"pages": count, "sha256": _hash(data), "problems": problems}

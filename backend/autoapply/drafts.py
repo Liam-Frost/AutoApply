@@ -179,9 +179,10 @@ def _changed(s: Any, d: Draft, reason: str, affected: dict | None = None) -> Any
     return review.record(s, d, reason=reason, affected=affected)
 
 
-def edit_answer(draft_id: int, qid: str, value: Any, *, save_rule: str = "", remember: bool = False, seen: dict | None = None) -> None:
+def edit_answer(draft_id: int, qid: str, value: Any, *, save_rule: str = "", remember: bool = False, seen: dict | None = None) -> dict | None:
     """The applicant answers a question or corrects an entry. Theirs from then on: the agent enters it as it stands.
-    ``remember`` / ``save_rule``: also from now on - written to the profile as a rule."""
+    ``remember`` / ``save_rule``: also from now on - written to the profile as a rule.
+    Return only the manifest reference created by this write, never a later edit or a replay."""
     with db.session() as s:
         review.writer(s)
         if review.request(s, f"draft:{draft_id}:edit", seen, [qid, value, save_rule, remember]):
@@ -194,6 +195,7 @@ def edit_answer(draft_id: int, qid: str, value: Any, *, save_rule: str = "", rem
         if d.review_status == "approved" and row.get("value") != value:
             before = next((a.get("value") for a in d.answers if a["id"] == qid), None)
             d.comments.append(DraftComment(comment=T("server.drafts.changedAfterTheApproval", p0=label.strip()[:120]), result=f"{_shown(before)} → {_shown(value)}"))
+        written = None
         if row.get("value") != value or row.get("dropped"):
             d.answers = [{**a, "value": value, "basis": "edited by user", "confidence": "high", "source": "profile", "dropped": False} if a["id"] == qid else a for a in d.answers]
             d.unresolved = [u for u in d.unresolved if u["id"] != qid]
@@ -203,7 +205,7 @@ def edit_answer(draft_id: int, qid: str, value: Any, *, save_rule: str = "", rem
             affected = review.conflicts(s, review.latest(s, d))
             if qid in affected and value not in ("", None, []) and review.digest(value) != affected[qid]:
                 affected.pop(qid)
-            _changed(s, d, "answer_changed", affected)
+            written = review.reference(_changed(s, d, "answer_changed", affected))
         resolved = _settled(s, d, seen, f"draft:{draft_id}:edit", saving_rule=bool(remember or save_rule.strip()))
     if resolved:
         notify.close_todos("answer", f"draft:{draft_id}")
@@ -212,6 +214,7 @@ def edit_answer(draft_id: int, qid: str, value: Any, *, save_rule: str = "", rem
         # a rule is only usable later if it says what was asked; a bare "No" means nothing on the next form
         rule = f'Form question "{label.strip()[:200]}": answer "{shown[:300]}".' + (f" Note: {note}" if note and note.lower() != shown.lower() else "")
         knowledge.append_rule(rule, source="user", section="Standard answers")
+    return written
 
 
 def drop_question(draft_id: int, qid: str, *, seen: dict | None = None) -> None:

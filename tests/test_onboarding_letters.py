@@ -216,3 +216,60 @@ def test_saved_word_settings_bind_manual_replacements_and_declared_blank_to_the_
     with pytest.raises(HTTPException) as exc:
         material_letters.save_settings({"letter_preview": updated, "cover_letter.replace": []})
     assert exc.value.status_code == 409
+
+
+@pytest.mark.parametrize("one,two,prefix", [
+    ("Built SQL reports.", "Automated API tests.", "I "),
+    ("开发了报表。", "通过了接口测试。", "我"),
+    ("Développe des rapports.", "Automatise les tests.", "Je "),
+])
+def test_claims_keep_multisentence_evidence_together(one, two, prefix):
+    from autoapply import materials
+    from autoapply.models import Job
+
+    job = Job(company="Team", title="Role")
+    source = one + ("" if one.endswith("。") else " ") + two
+    supported = materials._letter_claims_supported
+    for resume, profile in ((source, ""), ("", "## Projects\n- " + source)):
+        assert supported(job, [source], resume, profile)
+        assert supported(job, [two], resume, profile)
+        assert supported(job, ["Thank you for your time and consideration. " + source], resume, profile)
+        assert not supported(job, [source + " Unverified addition."], resume, profile)
+    assert supported(job, [prefix + source], source, "")
+    assert not supported(job, [two], "", "## Notes\n" + source)
+
+
+def test_claims_cannot_move_a_sentence_to_a_different_source_entry():
+    from autoapply import materials
+    from autoapply.models import Job
+
+    resume = "Built the Delta dashboard. Reduced latency by 30%.\nBuilt the Gamma dashboard. Reduced latency by 15%."
+    job = Job(company="Team", title="Role")
+    supported = materials._letter_claims_supported
+    assert supported(job, [" ".join(resume.splitlines())], resume, "")
+    assert supported(job, ["Built the Gamma dashboard.", "I reduced latency by 15%."], resume, "")
+    assert not supported(job, ["Built the Gamma dashboard.", "I reduced latency by 30%."], resume, "")
+    assert not supported(job, ["Built the Gamma dashboard. Reduced latency by 30%."], resume, "")
+    assert not supported(job, ["Built the Delta dashboard. Reduced latency by 99%."], resume, "")
+
+
+@pytest.mark.parametrize("entry", ["Our vendor Acme Inc. built an API.", "Our team in the U.S. built an API."])
+def test_letter_cannot_quote_a_clause_after_an_abbreviation_as_a_personal_claim(entry):
+    from autoapply import materials
+    from autoapply.models import Job
+
+    job = Job(company="Team", title="Role")
+    assert materials._letter_claims_supported(job, [entry], entry, "")
+    assert not materials._letter_claims_supported(job, ["I built an API."], entry, "")
+
+
+def test_complete_source_can_end_with_an_abbreviation():
+    from autoapply import materials
+    from autoapply.models import Job
+
+    job = Job(company="Team", title="Role")
+    supported = materials._letter_claims_supported
+    resume = "Developed APIs in C.\nAutomated API tests."
+    assert supported(job, ["Developed APIs in C. Automated API tests."], resume, "")
+    assert supported(job, ["I worked for Acme Inc. Thank you for considering my application."], "I worked for Acme Inc.", "")
+    assert not supported(job, ["Our vendor Acme Inc. I built an API."], "Our vendor Acme Inc. built an API.", "")

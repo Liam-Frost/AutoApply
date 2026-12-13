@@ -99,6 +99,18 @@ def _relocate(data, original):
     return str(config.DATA / rel) if rel and (data / rel).is_file() else original
 
 
+def _relocate_attachments(data, entries, key="path"):
+    """Rewrite only storage locations. A move never adds evidence or changes the approved bytes."""
+    changed = False
+    for entry in entries or []:
+        if original := entry.get(key):
+            new_path = _relocate(data, original)
+            if new_path != original:
+                entry[key] = new_path
+                changed = True
+    return changed
+
+
 def verify_archive(staging: Path, *, relocating=False):
     """Inspect the restored DB, its version bytes and corresponding permissions before making it live."""
     data = staging / "data"
@@ -126,7 +138,7 @@ def verify_archive(staging: Path, *, relocating=False):
                 if relocating and Path(storage) != config.DATA / relative:
                     saved.execute("UPDATE material_versions SET storage_key=? WHERE id=?", (str(config.DATA / relative), vid))
         if "application_manifests" in tables:
-            for mid, raw in saved.execute("SELECT id,items_json FROM application_manifests").fetchall():
+            for mid, raw, body_raw in saved.execute("SELECT id,items_json,body_json FROM application_manifests").fetchall():
                 items = json.loads(raw)
                 for item in items:
                     storage, sha = item.get("storage_key"), item.get("sha256")
@@ -138,11 +150,22 @@ def verify_archive(staging: Path, *, relocating=False):
                         raise ValueError("backup_version_mismatch")
                     if relocating:
                         item["storage_key"] = str(config.DATA / relative)
-                        if item.get("source"):
-                            item["source"] = _relocate(data, item["source"])
-                if relocating and items != json.loads(raw):
-                    # Keep the original observed body, digest, review and version references intact.
-                    saved.execute("UPDATE application_manifests SET items_json=? WHERE id=?", (json.dumps(items), mid))
+                if relocating:
+                    _relocate_attachments(data, items, "source")
+                    if items != json.loads(raw):
+                        saved.execute("UPDATE application_manifests SET items_json=? WHERE id=?", (json.dumps(items), mid))
+                    body = json.loads(body_raw)
+                    if _relocate_attachments(data, body.get("attachments")):
+                        saved.execute("UPDATE application_manifests SET body_json=? WHERE id=?", (json.dumps(body), mid))
+        if relocating:
+            # The editable rows must agree with the observed body and its pinned item sources.
+            for table, column in (("outgoing", "attachments"), ("drafts", "materials")):
+                if table not in tables:
+                    continue
+                for row_id, raw in saved.execute(f"SELECT id,{column} FROM {table} WHERE {column} IS NOT NULL").fetchall():
+                    attachments = json.loads(raw)
+                    if _relocate_attachments(data, attachments):
+                        saved.execute(f"UPDATE {table} SET {column}=? WHERE id=?", (json.dumps(attachments), row_id))
         if relocating and "documents" in tables:
             for did, path in saved.execute("SELECT id,path FROM documents").fetchall():
                 new_path = _relocate(data, path)

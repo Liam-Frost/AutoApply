@@ -161,3 +161,75 @@ for sql in ("UPDATE settings SET value='1' WHERE key='kept'", "DELETE FROM setti
     assert db.get_setting("kept") == "after"
     with closing(sqlite3.connect(config.DB_PATH)) as old_db:
         assert old_db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+
+
+@pytest.mark.parametrize("keep", ["library", "pinned"])
+def test_relocated_draft_and_mail_remain_editable_with_pinned_attachments(app_env, monkeypatch, keep):
+    from autoapply import backup, config, db, delivery_review as review, drafts, material_versions, outbox
+    from autoapply.agent import work
+    from autoapply.models import Application, ApplicationManifest, Document, Draft, Job, Outgoing
+    from test_onboarding_journeys import _pdf
+
+    library, extra = config.FILES / "resume.pdf", config.MATERIALS / "note.pdf"
+    _pdf(library)
+    _pdf(extra)
+    library_bytes = library.read_bytes()
+    extra.write_bytes(extra.read_bytes() + b"\n% Independent snapshot")
+    pinned_bytes = extra.read_bytes()
+    with db.session() as s:
+        job = Job(source="manual", source_id="move", title="Role", online=1, apply_url="https://example.invalid/form")
+        s.add(job)
+        s.flush()
+        app = Application(job_id=job.id, status="draft_ready")
+        s.add(app)
+        s.flush()
+        aid, url = app.id, job.apply_url
+        doc = Document(kind="resume_site", name=library.name, path=str(library))
+        s.add(doc)
+        vid = material_versions.ensure(s, doc).id
+    attachments = [{"name": library.name, "path": str(library)}, {"name": extra.name, "path": str(extra)}]
+    oid = outbox.compose(None, kind="reply", to="team@example.invalid", subject="Update", body="Attached.", attachments=attachments)
+    did = work.keep_record(aid, {"files": [{"field": "Document", "file": extra.name}],
+                                 "answers": [{"question": "Start", "entered": "June"}]},
+                           {extra.name: str(extra)}, url)
+    with db.session() as s:
+        original = review.current(s, s.get(Outgoing, oid))
+        seen = review.reference(original)
+        draft_ref = review.reference(review.current(s, s.get(Draft, did)))
+        original_hashes = [item["sha256"] for item in original.items_json]
+    archive = backup.export()
+    db.reset_engine()
+    library.unlink()
+    extra.unlink()
+    target = app_env / "relocated"
+    target.mkdir()
+    for key, location in {"DATA": target, "FILES": target / "files", "MATERIALS": target / "materials",
+                          "DB_PATH": target / "app.db", "KNOWLEDGE": app_env / "relocated-notes",
+                          "PLAYBOOKS": app_env / "relocated-notes/playbooks"}.items():
+        monkeypatch.setattr(config, key, location)
+    backup.restore(archive["path"])
+    db.init_db()
+    drop, stayed = (extra.name, library.name) if keep == "library" else (library.name, extra.name)
+    updated = outbox.edit(oid, {"remove_attachment": drop}, seen={**seen, "request_id": "remove-one"})
+    assert updated["attachments"] == [{"name": stayed, "there": True}]
+    assert updated["revision"] == seen["expected_revision"] + 1
+    with db.session() as s:
+        original = s.get(ApplicationManifest, seen["manifest_id"])
+        assert review.reference(original) == seen
+        assert [item["sha256"] for item in original.items_json] == original_hashes
+        assert [item["path"] for item in original.body_json["attachments"]] == [item["source"] for item in original.items_json]
+        current = review.current(s, s.get(Outgoing, oid))
+        assert current.items_json == [item for item in original.items_json if item["name"] == stayed]
+        assert current.items_json[0]["version_id"] == (vid if keep == "library" else None)
+        assert review.data(s, current.items_json[0]) == (library_bytes if keep == "library" else pinned_bytes)
+        draft = s.get(Draft, did)
+        manifest = review.current(s, draft)
+        assert review.reference(manifest) == draft_ref
+        assert draft.materials == manifest.body_json["attachments"]
+        assert Path(draft.materials[0]["path"]) == target / "materials" / extra.name
+        assert manifest.items_json[0]["source"] == draft.materials[0]["path"]
+        review.validate(s, draft, manifest)
+    drafts.edit_answer(did, "a1", "July", seen={**draft_ref, "request_id": "correct-date"})
+    assert drafts.get(did)["can_act"]
+    (target / "materials" / extra.name).write_bytes(b"different")
+    assert "material_changed" in drafts.get(did)["reasons"]

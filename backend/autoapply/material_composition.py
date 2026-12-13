@@ -127,10 +127,15 @@ def pdf_problems(path, required):
     """Check the actual conversion, including locked lines, without relying on a successful exit."""
     from pypdf import PdfReader
 
+    text = "\n".join(page.extract_text() or "" for page in PdfReader(str(path)).pages)
+    return text_problems(text, required)
+
+
+def text_problems(text, required):
+    """Keep numbers and punctuation intact when checking the text actually drawn in the PDF."""
     def plain(value):
         return re.sub(r"\s+", "", value).replace("\u00ad", "")
 
-    text = "\n".join(page.extract_text() or "" for page in PdfReader(str(path)).pages)
     if PLACEHOLDER.search(text) or "\ufffd" in text or not text.strip():
         return ["placeholder"]
     extracted = plain(text)

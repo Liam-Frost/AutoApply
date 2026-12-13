@@ -9,3 +9,5 @@ summary:
 ---
 
 Windows includes a verified Python runtime. Separate permissions and version checks protect edits and approved attachments. Offline TeX compilation uses a pinned local Docker image.
+
+Material plans use the posting’s application channel. Chat can save multiple answers in one message. Attachments stay editable after restoring a backup to a new folder. Cover letters support multi-sentence entries and Chinese XeLaTeX fonts.
