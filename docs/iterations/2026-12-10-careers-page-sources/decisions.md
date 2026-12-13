@@ -213,3 +213,21 @@
 - why: 活动页重试要让同一任务和未写入结果的失败批次在一个事务中重新入队。原关注和版本需有效，已有较新的重叠批次、已写入结果或已到保留期限时应拒绝。自动复核与岗位列表使用同一待核实条件。
 - rejected: 只更新队列状态会导致没有执行读取就报完成。重试旧批次覆盖最新结果会使用户看到过期的站点状态。
 - paths: backend/autoapply/careers.py, backend/autoapply/tasks.py, backend/autoapply/careers_review.py
+
+### D-20261213-careers-cooldown 站点限流后的识别任务与公开页面读取
+- tier: B
+- decided_by: agent
+- reviewed: false
+- status: active
+- why: 站点入口本身受限时继续在同一轮请求会占用其他雇主共用的额度。记录页面拒绝与服务给出的等待时间，阻止在冷却期再次导航，保留只有接口受限时原有的页面读取。没有核实成功站点的识别批次可以在原任务上延后两次，保留版本、取消、暂停和新请求取代旧请求的语义。已核实的站点及时交付，不让另一站的限流拖住整批。
+- rejected: 切换浏览器无法保证站点接受请求。延时期间占用后台工作线程会挡住其他平台。安全检查和普通拒绝不得触发同样的自动重试。
+- paths: backend/autoapply/sources/public.py, backend/autoapply/sources/careers_access.py, backend/autoapply/careers.py
+
+### D-20261213-careers-scroll Oracle 列表加载与读取预算
+- tier: B
+- decided_by: agent
+- reviewed: false
+- status: active
+- why: 大型公开招聘页的总数可能超过 80 轮能显示的数量。取代 D-20261213-careers-owner 中的滚动上限，保留归属条件。按首屏总数停止，最多 320 轮，只提取新增链接的卡片。跳过字体、图像和音视频，仅在已授权静态资源传输中断时补试一次。可见空结果和列表总数矛盾时不得当作空列表。
+- rejected: 不限制循环会在滚动异常时持续占用浏览器。对拒绝响应反复加载或直接访问内部接口会超出访问约定。
+- paths: backend/autoapply/sources/careers_readers.py

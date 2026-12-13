@@ -6,6 +6,7 @@ from ..say import say as T
 
 import html
 import re
+import threading
 import time
 from typing import Any, Callable, Iterator
 from urllib.parse import unquote, urlsplit
@@ -181,8 +182,10 @@ def _asked(r: httpx.Response) -> float | None:
 
 
 def _page_limit(who: str, header: str) -> Resting:
-    seconds = _rested(who, _retry_after(header) or 0.0, page=True)
-    return Resting(who, time.monotonic() + seconds)
+    # The router sees the response before the page does. Count it only once.
+    with _locks.setdefault(who, threading.RLock()):
+        seconds = _kept(who, page=True) or _rested(who, _retry_after(header) or 0.0, page=True)
+        return Resting(who, time.monotonic() + seconds)
 
 
 def _send(c: httpx.Client, method: str, url: str, *, gap: float = 0.5, board_page: bool = False, **kw: Any) -> httpx.Response:
@@ -195,7 +198,6 @@ def _send(c: httpx.Client, method: str, url: str, *, gap: float = 0.5, board_pag
     this scan. Asking again at once is what kept Workday refusing every board, scan after scan. "Busy" (503): wait as
     long as it asks, or longer each time, three times at most. A security check in place of an answer raises Refused at
     once, and the service is left alone for six hours."""
-    import threading
     from urllib.parse import urlparse
 
     who = service(urlparse(url).netloc)
@@ -205,7 +207,7 @@ def _send(c: httpx.Client, method: str, url: str, *, gap: float = 0.5, board_pag
     left = _kept(who)
     if left > WAIT_IN_SCAN:      # (a rest kept from before: not a single request until it is over)
         raise Resting(who, time.monotonic() + left)
-    lock = _locks.setdefault(who, threading.Lock())
+    lock = _locks.setdefault(who, threading.RLock())
     base = max(gap, PACE.get(who, 0.0))
     r = None
     for attempt in range(4):
@@ -221,14 +223,18 @@ def _send(c: httpx.Client, method: str, url: str, *, gap: float = 0.5, board_pag
             _last[who] = time.monotonic()
             if r.status_code == 429:
                 n = _strikes[who] = _strikes.get(who, 0) + 1
+                _pace[who] = min(SLOWEST, max(_pace.get(who, base), base) * 2)
+                _answered[who] = 0
                 # Discovery is already reading the public page. Do not retry it
                 # as a browser fallback or hold a worker for a second probe.
                 if board_page:
+                    if "html" in r.headers.get("content-type", "") and CHALLENGE.search(r.text[:4000]):
+                        _refused[who] = _last[who]
+                        _rested(who, max(REFUSED_FOR, _asked(r) or 0.0), page=True)
+                        raise Refused(f"{who} requires a security check")
                     raise _page_limit(who, r.headers.get("Retry-After", ""))
                 asked = _asked(r)
                 _rest[who] = _last[who] + (asked if asked is not None else min(1800.0, 60.0 * 2 ** (n - 1)))
-                _pace[who] = min(SLOWEST, max(_pace.get(who, base), base) * 2)
-                _answered[who] = 0
             elif r.status_code < 400:
                 if _strikes.get(who) or who in _kept_names():
                     _answered_again(who)
@@ -367,16 +373,25 @@ def _workday_routes(host: str, tenant: str, site: str) -> Callable:
                 and body["appliedFacets"] == {} and type(body["offset"]) is int and body["offset"] >= 0
                 and type(body["limit"]) is int and 0 < body["limit"] <= 20 and isinstance(body["searchText"], str))
 
+    limited = False
+
     def route_request(route):
+        nonlocal limited
         request = route.request
         current = request.url
         for _ in range(6):
             if not current or not allowed(request, current):
                 break
             try:
+                if limited:
+                    route.fulfill(status=429, body="")
+                    return
                 response = route.fetch(url=current, max_redirects=0, timeout=15000)
             except Exception:
                 break
+            if response.status == 429:
+                limited = True
+                _page_limit(service(host), response.headers.get("retry-after", ""))
             if not (300 <= response.status < 400 and response.headers.get("location")):
                 route.fulfill(response=response)
                 return
@@ -414,6 +429,9 @@ def workday_in_page(page: Any, host: str, tenant: str, site: str, *, search: str
 
     def ask(method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any] | None:
         page.wait_for_timeout(PAGE_GAP_MS)
+        remaining = _kept(who, page=True)
+        if remaining:
+            raise Resting(who, time.monotonic() + remaining)
         got = page.evaluate(_ASK, {"method": method, "url": base + path, "body": body}) or {}
         status = int(got.get("status") or 0)
         if status == 429:

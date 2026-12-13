@@ -9,6 +9,7 @@ A derived view of every decision log and ADR. The source column says where the f
 |---|---|---|---|---|---|---|---|
 | D-20261213-careers-amazon | 2026-12-13 | C | active | human | true | 相同正文与不同招聘编号 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-board-proof | 2026-12-13 | B | active | agent | false | 招聘站归属复查与共享冷却 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261213-careers-cooldown | 2026-12-13 | B | active | agent | false | 站点限流后的识别任务与公开页面读取 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-evidence | 2026-12-13 | B | active | agent | false | 复核边界与重复申请保护 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-learn | 2026-12-13 | B | active | agent | false | 普通网页规则及自有域名 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-notify | 2026-12-13 | B | active | agent | false | 试读资格和通知认领 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
@@ -17,6 +18,7 @@ A derived view of every decision log and ADR. The source column says where the f
 | D-20261213-careers-resume | 2026-12-13 | B | active | agent | false | 中断批次的活动页重试 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-retention | 2026-12-13 | B | active | agent | false | 试读翻页与请求重放 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-routing | 2026-12-13 | B | active | agent | false | 读取入口与最后一次完整结果 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261213-careers-scroll | 2026-12-13 | B | active | agent | false | Oracle 列表加载与读取预算 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-snapshot | 2026-12-13 | B | active | agent | false | 扫描、复核和申请时的身份检查 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261212-application-materials | 2026-12-12 | C | active | human | true | 一份申请如何选取事实、版式和附件，并保留用户批准的版本？ | docs/decisions/log.md |
 | D-20261212-careers-acceptance | 2026-12-12 | C | active | human | true | 90% 识别率的分母和多系统成功条件是什么？如何判定规则复用、改版恢复和两家旧来源迁移达到验收要求？ | docs/iterations/2026-12-10-careers-page-sources/decisions.md |

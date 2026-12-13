@@ -241,6 +241,9 @@ def _oracle_listing(url):
     return dest
 
 
+_ORACLE_MAX_PAGES = 320
+
+
 def oracle(e, keep):
     """Read the public candidate experience pages, including paged listings and posting details."""
     host, site = e["ref"]["host"], e["ref"]["site"]
@@ -254,17 +257,24 @@ def oracle(e, keep):
         anchors.or_(empty).first.wait_for(state="visible", timeout=90000)
         # Collect list pages first. Opening a preview can reset the infinite scroll observer.
         postings = []
-        for _ in range(80):
+        expected = None
+        previous = []
+        for number in range(_ORACLE_MAX_PAGES):
+            # Infinite scroll retains thousands of tiles. Extract each title
+            # and location once, including on boards that replace a whole page.
             page.wait_for_timeout(1000)
-            links = page.evaluate("""() => Array.from(document.querySelectorAll('a[href*="/job/"]'),
-                a => {
+            links = page.evaluate("""previous => {
+              const known = new Set(previous)
+              return [...document.querySelectorAll('a[href*="/job/"]')]
+                .filter(a => !known.has(a.href)).map(a => {
                     const card = a.closest('.job-tile,.job-list-item,li,article,[class*="job-list__item"]')
                     const loc = card?.querySelector('[class*="--locations"]')?.parentElement
                     return {url:a.href, tile:!!card?.matches('.job-tile'),
                         title:card?.querySelector('.job-tile__title')?.innerText.trim() || a.innerText.trim(),
                         location:loc?.querySelector('[class$="__job-info-value"]')?.innerText.trim()
                             || card?.querySelector('[class*=location],[data-qa*=location],[itemprop=jobLocation]')?.innerText.trim() || ''}
-                })""")
+                })
+            }""", previous)
             fresh = []
             for link in links:
                 u = urlsplit(link["url"])
@@ -275,9 +285,10 @@ def oracle(e, keep):
                 if key not in seen:
                     seen.add(key)
                     fresh.append((key, link))
-            body = page.locator("body").inner_text()
-            total = re.search(r"Job search results\s+([\d,]+)", body, re.I)
-            expected = int(total[1].replace(",", "")) if total else None
+            if number == 0:
+                body = page.locator("body").inner_text()
+                total = re.search(r"Job search results\s+([\d,]+)", body, re.I)
+                expected = int(total[1].replace(",", "")) if total else None
             if not fresh:
                 if not seen and (expected or not empty.first.is_visible()
                                  or not re.search(r"(?im)^no (?:matching )?(?:jobs|results|positions)\b", body)):
@@ -291,21 +302,25 @@ def oracle(e, keep):
                 if len(seen) > expected:
                     e["partial"] = True
                 break
-            if nxt.count() and nxt.first.is_enabled():
-                nxt.first.click()
-            elif total:
-                anchors.last.scroll_into_view_if_needed()
-                page.mouse.wheel(0, 1200)
-            else:
-                break
-            try:
-                page.wait_for_function("""previous => [...document.querySelectorAll('a[href*="/job/"]')]
-                    .some(a => !previous.includes(a.href))""", arg=[a["url"] for a in links], timeout=45000)
-            except Exception:
+            if number + 1 == _ORACLE_MAX_PAGES:
                 e["partial"] = True
                 break
-        else:
-            e["partial"] = True
+            previous.extend(a["url"] for a in links)
+            try:
+                if nxt.count() and nxt.first.is_enabled():
+                    nxt.first.click()
+                elif expected is not None:
+                    anchors.last.scroll_into_view_if_needed()
+                    page.mouse.wheel(0, 1200)
+                else:
+                    break
+                page.wait_for_function("""previous => {
+                    const known = new Set(previous)
+                    return [...document.querySelectorAll('a[href*="/job/"]')].some(a => !known.has(a.href))
+                }""", arg=previous, timeout=45000)
+            except (BrowserError, TimeoutError):
+                e["partial"] = True
+                break
         for key, link in postings:
             jd = ""
             if not link["location"]:

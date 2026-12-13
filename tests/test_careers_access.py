@@ -565,7 +565,7 @@ def test_oracle_skips_decorations_and_retries_only_interrupted_assets(monkeypatc
         assert route.fulfill.called == ok and route.abort.called != ok
 
 
-@pytest.mark.parametrize("visible,body", [(False, "No jobs"), (True, "Job search results 25\\nNo jobs")])
+@pytest.mark.parametrize("visible,body", [(False, "No jobs"), (True, "Job search results 25\nNo jobs")])
 def test_oracle_hidden_or_contradictory_empty_state_is_not_success(monkeypatch, visible, body):
     from contextlib import nullcontext
     from unittest.mock import Mock
@@ -579,3 +579,35 @@ def test_oracle_hidden_or_contradictory_empty_state_is_not_success(monkeypatch, 
     page.evaluate.return_value = []
     with pytest.raises(ValueError, match="No verifiable Oracle listing"):
         list(readers.oracle({"url": url, **employers.detect(url)}, lambda *_: False))
+
+
+@pytest.mark.parametrize("limit,complete", [(90, True), (81, False)])
+def test_oracle_long_list_stops_at_reported_total_or_before_budget(monkeypatch, limit, complete):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from autoapply.sources import careers_readers as readers
+
+    url = "https://demo.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/DEMO/"
+    entry = {"name": "Demo", "url": url + "jobs", **employers.detect(url)}
+    page = Mock()
+    monkeypatch.setattr(readers, "public_page", lambda *a, **kw: nullcontext(page))
+    monkeypatch.setattr(readers, "_ORACLE_MAX_PAGES", limit)
+    page.get_by_role.return_value.count.return_value = 0
+    page.locator.return_value.inner_text.return_value = "Job search results 83"
+    page.evaluate.side_effect = [[dict(url=url + f"job/{i}", title="Staff", location="Remote")] for i in range(83)]
+    rows = list(readers.oracle(entry, lambda *_: False))
+    assert len(rows) == min(83, limit)
+    assert bool(entry.get("partial")) is not complete
+    assert page.wait_for_function.call_count == len(rows) - 1
+
+
+def test_discovery_never_retries_a_rate_limited_challenge(app_env, monkeypatch):
+    from autoapply.sources import public
+
+    for attr in ("_last", "_refused", "_strikes", "_pace", "_rest", "_answered"):
+        monkeypatch.setattr(public, attr, {})
+    monkeypatch.setattr(httpx.Client, "request", lambda *a, **kw: httpx.Response(
+        429, html="Verify you are human"))
+    hit, = inspect_site("https://demo.wd3.myworkdayjobs.com/Staff", "Demo")
+    assert hit.reason == "restricted" and not hit.retry_after
+    assert public._kept("myworkdayjobs.com", page=True) > public.REFUSED_FOR - 10

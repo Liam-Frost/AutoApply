@@ -290,6 +290,9 @@ def test_first_unanswered_press_is_only_verified_after_public_job_reopens(app_en
     from autoapply.agent import work, run
     from autoapply.models import Application, Draft, Task, UNKNOWN
 
+    from autoapply import delivery_review
+
+    db.set_setting("submit.policy", "approve")
     with db.session() as s:
         job = Job(source="page", source_id="form", title="Intern", company="Demo", apply_url="https://demo.test/jobs/123")
         s.add(job)
@@ -298,8 +301,10 @@ def test_first_unanswered_press_is_only_verified_after_public_job_reopens(app_en
         app = Application(job_id=jid, status="approved")
         s.add(app)
         s.flush()
-        s.add(Draft(application_id=app.id, review_status="approved"))
-    db.set_setting("submit.policy", "approve")
+        draft = Draft(application_id=app.id, review_status="approved")
+        s.add(draft)
+        s.flush()
+        delivery_review.review(s, delivery_review.record(s, draft), "approved")
     modes = []
     presses = []
 

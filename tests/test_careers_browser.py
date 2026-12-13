@@ -144,3 +144,20 @@ def test_workday_in_page_rejects_bad_board_or_detail_before_fetch(app_env):
     with pytest.raises(ValueError):
         list(public.workday_in_page(page, HOST, "demo", "External"))
     page.evaluate.assert_called_once()
+
+
+def test_subresource_limit_prevents_follow_up_requests_on_workday_page(app_env):
+    context = Mock()
+    public._workday_routes(HOST, "demo", "External")(context)
+    handle = context.route.call_args.args[1]
+    first = Mock()
+    first.request.url, first.request.method = ROOT + "/config", "GET"
+    first.fetch.return_value = Mock(status=429, headers={"retry-after": "7200"})
+    handle(first)
+    assert 7180 < public._kept("myworkdayjobs.com", page=True) <= 7200
+    later = Mock()
+    later.request.url, later.request.method = ROOT + "/jobs", "GET"
+    handle(later)
+    later.fetch.assert_not_called()
+    later.fulfill.assert_called_once_with(status=429, body="")
+    assert db.get_setting(public.RESTING)["myworkdayjobs.com"]["strikes"] == 1
