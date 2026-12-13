@@ -164,6 +164,8 @@ class Hands:
 
     def __init__(self, page: Any, *, files: dict[str, str] | None = None, shots: Path | None = None) -> None:
         self.page, self.files, self.shots = page, dict(files or {}), shots
+        self.dialogs = None
+        self.failed_uploads = set()
         self.snapshot_upload: Any = None
         self.manifest_id: int | None = None
         self.job_id: int | None = None
@@ -283,7 +285,10 @@ class Hands:
         if new:
             self.page = new[-1]
             try:
-                self.page.bring_to_front()
+                if self.dialogs:
+                    self.dialogs.watch(self.page)
+                if not getattr(self.page.context, "_background_only", False):
+                    self.page.bring_to_front()
             except Exception:  # noqa: BLE001
                 pass
             self._seen = {}
@@ -310,6 +315,13 @@ class Hands:
             if at["w"] < 2 or at["h"] < 2:       # there without being seen (a file field, a styled checkbox): pressed through the page
                 self.page.evaluate("() => { window.__aaAt.click(); }")
                 return f"clicked {what} (it has no size on screen, so through the page)." + self._settle(before)
+        if self.failed_uploads and self.page.evaluate(r"""([x,y]) => {
+            const e = document.elementFromPoint(x,y)?.closest("button,input,a,[role=button]");
+            if (!e || !/^(next|continue|submit( application)?|\u4e0b\u4e00\u6b65|\u7ee7\u7eed|\u63d0\u4ea4)$/i.test((e.innerText || e.value || e.ariaLabel || '').trim())) return false;
+            return [...(e.form || document).querySelectorAll('input[type=file]')].some(f =>
+                (f.required || f.getAttribute('aria-required') === 'true') && !f.files.length);
+        }""", [px, py]):
+            raise ValueError("A required file is missing. Resolve the failed upload before continuing.")
         if trace:
             trace.arm(px, py, bool(ref or selector))
         self.page.mouse.click(px, py)
@@ -382,6 +394,7 @@ class Hands:
 
     def upload(self, file: str, ref: str = "", selector: str = "") -> str:
         """Give one of the applicant's files to a file field, or to the button that opens the file window."""
+        self.failed_uploads.add((ref, selector))
         if file not in self.files:
             raise LookupError(f"there is no file called {file!r}. The applicant's files: {sorted(self.files)}")
         if check := getattr(self, "check_attachment", None):
@@ -413,10 +426,10 @@ class Hands:
         if self.snapshot_upload:
             path = self.snapshot_upload(path)
         path = self._check_upload(file, path)
-        from .upload_recovery import attachment_state, listen, name_limit
+        from .upload_recovery import attachment_state, listen, name_limit, upload_errors
 
         messages = []
-        stop = listen(self.page, messages)
+        stop = listen(self.page, messages, self.dialogs)
         original_page = self.page
         try:
             initial = attachment_state(original_page, start=True)
@@ -447,7 +460,7 @@ class Hands:
                 settled = self._settle(before, 1.5)
                 current = attachment_state(original_page)
                 deadline = time.monotonic() + 12
-                if messages:
+                if upload_errors(messages):
                     raise ValueError("The site raised another dialog after the single retry. Check the attachment.")
                 while current and time.monotonic() < deadline:
                     if not current["pending"] and not current["error"] and alias.casefold() in current["text"].casefold():
@@ -458,6 +471,7 @@ class Hands:
                     raise ValueError("The short filename was tried once. Verify the attachment row before another upload.")
         finally:
             stop()
+        self.failed_uploads.discard((ref, selector))
         self.uploaded[file] = path
         return f"gave {Path(path).name!r} to [{at['ref']}]." + settled
 
@@ -521,10 +535,15 @@ class Hands:
             pages = self._pages()
             if gone is self.page:
                 self.page = pages[-1]
+                if self.dialogs:
+                    self.dialogs.watch(self.page)
         if switch_to and 1 <= switch_to <= len(pages):
             self.page = pages[switch_to - 1]
             try:
-                self.page.bring_to_front()
+                if self.dialogs:
+                    self.dialogs.watch(self.page)
+                if not getattr(self.page.context, "_background_only", False):
+                    self.page.bring_to_front()
             except Exception:  # noqa: BLE001
                 pass
         lines = []
@@ -562,6 +581,8 @@ class Hands:
                     break
                 try:
                     out.append(f"{n}. {can[do](**act)}")
+                    if self.dialogs:
+                        self.dialogs.check()
                 except Exception as e:  # noqa: BLE001 - told, and the rest is not done on a page that is not as expected
                     out.append(f"{n}. {do} FAILED: {type(e).__name__}: {e}; the actions after it were not done")
                     break

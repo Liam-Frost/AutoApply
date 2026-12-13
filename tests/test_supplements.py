@@ -46,6 +46,31 @@ def choose(aid, tmp_path, item, library=False):
     return api.apply(aid, command(aid, "choose", item=item), (path.name, path.read_bytes(), library))
 
 
+def fake_writer(monkeypatch):
+    """The model that writes a requested document (supplement_build.write), and its check. Anything else: no model."""
+    from autoapply import llm
+
+    calls = []
+
+    def model(prompt, schema, **kwargs):
+        keys = set(schema["properties"])
+        calls.append((keys, prompt))
+        if keys == {"title", "text"}:
+            return {"title": "Work History" if "history" in prompt.lower() else "Document",
+                    "text": "Example Labs - Data Intern (2026)\n- Built SQL reports from the applicant's material."}
+        if keys == {"unsupported_claims", "missing"}:
+            return {"unsupported_claims": ["Example doubt."], "missing": []}
+        raise llm.LLMUnavailable("no model in tests")
+
+    monkeypatch.setattr(llm, "json", model)
+    return calls
+
+
+@pytest.fixture(autouse=True)
+def writer(monkeypatch):
+    return fake_writer(monkeypatch)
+
+
 @pytest.fixture(autouse=True)
 def recorded_uploads(agent, monkeypatch):
     # The general agent fixture predates the per-run source map. Mirror run.apply.
@@ -88,11 +113,15 @@ def test_posting_to_exact_version_once(agent, tmp_path):
         assert delivery_review.current(s, app.drafts[-1]).items_json[0]["version_id"] == chosen["version_id"]
 
 
-def test_generated_preview_requires_selection(agent):
+def test_generated_preview_requires_selection(agent, writer):
     aid = start(agent, "Work History")
     item = api.get(aid)["items"][0]["id"]
     do(aid, "generate", item=item, confirmed=True, text="Built SQL reports.")
     assert tasks.drain() == 1
+    # the agent wrote it: the owner's words are an instruction in the prompt, the check's doubts stay with the document
+    wrote = [prompt for keys, prompt in writer if keys == {"title", "text"}]
+    assert len(wrote) == 1 and "Built SQL reports." in wrote[0] and "<profile>" in wrote[0] and "<job>" in wrote[0]
+    assert api.get(aid)["items"][0]["doubts"] == ["unsupported: Example doubt."]
     preview = api.get(aid)["items"][0]["preview"]
     with pytest.raises(delivery_review.Conflict):
         do(aid, "continue")
@@ -278,9 +307,28 @@ def test_issuer_documents_are_never_authored(agent, tmp_path, label):
         vid = material_versions.ensure(s, doc).id
     with pytest.raises(delivery_review.Conflict):
         do(aid, "choose", item=item["id"], version_id=vid)
+    # A document of another kind (a statement, a supporting document) is written by the agent like a work history.
     unknown = do(aid, "add", label="Supporting document")["items"][-1]
-    with pytest.raises(delivery_review.Conflict):
-        do(aid, "generate", item=unknown["id"], text="Unverified", confirmed=True)
+    assert unknown["kind"] == "other"
+    assert next(i for i in do(aid, "generate", item=unknown["id"], text="", confirmed=True)["items"]
+                if i["id"] == unknown["id"])["building"]
+
+
+def test_an_empty_instruction_still_yields_a_written_document(agent, writer):
+    from pypdf import PdfReader
+    from autoapply.models import MaterialVersion
+
+    aid = start(agent, "Work History")
+    item = api.get(aid)["items"][0]["id"]
+    do(aid, "generate", item=item, confirmed=True)
+    assert tasks.drain() == 1
+    wrote = [prompt for keys, prompt in writer if keys == {"title", "text"}]
+    assert len(wrote) == 1 and "(none: write the complete document from the material)" in wrote[0]
+    assert any(keys == {"unsupported_claims", "missing"} for keys, _ in writer)      # the second pass ran
+    preview = api.get(aid)["items"][0]["preview"]
+    with db.session() as s:
+        text = PdfReader(s.get(MaterialVersion, preview["version_id"]).storage_key).pages[0].extract_text()
+    assert "Work History" in text and "Built SQL reports from the applicant" in text
 
 
 def test_returned_draft_restarts_with_the_chosen_document(agent, tmp_path):

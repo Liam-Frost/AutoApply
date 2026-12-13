@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { canGenerate, canPrepare, draftText } from '../src/supplements'
+import { canGenerate, canPrepare } from '../src/supplements'
 
 test('approval of the individual document precedes handoff', () => {
   const waiting = { phase: 'waiting', questions: [] }
@@ -13,13 +13,14 @@ test('approval of the individual document precedes handoff', () => {
   expect(canPrepare({ ...waiting, items: [{ skip: true, level: 'conditional' }] })).toBe(true)
 })
 
-test('drafts use selected facts only and certificates have no generator', () => {
-  for (const kind of ['proof', 'official', 'link']) expect(canGenerate({ kind })).toBe(false)
+test('the agent writes requested documents and never one only an issuer can produce', () => {
+  for (const kind of ['proof', 'official', 'link']) expect(canGenerate({ kind, formats: [] })).toBe(false)
   expect(canGenerate({ kind: 'history', formats: ['pdf'] })).toBe(true)
-  expect(draftText([{ id: 2, text: 'Keep' }, { id: 1, text: 'Omit' }], [2])).toBe('Keep')
+  expect(canGenerate({ kind: 'portfolio', formats: [] })).toBe(true)
+  expect(canGenerate({ kind: 'history', formats: ['docx'] })).toBe(false)
 })
 
 
-test('unclassified requests do not accept an authored document', () => {
-  expect(canGenerate({ kind: 'other', formats: [] })).toBe(false)
+test('a statement or another requested document is written by the agent too', () => {
+  expect(canGenerate({ kind: 'other', formats: [] })).toBe(true)
 })

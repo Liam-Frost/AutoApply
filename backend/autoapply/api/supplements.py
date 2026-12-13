@@ -25,7 +25,7 @@ class Command(BaseModel):
     input_id: int | None = Field(None, gt=0)
     version_id: int = 0
     text: str = Field("", max_length=24000)
-    sources: list[int] = Field(default_factory=list, max_length=40)
+    sources: list[int | str] = Field(default_factory=list, max_length=40)
     originals: list[int] = Field(default_factory=list, max_length=20)
     confirmed: bool = False
 
@@ -175,17 +175,16 @@ def change(s, app, d, sheet, cmd, upload):
             raise review.Conflict("invalid_format")
         item["url"] = cmd.text
     elif cmd.action == "generate":
-        if item["kind"] not in ("history", "portfolio", "other") or not cmd.confirmed or (item["formats"] and "pdf" not in item["formats"]):
-            raise review.Conflict("unverified_attachment")
-        if item["kind"] == "other" and (cmd.text.strip() or not cmd.originals):
+        # The agent writes the document (supplement_build): what the applicant typed is an instruction and may be empty.
+        # A document only its issuer can produce is never written.
+        if item["kind"] not in supplement_build.WRITTEN or not cmd.confirmed or (item["formats"] and "pdf" not in item["formats"]):
             raise review.Conflict("unverified_attachment")
         prior = item.get("recipe", {})
         if prior.get("history") and prior["text"] == cmd.text.strip() and not set(prior["history"]) <= set(cmd.sources):
             raise review.Conflict("facts_changed")
         if cmd.sources and (item["kind"] != "history" or not set(cmd.sources) <= {x["id"] for x in sup.history(s, app)}):
             raise review.Conflict("facts_changed")
-        if (item["kind"] == "history" and cmd.originals or item["kind"] == "portfolio" and not cmd.originals
-                or not cmd.originals and not cmd.text.strip()):
+        if item["kind"] == "history" and cmd.originals:
             raise review.Conflict("material_missing")
         refs = [sup.candidate(s, app, item, vid, ingredient=True) for vid in cmd.originals]
         item["recipe"] = {"history": cmd.sources, "refs": refs, "text": cmd.text.strip()}

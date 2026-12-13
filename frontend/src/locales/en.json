@@ -1,6 +1,5 @@
 {
   "supplement": {
-    "combine": "Combine PDFs",
     "webTarget": "Upload to the employer’s site",
     "portalTarget": "Upload to the portal and check this application package",
     "mailTarget": "Update email draft only",
@@ -82,12 +81,11 @@
     "na": "Confirm it does not apply",
     "omit": "Skip this time",
     "keep": "Also save uploads to the library (this application only by default)",
-    "sources": "Choose verified experience or enter your own facts below.",
-    "insert": "Draft from selected experience",
-    "body": "Review and edit the text",
-    "portfolioHow": "Select original PDFs in order. The agent adds a contents page and appends the originals.",
-    "merge": "Select any PDFs to merge in order.",
-    "confirm": "I checked this content and allow its use for this application.",
+    "sources": "The agent writes from your whole profile, résumé and saved experience. Tick experience to put first (optional).",
+    "body": "Instructions for the agent (optional): what to stress, what to leave out, how long",
+    "portfolioHow": "The agent writes a summary page from your profile and résumé. Tick original PDFs to append, in order (optional).",
+    "merge": "The agent writes this document from your profile and résumé. Tick PDFs to append, in order (optional).",
+    "confirm": "Write it from my profile and résumé for this application.",
     "make": "Create PDF preview"
   },
   "recovery": {

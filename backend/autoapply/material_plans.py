@@ -37,6 +37,10 @@ def identity():
             key, value = key.casefold().strip(), value.strip()
             if value and re.fullmatch(r"contact|e-?mail|courriel|(?:t[eé]l[eé])?phone|\u90ae\u7bb1|"
                                       r"\u7535\u8bdd|\u8054\u7cfb\u65b9\u5f0f", key):
+                if re.fullmatch(r"e-?mail|courriel|\u90ae\u7bb1", key):
+                    address = re.fullmatch(r"([^\s@]+@[^\s@]+)\s+\(.*\)", value)
+                    if address:
+                        value = address[1]
                 contacts.append(value)
     return {"name": material_letters.sender()["name"], "contact": " · ".join(dict.fromkeys(contacts))}
 

@@ -266,6 +266,20 @@ def data(s: Any, item: dict, *, historical: bool = False) -> bytes:
         raise Conflict("unverified_attachment")
     vid = item.get("version_id")
     if not historical:
+        if item.get("redaction") or item.get("ingredient_names"):
+            from .agent import pdf_redaction, work
+
+            folder = work.folder_of(item["application_id"])
+            if any(pdf_redaction.requirement_path(folder, name).exists() for name in item.get("ingredient_names", [])):
+                raise Conflict("material_changed")
+            if meta := item.get("redaction"):
+                original = s.get(MaterialVersion, item["source_version_ids"][0])
+                try:
+                    proof = pdf_redaction.verified_source(folder, {meta["source"]: original.storage_key}, item["name"])
+                except (OSError, KeyError, TypeError, ValueError) as exc:
+                    raise Conflict("material_changed") from exc
+                if proof != meta:
+                    raise Conflict("material_changed")
         if item.get("unverified_sources"):
             raise Conflict("unverified_attachment")
         for source_id in item.get("source_version_ids", []):
@@ -359,8 +373,12 @@ def prepare_upload(job_id: int, name: str, source: str, path: str, *, alias: str
         if not app:
             raise Conflict("application_closed")
         _available(app)
-        item = _items(s, [{"name": name, "path": source}])[0]
-        if not item.get("version_id"):
+        prior = latest(s, app.drafts[-1]) if app.drafts else None
+        item = next((i for i in prior.items_json if i.get("recovered") and i["name"] == name
+                     and i["storage_key"] == source), None) if prior else None
+        if not item:
+            item = _items(s, [{"name": name, "path": source}])[0]
+        if not item.get("version_id") and not item.get("redaction"):
             raise Conflict("unverified_attachment")
         _scope(s, item, app.job, _web_channel(app.job), app.id)
         blob = data(s, item)
@@ -516,6 +534,18 @@ def record(s: Any, row: Draft | Outgoing, *, reason: str = "", affected: dict | 
     app = s.get(Application, row.application_id) if row.application_id else None
     body = _body(row)
     items = _items(s, body["attachments"], legacy=legacy) if not prev else list(prev.items_json)
+    if not prev and not legacy and isinstance(row, Draft) and app and items:
+        # A new preparation can reuse the last reviewed upload, but never inherit its approval.
+        older = s.query(Draft).filter_by(application_id=app.id).filter(Draft.id < row.id).order_by(Draft.id.desc()).first()
+        prior = latest(s, older) if older else None
+        recovered = {(i["name"], i["sha256"]): i for i in prior.items_json if i.get("recovered")} if prior else {}
+        for index, item in enumerate(items):
+            original = recovered.get((item["name"], item["sha256"]))
+            if original and (not item.get("version_id") or item["version_id"] == original.get("version_id")):
+                _scope(s, original, app.job, _web_channel(app.job), app.id)
+                data(s, original)
+                items[index] = dict(original, slot=item["slot"], source=item["source"],
+                                    required=item["required"] or original["required"])
     if prev and body["attachments"] != prev.body_json["attachments"]:
         items = [item for entry in body["attachments"] for item in prev.items_json
                  if item["name"] == entry.get("name") and item["source"] == entry.get("path", "")]

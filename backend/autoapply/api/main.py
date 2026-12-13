@@ -4590,10 +4590,10 @@ def prep_story_questions(session_id: int) -> list[dict[str, Any]]:
 
 
 @app.post("/api/preparation/stories/{story_id}/answer-variants")
-def prep_story_variants(story_id: int) -> dict[str, str]:
+def prep_story_variants(story_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, str]:
     from ..prep import stories
 
-    return _prep(stories.answer_variants, story_id)
+    return _prep(stories.answer_variants, story_id, str((body or {}).get("question") or "")[:2000])
 
 
 @app.post("/api/preparation/sessions/{session_id}/artifacts")

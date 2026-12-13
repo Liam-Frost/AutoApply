@@ -170,9 +170,10 @@ def test_finished_resume_enables_scoring_and_authorised_preparation_before_profi
     monkeypatch.setattr(scoring, "_whole_text", lambda job_id: None)
     assert scoring.score_job(jid)["score"] == 9
     assert "<applicant>\nAPI maintenance\n</applicant>" in seen[0]
-    assert scoring.queue_qualifying() == 0
-    db.set_setting("queue.min_score_for_draft", 7)
+    # Preparing qualifying postings is on by default (consents.DEFAULTS): a 9 reaches the default line of 8 and is
+    # prepared from the finished résumé alone, without a profile and without switching anything on first.
     assert scoring.queue_qualifying() == 1
+    assert scoring.queue_qualifying() == 0      # (once: it is queued now)
     with db.session() as s:
         assert s.query(Task).filter_by(status="queued", kind="apply").one().payload["auto_prepare"]
 

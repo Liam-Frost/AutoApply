@@ -35,7 +35,7 @@ def resume(s, job_id, *, instructions=None):
 
     previous = s.query(Task).filter_by(kind="apply", ref=f"job:{job_id}").order_by(Task.id.desc()).first()
     values = (previous.payload or {}) if previous else {}
-    keys = ("input_id", "consent_ids", "auto_prepare", "manifest_id", "expected_revision", "profile_revision",
+    keys = ("input_id", "consent_ids", "auto_prepare", "manifest_id", "expected_revision", "apply_entry", "profile_revision",
             "review_only", "continuation", "verified_manifest_id", "instructions", "browser_backend")
     result = {"job_id": job_id, **{k: values[k] for k in keys if k in values}}
     if instructions is not None:
@@ -62,6 +62,13 @@ def bind(s, kind, payload):
             app = job.application
             prior = delivery_review.latest(s, app.drafts[-1]) if app and app.drafts else None
             result.setdefault("read_manifest_id", prior.id if prior else 0)
+            if prior and prior.items_json and all(i.get("recovered") for i in prior.items_json) and not result.get("input_id"):
+                result["restore_files"] = prior.id
+                from . import material_plans
+                if not result.get("manifest_id"):
+                    result.setdefault("expected_revision", material_plans.job_revision(job))
+                    result.setdefault("apply_entry", [job.apply_url, job.channel])
+                return result
     if kind == "apply" and not (result.get("input_id") or result.get("manifest_id")) and result.get("job_id"):
         from . import material_plans
         from .models import UNKNOWN, Document
@@ -69,6 +76,7 @@ def bind(s, kind, payload):
         job = s.get(Job, result["job_id"])
         if job and not (job.application and job.application.status == UNKNOWN):
             result.setdefault("expected_revision", material_plans.job_revision(job))
+            result.setdefault("apply_entry", [job.apply_url, job.channel])
             if s.query(Document.id).filter_by(active=1, job_id=None).first():
                 channel = "mail" if job.channel == "email" else "portal" if job.channel == "PD Portal" or job.ats == "pdportal" else "web"
                 selection = material_plans.files_for_job(s, job, channel=channel)
@@ -128,12 +136,20 @@ def check_task(s):
         current = delivery_review.latest(s, app.drafts[-1]) if app and app.drafts else None
         if payload["read_manifest_id"] != (current.id if current else 0):
             raise HTTPException(409, "version_changed")
-    if kind == "apply" and payload.get("expected_revision") and not payload.get("manifest_id"):
-        from . import material_plans
+    # The posting's text being read again (its description, deadline, place) does not fail an application: the
+    # address it is applied at or the way it is applied changing does (as agent/work.py check_access).
+    if kind == "apply" and payload.get("job_id") and not payload.get("manifest_id"):
         job = s.get(Job, payload["job_id"])
-        if not job or payload["expected_revision"] != material_plans.job_revision(job):
+        if not job or ("apply_entry" in payload and list(payload["apply_entry"]) != [job.apply_url, job.channel]):
             raise HTTPException(409, "posting_changed")
     if payload.get("input_id"):
-        from . import material_plans
+        from . import delivery_review
+        from .models import MaterialInput
         job = s.get(Job, payload["job_id"])
-        material_plans.require_input(s, job, payload["input_id"])
+        if kind == "apply":
+            problems = delivery_review.plan_problems(s, job, s.get(MaterialInput, payload["input_id"]))
+            if problems:
+                raise HTTPException(409, problems[0])
+        else:
+            from . import material_plans
+            material_plans.require_input(s, job, payload["input_id"])

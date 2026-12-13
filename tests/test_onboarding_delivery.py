@@ -622,6 +622,10 @@ def test_selected_input_does_not_reuse_another_letter_or_switch_resume(app_env, 
     desk.cover_letter("Use a formal tone.")
     assert requests == [{"job_id": job, "request_key": "current", "instructions": "Use a formal tone.", "input_id": 4}]
     assert "letter.pdf" not in hands.files
+    # The plan every application gets ("direct": a library file as it is) leaves the agent free to tailor; only a plan
+    # that adjusts or composes the résumé fixes it (material_inputs.tailoring_locked).
+    assert "chosen for it" not in desk.tailor_resume()
+    monkeypatch.setattr(material_inputs, "tailoring_locked", lambda: True)
     assert "chosen for it" in desk.tailor_resume()
 
 

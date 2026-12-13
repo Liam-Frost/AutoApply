@@ -137,7 +137,7 @@ def inspect_file(path: Path, kind: str, role: str = "") -> dict:
             out["can_edit"] = role != "example" and kind != "cl_example"
         elif fmt == "pdf":
             pdf = PdfReader(str(path))
-            if pdf.is_encrypted or not pdf.pages or any(page.mediabox.width <= 0 or page.mediabox.height <= 0 for page in pdf.pages):
+            if (pdf.is_encrypted and not pdf.decrypt("")) or not pdf.pages or any(page.mediabox.width <= 0 or page.mediabox.height <= 0 for page in pdf.pages):
                 reasons.append("unreadable")
                 return out
             out["pages"] = len(pdf.pages)

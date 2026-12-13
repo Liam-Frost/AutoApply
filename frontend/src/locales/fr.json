@@ -1,6 +1,5 @@
 {
   "supplement": {
-    "combine": "Fusionner les PDF",
     "webTarget": "Importer sur le site de l’employeur",
     "portalTarget": "Importer sur le portail et vérifier le dossier",
     "mailTarget": "Mettre à jour le brouillon uniquement",
@@ -82,12 +81,11 @@
     "na": "Confirmer que cela ne s’applique pas",
     "omit": "Ignorer cette fois",
     "keep": "Conserver aussi les fichiers importés dans la bibliothèque (cette candidature uniquement par défaut)",
-    "sources": "Sélectionnez les expériences vérifiées ou renseignez votre parcours.",
-    "insert": "Rédiger avec ces expériences",
-    "body": "Vérifier et modifier le texte",
-    "portfolioHow": "Sélectionnez les PDF originaux dans l’ordre. L’agent crée un sommaire et joint les originaux.",
-    "merge": "Sélectionnez dans l’ordre les PDF à fusionner.",
-    "confirm": "J’ai vérifié le contenu et j’autorise son utilisation pour cette candidature.",
+    "sources": "L’agent rédige à partir de tout votre profil, votre CV et vos expériences enregistrées. Cochez celles à mettre en avant (facultatif).",
+    "body": "Consignes pour l’agent (facultatif) : ce qu’il faut mettre en avant, omettre, la longueur",
+    "portfolioHow": "L’agent rédige une page de synthèse d’après votre profil et votre CV. Cochez les PDF originaux à joindre, dans l’ordre (facultatif).",
+    "merge": "L’agent rédige ce document d’après votre profil et votre CV. Cochez les PDF à joindre, dans l’ordre (facultatif).",
+    "confirm": "Le rédiger d’après mon profil et mon CV pour cette candidature.",
     "make": "Créer un aperçu PDF"
   },
   "recovery": {

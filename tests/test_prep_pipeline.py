@@ -392,7 +392,13 @@ def test_candidate_story_draft_is_extractive_and_confirmation_is_reusable(app_en
     sessions.update(sid, plan=[{"id": "story", "title": "Build a STAR story", "activity": {"type": "story"}}])
     knowledge.write("stories", "# Applicant stories\n\n## Batch reporting\n\nReports were late. I checked the scheduler.")
 
+    written = []
+
     def model(prompt, schema, **kwargs):
+        if set(schema["properties"]) == {"full", "concise"}:      # the answers are written by the model from the story
+            written.append(prompt)
+            return {"full": "MODEL-FULL: I checked why the batch was late and recorded the findings.",
+                    "concise": "MODEL-CONCISE: I recorded the findings."}
         assert "Reports were late. I checked the scheduler." in prompt and "per cent" not in prompt
         assert set(schema["properties"]) == {"stories"}
         return {"stories": [{"title": {"source": "stories", "quote": "Batch reporting"},
@@ -431,6 +437,14 @@ def test_candidate_story_draft_is_extractive_and_confirmation_is_reusable(app_en
     other = sessions.create(manual={"company": "Fabrikam Example", "role": "Analyst"})["id"]
     assert "I found overlapping runs." in materials.context(other)["stories"]
     assert client.get(f"/api/preparation/sessions/{other}/story-questions").json() == [{**question, "local": False}]
+    variants = client.post(f"{url}/answer-variants").json()
+    assert variants == {"full": "MODEL-FULL: I checked why the batch was late and recorded the findings.",
+                        "concise": "MODEL-CONCISE: I recorded the findings."}
+    # the model wrote them from the confirmed story and the question it is linked to
+    assert len(written) == 1 and "Check why the batch was late" in written[0] and "I found overlapping runs." in written[0]
+    assert "per cent" not in written[0]
+    # no model available: the story's own fields, put together, are the fallback
+    monkeypatch.setattr(llm, "json", lambda *a, **k: (_ for _ in ()).throw(llm.LLMUnavailable("no model")))
     variants = client.post(f"{url}/answer-variants").json()
     assert "Check why the batch was late" in variants["full"] and "Check why the batch was late" not in variants["concise"]
     assert "I recorded the findings." in variants["concise"]

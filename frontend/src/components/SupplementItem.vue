@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { ROOT } from '../api'
 import { reviewReason } from '../materialReview'
-import { canGenerate, canCombine, draftText } from '../supplements'
+import { canGenerate } from '../supplements'
 import PdfView from './PdfView.vue'
 import FileButton from './FileButton.vue'
 
@@ -42,7 +42,7 @@ function compose() {
   const recipe = props.item.recipe
   sources.value = recipe?.history.filter(id => props.history.some(h => h.id === id)) || []
   originals.value = recipe?.refs.map(c => c.version_id).filter(id => pdfs.value.some(c => c.version_id === id)) || []
-  text.value = recipe && sources.value.length === recipe.history.length ? recipe.text : ''
+  text.value = recipe?.text || ''
   confirmed.value = false
 }
 function generate() {
@@ -96,7 +96,6 @@ function generate() {
         <template v-if="item.kind !== 'link'">
           <FileButton :accept="item.formats.length ? item.formats.map(x => '.' + x).join(',') : '.pdf,.docx'" @change="upload">{{ $t('supplement.upload') }}</FileButton>
           <button @click="mode = mode === 'choose' ? '' : 'choose'">{{ $t('supplement.choose') }}</button>
-          <button v-if="canCombine(item) && (!item.building || item.failed)" @click="compose">{{ $t('supplement.combine') }}</button>
           <button v-if="canGenerate(item) && (!item.building || item.failed)" @click="compose">{{ $t(item.recipe ? 'supplement.regenerate' : 'supplement.generate') }}</button>
         </template>
         <button v-if="file || item.skip || item.url || item.building" class="sm ghost" @click="change('clear')">{{ $t('supplement.clear') }}</button>
@@ -115,21 +114,20 @@ function generate() {
       <form v-if="mode === 'generate'" class="composer" @submit.prevent="generate">
         <template v-if="item.kind === 'history'">
           <p>{{ $t('supplement.sources') }}</p>
-          <label v-for="h in history" :key="h.id"><input v-model="sources" type="checkbox" :value="h.id" @change="confirmed = false; text = draftText(history, sources)" /> {{ h.text }}</label>
-          <button v-if="history.length" type="button" :disabled="!sources.length" @click="text = draftText(history, sources); confirmed = false">{{ $t('supplement.insert') }}</button>
+          <label v-for="h in history" :key="h.id"><input v-model="sources" type="checkbox" :value="h.id" @change="confirmed = false" /> {{ h.text }}</label>
         </template>
-        <label v-if="item.kind === 'history'">{{ $t('supplement.body') }}
-          <textarea v-model="text" rows="6" maxlength="24000" @input="confirmed = false"></textarea>
-        </label>
         <template v-if="item.kind !== 'history'">
           <p>{{ $t(item.kind === 'portfolio' ? 'supplement.portfolioHow' : 'supplement.merge') }}</p>
           <RouterLink v-if="!pdfs.length" to="/files">{{ $t('record.openFiles') }}</RouterLink>
           <label v-for="c in pdfs" :key="c.version_id"><input v-model="originals" type="checkbox" :value="c.version_id" @change="confirmed = false" />
             {{ originals.includes(c.version_id) ? originals.indexOf(c.version_id) + 1 + '. ' : '' }}{{ c.name }}</label>
         </template>
+        <label>{{ $t('supplement.body') }}
+          <textarea v-model="text" rows="4" maxlength="24000" @input="confirmed = false"></textarea>
+        </label>
         <label><input v-model="confirmed" type="checkbox" /> {{ $t('supplement.confirm') }}</label>
         <div class="actions">
-          <button class="primary" :disabled="!confirmed || (!originals.length && !text.trim())">{{ $t('supplement.make') }}</button>
+          <button class="primary" :disabled="!confirmed">{{ $t('supplement.make') }}</button>
           <button type="button" @click="mode = ''">{{ $t('application.cancel') }}</button>
         </div>
       </form>

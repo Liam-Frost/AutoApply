@@ -142,7 +142,7 @@ def sendable(s, version_id: int) -> bool:
         return False
     role = perm.roles_json[0]
     caps = v.capabilities_json
-    if caps.get("role") != role:
+    if caps.get("role") != role or (v.format == "pdf" and caps.get("reasons") == ["unreadable"]):
         caps = material_selection.inspect_file(Path(v.storage_key), doc.kind, role)
     library = doc.job_id is None and doc.kind not in ("made", "cover_letter", "tailored_resume")
     if library and caps.get("reasons") == ["image_only"] and role in ("scan", "reviewed", "finished"):
@@ -161,7 +161,7 @@ def describe(s, doc: Document) -> dict:
     caps = v.capabilities_json
     if caps.get("project"):
         caps = {**caps, "role": role, "can_edit": bool(v.project_json.get("entries")) and role in ("source", "template")}
-    elif role != caps.get("role") and v.storage_key:
+    elif v.storage_key and (role != caps.get("role") or (v.format == "pdf" and caps.get("reasons") == ["unreadable"])):
         caps = material_selection.inspect_file(Path(v.storage_key), doc.kind, role)
     rev = hashlib.sha256(json.dumps([doc.id, doc.kind, doc.name, doc.active, v.id, v.sha256, perm.revision,
                                      (doc.meta or {}).get("archived", False)], ensure_ascii=False).encode()).hexdigest()

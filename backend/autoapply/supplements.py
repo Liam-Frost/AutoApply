@@ -67,13 +67,15 @@ NOT_ASKED = re.compile(
     r"\b(?:not|no longer|never)\s+(?:be\s+)?(?:required|needed|necessary|accepted|requested)\b|\bno need\b|\bunnecessary\b"
     r"|\bno\s+\w+(?:\s+\w+){0,3}\s+(?:is\s+|are\s+)?(?:required|needed|necessary|requested)\b"
     r"|\b(?:do not|don't|please do not|need not|needn't)\s+(?:\w+\s+){0,2}(?:send|submit|upload|attach|include|provide)\b"
-    r"|无需|不需要|不必|不用|pas (?:n[ée]cessaire|requis|obligatoire)|inutile", re.I)
+    r"|\u65e0\u9700|\u4e0d\u9700\u8981|\u4e0d\u5fc5|\u4e0d\u7528|pas (?:n[ée]cessaire|requis|obligatoire)|inutile", re.I)
 
 
 def history(s, app):
+    """The experience a work-history document can rest on: every saved item the applicant did not exclude (no grant
+    per job first). Its id is the item's own key, stable while the item stands."""
     req = {"channel": channel(app), "direction": material_plans._direction(s, app.job)}
-    return [{"id": r["ref"]["id"], "source": r["source_kind"], "text": "\n".join([r["title"], *r["bullets"]])}
-            for r in fact_review.permitted(s, app.id, req, readonly=True) if r["kind"] == "history"]
+    return [{"id": r["ref"]["fact_key"], "source": r["source_kind"], "text": "\n".join([r["title"], *r["bullets"]])}
+            for r in fact_review.usable(s, app.id, req, readonly=True) if r["kind"] == "history"]
 
 
 def channel(app):

@@ -355,6 +355,9 @@ class Desk:
         if len(stored) >= 6:
             self.hidden.add(stored)
 
+        if getattr(self.hands, "dialogs", None):
+            self.hands.dialogs.clean = self._clean
+
         def check_action(name):
             if self.check_access:
                 self.check_access()
@@ -372,6 +375,9 @@ class Desk:
             def run(**kw: Any) -> Any:
                 if getattr(self.hands.page, "_verification_private", False) and t.name not in ("log", "report"):
                     raise ValueError("Verification incomplete. Stop and report without another action.")
+                dialogs = getattr(self.hands, "dialogs", None)
+                if dialogs and t.name not in ("log", "report", "done"):
+                    dialogs.check()
                 if self.mode == "verify" and t.name not in ("read", "look", "controls", "log", "report", "wait", "tabs", "mail", "scroll"):
                     raise ValueError("Verification is read-only. Report the available evidence.")
                 if t.name in ("click", "press", "type", "choose", "upload", "script", "goto", "type_password", "back",
@@ -419,6 +425,8 @@ class Desk:
                     kw["actions"] = checked(kw.get("actions"))
                 try:
                     out = self.clean(self._picture(lambda: t.fn(**kw)) if t.name == "look" else t.fn(**kw))
+                    if dialogs and t.name not in ("report", "done"):
+                        dialogs.check()
                     return out if t.name in ("report", "done") else self._with_words(out)
                 except Exception as e:  # noqa: BLE001 - told to the agent as it is, without what is hidden
                     if any(pw in str(e) for pw in self.hidden):
@@ -462,6 +470,7 @@ class Desk:
         again (work.py)."""
         if self.send_requested:
             raise ValueError("The submission was already requested. Stop and verify its outcome.")
+        from .. import delivery_review
         self.send_requested = True
         if getattr(self, "supplements", None) or not self._attachments_ready():
             return "Missing documents. Stop for the applicant without sending."
@@ -487,8 +496,6 @@ class Desk:
                         raise ValueError("The merged attachment was rebuilt. Upload the current copy.")
             notes: list[str] = []
             if self.before_send:
-                from .. import delivery_review
-
                 if self.asked or self.mailed or self.email_delivery or answers is None or files is None:
                     raise delivery_review.Conflict("approval_required")
                 if any(pw in json.dumps(answers, ensure_ascii=False) for pw in self.hidden):
@@ -506,7 +513,7 @@ class Desk:
                 notes += self.send_notes
             else:
                 notes += approval.reserve(work._initial_draft.get(), self.hands.uploaded, preflight=self.hands.page) or []
-        except ValueError:
+        except (ValueError, delivery_review.Conflict):
             self.write("submission_diagnostic", state="local_block")
             raise
         notes = list(dict.fromkeys(notes))
@@ -542,8 +549,13 @@ class Desk:
             return "Missing documents. Stop without handing over."
         start = time.monotonic()
         try:
+            if getattr(getattr(self.hands.page, "context", None), "_background_only", False):
+                self._stops_for("window", "The applicant needs to open the window for the final step.")
+                return "Background run. Report needs_you and stop without opening a window."
+            self.hands.page._person_controls = True
             return self._hand_window(minutes)
         finally:
+            self.hands.page._person_controls = False
             self.human_seconds += time.monotonic() - start
 
     def _hand_window(self, minutes: float) -> str:
@@ -1259,7 +1271,7 @@ class Desk:
 
         if not self.job_id:
             return "No résumé can be rewritten here (this application is not one of the program's postings): use the résumé as it is."
-        if material_inputs.active_input():
+        if material_inputs.tailoring_locked():
             return "This application has a résumé chosen for it: use that one."
         if self.mode == "send" and db.get_setting("tailor.review"):
             return ("The applicant looks at a résumé written just now before it goes out, and this record is already approved: "
@@ -1440,7 +1452,7 @@ class Desk:
                 return f"Nothing was asked of the applicant: the page went on by itself within a few seconds. The window is on {at} now. Look at it and go on."
             self._idle(0.5)
         self.write("needs_applicant", need="window" if window else "confirm", why=why, url=self.hands.page.url)
-        if window and not browser.in_use()[1]:
+        if window and (getattr(getattr(self.hands.page, "context", None), "_background_only", False) or not browser.in_use()[1]):
             self._stops_for("window", why)
             return ("The applicant cannot see this window: it is hidden. This run is over: call report with outcome needs_you. When they are ready, the application is "
                     "taken up again in a window they can see; get back to this point and call wait_for_applicant again.")
@@ -1450,7 +1462,13 @@ class Desk:
         if window:
             browser.show_window(self.hands.page)      # (opened out of the way: what they are asked to do is in it)
         todo = self.card("confirm", why, {"window": bool(window)})
-        got = self._wait_for_card(todo, left=lambda: self._place_now() != was)
+        if window:
+            self.hands.page._person_controls = True
+        try:
+            got = self._wait_for_card(todo, left=lambda: self._place_now() != was)
+        finally:
+            if window:
+                self.hands.page._person_controls = False
         if got is not None and got.get("went_on"):
             self._close_card(todo)      # (they did it; the card has nothing left to ask)
             self.write("applicant_done", went_on=True)
@@ -1755,10 +1773,26 @@ def journal_text(folder: Path) -> str:
     return "\n".join(out)
 
 
+def _watch_dialogs(fn):
+    from functools import wraps
+    from .upload_recovery import Dialogs
+
+    @wraps(fn)
+    def watched(page, *args, **kwargs):
+        dialogs = Dialogs()
+        try:
+            dialogs.watch(page)
+            return fn(page, *args, **kwargs, _dialogs=dialogs)
+        finally:
+            dialogs.close()
+    return watched
+
+
+@_watch_dialogs
 def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder: Path, *, mode: str = "prepare", answers: dict[str, str] | None = None,
           job_id: int | None = None, record: dict[str, Any] | None = None, budget: dict[str, float] | None = None, on_hand: Any = None, heard: int | None = None, on_checkpoint: Any = None, email_delivery: bool = False, card: Any = None,
           changed_browser: bool = False, mail_out: Any = None, manifest_id: int | None = None,
-          before_send: Any = None, check_access: Any = None) -> Result:      # noqa: PLR0913
+          before_send: Any = None, check_access: Any = None, _dialogs=None) -> Result:      # noqa: PLR0913
     """Run the agent on one application, on ``page``. Everything it leaves behind is in ``folder``."""
     from .. import agentbudget, sites
 
@@ -1773,6 +1807,7 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
         applicant = brief.applicant_on_file(job_id=job_id)
     site = brief.site_key(posting.url)
     hands = Hands(page, files=applicant.files, shots=folder / "shots")
+    hands.dialogs = _dialogs
     hands.manifest_id = manifest_id
     previous = getattr(page, "_review_uploads", None)
     if mode == "send" and previous:
