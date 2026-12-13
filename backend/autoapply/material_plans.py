@@ -7,7 +7,7 @@ import re
 
 from fastapi import HTTPException
 
-from . import fact_review, knowledge, material_composition, material_selection
+from . import db, fact_review, knowledge, material_composition, material_selection
 from .delivery_review import digest
 from .material_language import LANGUAGE
 from .models import Application, Document, Job, MaterialInput, MaterialVersion
@@ -73,6 +73,9 @@ def candidates(s, job, method):
     from . import material_versions
 
     kinds = material_selection.RESUMES - {"tailored_resume"}
+    # Keep historical portal jobs on their own channel, even after the preference changes.
+    if (job is None or _channel(job) != "portal") and (db.get_setting("persona") or {}).get("portal") != "ubc":
+        kinds -= {"resume_portal"}
     if method == "compose":
         kinds = kinds | {"source"}
     for doc in s.query(Document).filter(Document.job_id.is_(None), Document.kind.in_(kinds)):

@@ -58,13 +58,17 @@ def documents_for_init() -> list[Document]:
     with db.session() as s:
         rows = s.query(Document).filter(Document.active == 1, Document.kind.in_(
             ("resume_site", "resume_docx", "resume_portal", "transcript", "source"))).order_by(Document.id).all()
-        from . import material_versions
+        from . import material_versions, persona
 
+        school = persona.get().get("portal") == "ubc"
         for doc in rows[:]:
+            if doc.kind == "resume_portal" and not school:
+                rows.remove(doc)
+                continue
             version = material_versions.current(s, doc.id)
             if version:
                 perm = material_versions.permission(s, version.id)
-                if (not perm or not material_versions.valid(s, version.id)
+                if (not perm or version.format in ("tex", "zip") or not material_versions.valid(s, version.id)
                         or perm.state != "active" or not set(perm.roles_json) & {"finished", "source", "scan"}
                         or set(version.capabilities_json.get("reasons", [])) & {"placeholder", "unsafe_link", "unreadable", "project", "legacy_doc"}
                         or version.format != "pdf" and "empty" in version.capabilities_json.get("reasons", [])):
@@ -90,10 +94,13 @@ NOTHING_TO_READ = T("server.profile_init.uploadARSum")
 
 def can_score_any() -> bool:
     """A text-bearing, finished résumé can stand in for a still-empty profile."""
-    from . import material_versions
+    from . import material_versions, persona
 
+    kinds = set(RESUMES)
+    if persona.get().get("portal") != "ubc":
+        kinds.discard("resume_portal")
     with db.session() as s:
-        for doc in s.query(Document).filter(Document.active == 1, Document.job_id.is_(None), Document.kind.in_(RESUMES)):
+        for doc in s.query(Document).filter(Document.active == 1, Document.job_id.is_(None), Document.kind.in_(kinds)):
             version = material_versions.current(s, doc.id)
             if version.capabilities_json.get("can_read") and material_versions.sendable(s, version.id):
                 return True

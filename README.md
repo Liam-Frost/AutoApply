@@ -108,6 +108,8 @@ Download from the [latest release](https://github.com/Liam-Frost/AutoApply/relea
 
 Install as your current user. Packages with bundled Windows x64 Python verify the runtime before downloading dependencies and Chromium. Earlier installers, including 2.2.0, use [uv](https://docs.astral.sh/uv/) to obtain Python. The portable ZIP also needs uv. Check the tagged README for your package.
 
+**If Windows reports a Python download failure**, open the log and identify the version and failing step. On 2.2.0 this message alone cannot distinguish download, extraction and directory access errors. Keep your Python installation and data intact and follow the [setup checklist](docs/agent-setup.md).
+
 Before upgrading, let current work finish and quit from the tray. If *About* asks for a newer Windows runtime, keep the existing folder and use that version’s official installer. It verifies the new environment before switching. Preserve the previous installation if a check fails.
 
 > **Verify the archive or installer first.** Match the exact filename and SHA-256 to `SHA256SUMS.txt` in the same release. Stop if a check fails. Handle system security prompts yourself and keep protections enabled. See the [setup guide](docs/agent-setup.md) for the commands.
@@ -130,6 +132,10 @@ In versions with separate permissions and local preview, you can take setup at y
 4. For a local preview, paste the job description and select your own materials. A link alone is insufficient. AI enhancement requires a separate choice of service and excerpts. The preview produces no application.
 
 ### Choosing materials for one posting
+
+**For UBC users**, opt in during setup or open school-specific features in your search profile settings. Sign in and enable scanning separately under Sources. Turning school features off preserves history and stops future portal scans. Scanning stays off until you explicitly enable it again.
+
+**For LaTeX**, upload a résumé template at step 4, or select *Résumé source (Word / LaTeX)* or *Cover letter template (Word / LaTeX)* in Files. Add a single `.tex` file or a `.zip` containing the project and local dependencies. Choose the main file and editable region, then save. Preview requires [local Docker and a pinned image](docs/agent-setup.md#optional-latex-projects). The project controls layout. Supply readable documents or notes separately for your profile. Check the sources of suggested cover letter settings before accepting each one.
 
 In versions with **Materials for this application**, a finished PDF or DOCX can be used before you complete your profile.
 

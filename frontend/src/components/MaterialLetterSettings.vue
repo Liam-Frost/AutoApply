@@ -52,6 +52,7 @@ function restore(field) {
   <section v-if="preview" class="letter-options">
     <p class="t-primary">{{ $t('materialPlan.layout.' + preview.layout) }}</p>
     <p v-if="preview.review || stale" class="callout warn">{{ $t('materialPlan.templateChanged') }}</p>
+    <p v-if="fields.some(field => suggestions(field).length)" class="hint">{{ $t('discovery.prefill') }}</p>
     <details class="letter-prefs">
       <summary class="t-primary">{{ $t('letterPrefill.title') }}</summary>
       <p class="hint">{{ $t('letterPrefill.help') }}</p>
@@ -87,6 +88,7 @@ function restore(field) {
       <p class="hint">{{ $t('materialPlan.optional') }}</p>
       <details v-for="kind in kinds" :key="kind">
         <summary class="t-primary">{{ $t('materialPlan.option.' + kind) }}</summary>
+        <p v-if="suggestions(kind).length" class="hint">{{ $t('discovery.prefill') }}</p>
         <p class="hint">{{ $t('materialPlan.optionHelp.' + kind) }}</p>
         <p v-if="!Array.isArray(form[key(kind)])" class="callout warn">{{ $t('materialPlan.invalid') }}</p>
         <div v-for="(item, i) in rows(kind)" :key="i" class="option">

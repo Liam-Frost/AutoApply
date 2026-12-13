@@ -148,6 +148,16 @@ def _write(s, key, value):
         row.value = db._dumps(value)
 
 
+def set_scan(enabled: bool) -> None:
+    """Serialize the portal switch with a change of school preference."""
+    with db.session() as s:
+        s.execute(text("BEGIN IMMEDIATE"))
+        row = s.get(Setting, "persona")
+        if enabled and (not row or db._loads(row.value).get("portal") != "ubc"):
+            raise HTTPException(409, "portal_disabled")
+        _write(s, "sources.pdportal", enabled)
+
+
 def rule_version(s, rules):
     """Freeze the *effective* conditions, including common filters edited on a different settings page."""
     previous = s.query(PreferenceRevision).filter_by(scope="directions").order_by(PreferenceRevision.revision.desc()).first()
@@ -201,12 +211,18 @@ def save(body, *, finish):
         if single and old.get("groups"):
             raise HTTPException(409, "groups_required")
         p = {**persona.EMPTY, **old, **{k: v for k, v in incoming.items() if k in persona.EMPTY}}
+        if "portal" in incoming and incoming["portal"] not in ("", "ubc"):
+            raise HTTPException(400, "invalid_portal")
+        # Changing just the school must not convert legacy search filters into a direction.
+        school_only = not finish and set(incoming) == {"portal"} and "groups" not in body
         p["countries"] = _words(p["countries"])
         p["targets"] = _words(p["targets"])
         settings = body.get("settings") or {}
         if not isinstance(settings, dict):
             raise HTTPException(400, "invalid_settings")
-        if single:
+        if school_only:
+            allowed = {}
+        elif single:
             base = persona.template(p)
             allowed = {k: _words(settings.get(k, base[k])) for k in ("intake.title_any", "intake.title_none", "intake.title_role_any", "intake.countries")}
         else:
@@ -230,10 +246,12 @@ def save(body, *, finish):
                     allowed["employers.migrated"] = True
         if finish:
             allowed["onboarding.done"] = True
+        if p.get("portal") != "ubc" or old.get("portal") != "ubc":
+            allowed["sources.pdportal"] = False
         st.update(allowed, persona=p)
         for key, value in {**allowed, "persona": p}.items():
             _write(s, key, value)
-        if not single:
+        if not single and not school_only:
             rule_version(s, intake.rules(st))
         scoring = body.get("scoring_md")
         if finish and isinstance(scoring, str) and scoring != knowledge.read("scoring"):

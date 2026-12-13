@@ -36,6 +36,8 @@ TASK_STATUS = {"queued": (T("server.humanize.queued"), ""), "running": (T("serve
 
 
 def ats_name(ats: str) -> str:
+    if ats == "pdportal" and (db.get_setting("persona") or {}).get("portal") != "ubc":
+        return T("server.humanize.archivedSource")
     return ATS.get(ats or "", (ats or "").capitalize())
 
 
@@ -48,7 +50,7 @@ def site(tenant_key: str) -> dict[str, str]:
             rows = s.query(Job.company).filter(Job.apply_url.like(f"%{tenant}%")).all()
         elif ats == "pdportal":
             rows = []
-            name = "UBC PD Portal"
+            name = ats_name(ats)
         else:
             rows = s.query(Job.company).filter(Job.ats == ats, Job.tenant == tenant).all()
             if not rows:  # tenant "tmx.wd3" vs stored "tmx"

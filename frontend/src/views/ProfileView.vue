@@ -2,7 +2,7 @@
 import { t as T } from '../i18n/catalog'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api'
-import { versioned } from '../materialForms'
+import { versioned, uploadKind } from '../materialForms'
 import { requestId } from '../onboarding'
 import MaterialFacts from '../components/MaterialFacts.vue'
 import { renderMarkdown } from '../md'
@@ -21,7 +21,7 @@ import Trunc from '../components/Trunc.vue'
 import DateTimeCell from '../components/cells/DateTimeCell.vue'
 import EntityCell from '../components/cells/EntityCell.vue'
 import { dataState } from '../data'
-import { fmtTime, run as runAction, toast, ask } from '../ui'
+import { fmtTime, run as runAction, toast, ask, visibleKind } from '../ui'
 import { clone, mayLeave, same, useUnsaved } from '../dirty'
 import { useProfileInit } from '../profileInit'
 import { useRoute } from 'vue-router'
@@ -86,7 +86,7 @@ const KINDS = {
   resume_site: T('profile.rSumForEmployer'), resume_portal: T('profile.rSumForPd'), transcript: T('profile.transcript'), cl_template: T('profile.coverLetterTemplateWord'),
   cl_example: T('profile.sampleCoverLetter'), source: T('profile.otherSetupFiles'), cover_letter: T('profile.generatedCoverLetter'), other: T('profile.other'), resume_docx: T('profile.rSumWordFor'),
 }
-const UPLOADABLE = ['resume_site', 'resume_portal', 'transcript', 'cl_template', 'cl_example', 'source']
+const UPLOADABLE = computed(() => ['resume_site', 'resume_docx', 'resume_portal', 'transcript', 'cl_template', 'cl_example', 'source'].filter(visibleKind))
 
 async function read() {
   const profile = await api.get('/profile')
@@ -108,7 +108,7 @@ const { st: page, load } = dataState(read)
 const run = (fn, ok) => runAction(fn, ok, load)
 // what the applicant put here themselves: not what the program wrote for one posting (a résumé rewritten for it, its cover
 // letter) - those are the posting's, and are in the library
-const active = computed(() => docs.value.filter((d) => d.active && !d.job_id && d.kind !== 'cover_letter' && d.kind !== 'tailored_resume'))
+const active = computed(() => docs.value.filter((d) => visibleKind(d.kind) && d.active && !d.job_id && d.kind !== 'cover_letter' && d.kind !== 'tailored_resume'))
 const todoCount = computed(() => (p.value.markdown.match(/TODO:/g) || []).length)
 
 const bareHeading = (s) => s.title === 'preamble' && !(s.body || '').split('\n').some((l) => l.trim() && !l.trim().startsWith('#'))
@@ -129,7 +129,7 @@ const VERSION_COLS = [{ id: 'note', header: T('profile.col.change'), min: 180, f
 function upload(ev) {
   const f = ev.target.files[0]
   if (!f) return
-  const fd = new FormData(); fd.append('kind', upKind.value); fd.append('file', f); fd.append('request_id', requestId())
+  const fd = new FormData(); fd.append('kind', uploadKind(f.name, upKind.value)); fd.append('file', f); fd.append('request_id', requestId())
   run(async () => { const r = await api.upload('/documents', fd); pickAfter = r.id }, T('profile.uploaded', { p0: f.name })).then(() => { if (pickAfter) { cur.value = docs.value.find((d) => d.id === pickAfter) || cur.value; docFilter.value = 'active'; pickAfter = null } })
   ev.target.value = ''
 }
@@ -138,7 +138,7 @@ const docFilter = ref('active')
 const cur = ref(null)
 const renaming = ref(false)
 const newName = ref('')
-const shownDocs = computed(() => docs.value.filter((d) => (docFilter.value === 'all' ? true : docFilter.value === 'letters' ? d.kind === 'cover_letter' : d.active && d.kind !== 'cover_letter')))
+const shownDocs = computed(() => docs.value.filter((d) => visibleKind(d.kind) && (docFilter.value === 'all' ? true : docFilter.value === 'letters' ? d.kind === 'cover_letter' : d.active && d.kind !== 'cover_letter')))
 const sizeText = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB')
 function pick(d) { cur.value = d; renaming.value = false }
 async function docAct(fn, ok) { const id = cur.value && cur.value.id; await run(fn, ok); cur.value = docs.value.find((d) => d.id === id) || null }
@@ -277,19 +277,21 @@ onMounted(load)
   <template v-if="tab === 'init'">
     <div class="card">
       <CardHead :title="$t('profile.uploadYourFiles')" />
+      <p class="hint">{{ $t('discovery.upload') }} {{ $t('discovery.projectProfile') }}</p>
       <div class="actions">
         <AaSelect v-model="upKind" :aria-label="$t('profile.fileKind')"><option v-for="k in UPLOADABLE" :key="k" :value="k">{{ KINDS[k] }}</option></AaSelect>
         <FileButton @change="upload"><Icon name="inbox" />{{ $t('profile.chooseFile') }}</FileButton>
       </div>
       <div v-if="active.length" class="rows tight init-files">
-        <div v-for="d in active" :key="d.id" class="r"><span class="meta lead">{{ KINDS[d.kind] || KINDS.other }}</span><Trunc as="a" :href="`api/documents/${d.id}/versions/${d.version_id}/file`" target="_blank" rel="noopener" :text="d.name" /></div>
+        <div v-for="d in active" :key="d.id" class="r"><span class="meta lead">{{ KINDS[d.kind] || KINDS.other }}</span><Trunc as="a" :href="`api/documents/${d.id}/versions/${d.version_id}/file`" target="_blank" rel="noopener" :text="d.name" /><router-link :to="{ path: '/files', query: { open: d.id } }">{{ $t('profile.openTheLibrary') }}</router-link></div>
       </div>
       <p v-else class="muted mt-2">{{ $t('profile.nothingHasBeenUploaded') }}</p>
-      <p class="hint mt-2">{{ $t('profile.onlyWhatYouUploaded') }} <router-link to="/files">{{ $t('profile.openTheLibrary') }}</router-link></p>
+      <p v-if="gen?.documents?.length" class="hint mt-2">{{ $t('discovery.inputs') }} {{ listed(gen.documents.map(d => d.name)) }}</p>
+      <p v-else class="hint mt-2">{{ $t('discovery.noInputs') }}</p>
       <CardHead class="sub-head" :title="$t('profile.additionalNotesOptional')" />
       <textarea v-model="notes" class="prose" rows="4" :placeholder="$t('profile.thingsApplicationFormsOften')" :aria-label="$t('profile.additionalNotesOptional')"></textarea>
       <p class="hint mt-2">{{ $t('profile.theProgramOnlyCopies') }}</p>
-      <div class="actions form-acts"><button class="primary" :disabled="genWorking" @click="init">{{ genWorking ? $t('profile.generating') : $t('profile.generateProfileDraft') }}</button></div>
+      <div class="actions form-acts"><button class="primary" :disabled="genWorking || (!gen?.documents?.length && !notes.trim())" @click="init">{{ genWorking ? $t('profile.generating') : $t('profile.generateProfileDraft') }}</button></div>
       <p v-if="genPhase === 'queued'" class="callout mt-3"><Icon name="clock" /><span>{{ $t('profile.queuedItStartsIn') }}</span></p>
       <p v-else-if="genPhase === 'running'" class="callout mt-3"><Icon name="clock" /><span>{{ $t('profile.theAiIsReading') }}</span></p>
       <p v-else-if="genPhase === 'failed'" class="callout warn mt-3"><Icon name="alert" /><span>{{ $t('profile.theLastAttemptDid', { p0: genTask.error }) }}</span></p>

@@ -69,7 +69,7 @@ LEGACY: dict[str, Any] = {
     "sources.search_terms": ["intern", "co-op"],
     "sources.bigtech": {"amazon": True, "apple": True, "google": True, "microsoft": True, "meta": True, "nvidia": True, "amd": True, "intel": True},
     "persona": {"stage": "student", "field": "software", "targets": ["backend", "full-stack", "machine learning engineer"], "countries": ["CA", "US"], "sponsorship": True,
-                "portal": "ubc", "strategy": "volume"},
+                "portal": "", "strategy": "volume"},
 }
 
 EMPTY: dict[str, Any] = {"stage": "", "field": "", "targets": [], "countries": [], "sponsorship": False, "portal": "", "strategy": "volume"}
@@ -281,8 +281,9 @@ def apply(p: dict[str, Any], settings: dict[str, Any], scoring_md: str = "") -> 
 
 
 def features(p: dict[str, Any] | None = None) -> dict[str, Any]:
-    """What the pages show. With no persona (an install from before the guide existed) everything is shown."""
-    p = p or get()
+    """A missing stage or school choice never implies a university affiliation."""
+    p = get() if p is None else p
+    portal = "ubc" if p.get("portal") == "ubc" else ""
     st, fd = p.get("stage") or "", p.get("field") or ""
     known = bool(st or fd)
     student = st in ("student", "") or not known
@@ -290,7 +291,7 @@ def features(p: dict[str, Any] | None = None) -> dict[str, Any]:
     kinds = ["resume_site", "resume_docx", "cl_template", "cl_example", "certificate", "reference", "other", "source"]
     if student or st == "new_grad":
         kinds += ["transcript"]
-    if p.get("portal") or not known:
+    if portal:
         kinds += ["resume_portal", "summary_sheet"]
     fields = {g["field"] for g in p.get("groups", [])} or {fd}
     if fields.intersection(("design", "academic", "")) or not known:
@@ -300,7 +301,7 @@ def features(p: dict[str, Any] | None = None) -> dict[str, Any]:
     return {
         "known": known, "stage": st, "field": fd, "summary": describe(p), "grouped": bool(p.get("groups")),
         "term": student,                       # work term / months columns and profile fields
-        "portal": p.get("portal") or ("ubc" if not known else ""),   # school portal import
+        "portal": portal,   # school portal import
         "salary_first": experienced,           # show pay in the jobs table by default
         "referrals": st in ("mid", "senior") or p.get("strategy") == "targeted",
         "doc_kinds": kinds,

@@ -117,11 +117,20 @@ export function answer(v) {
 }
 
 // Who is using the program and what the pages should show for them (server: persona.features).
-export const persona = reactive({ loaded: false, done: true, features: { known: false, term: true, portal: 'ubc', doc_kinds: null, job_columns: ['source'], summary: '' }, data: {} })
+export const persona = reactive({ loaded: false, done: true, features: { known: false, term: true, portal: '', doc_kinds: null, job_columns: ['source'], summary: '' }, data: {} })
+export const schoolEnabled = () => persona.features.portal === 'ubc'
+export const visibleKind = (kind) => schoolEnabled() || !['resume_portal', 'summary_sheet'].includes(kind)
+export const visibleChannel = (channel) => channel !== 'portal' || schoolEnabled()
+export const visibleTenant = (key) => schoolEnabled() || !/^pdportal(?::|$)/i.test(key || '')
+export const visibleTask = task => schoolEnabled() ||
+  (task.ref !== 'config:pdportal-blocked' && task.ref !== 'account:pdportal:ubc' && visibleTenant(task.payload?.tenant_key))
+export function applyPersona(r) {
+  Object.assign(persona, { loaded: true, done: r.onboarding_done, features: r.features, data: r.persona })
+}
 export async function loadPersona() {
   try {
     const r = await (await fetch(new URL('api/persona', document.baseURI))).json()
-    Object.assign(persona, { loaded: true, done: r.onboarding_done, features: r.features, data: r.persona })
+    applyPersona(r)
   } catch (e) { persona.loaded = true }
   return persona
 }
