@@ -267,7 +267,9 @@ def _row(a: Application, ctx: dict[str, Any] | None = None) -> dict[str, Any]:
         st = {**st, "group": "archived" if a.archived_at else "progress", "act": "",
               "who": {"user": "me", "employer": "them", "agent": "agent"}.get(owner, "")}
     # (the company as it is shown everywhere else: without the fields of the posting some sources glue to it)
-    return {"id": a.id, "job_id": j.id, "company": company_name(j.company), "title": j.title, "location": j.location, "apply_url": j.apply_url,
+    from . import material_plans
+
+    return {"id": a.id, "job_id": j.id, "material_revision": material_plans.job_revision(j), "company": company_name(j.company), "title": j.title, "location": j.location, "apply_url": j.apply_url,
             "status": a.status, "status_label": humanize.APP_STATUS.get(a.status, a.status), **st,
             "lifecycle": lifecycle_status, "lifecycle_reason": a.recruitment_end_reason,
             "automation_status": None if a.status in SENT or a.status in ENDED else a.status,
@@ -299,7 +301,7 @@ def need_me() -> int:
 def review(ids: list[int]) -> list[dict[str, Any]]:
     """Before several records are approved at once: for each, what the applicant has to have seen - the answers the
     agent was not sure of, what changed since the version before, the questions still open."""
-    from . import actions
+    from . import actions, delivery_review
 
     out = []
     with db.session() as s:
@@ -308,21 +310,41 @@ def review(ids: list[int]) -> list[dict[str, Any]]:
             if a is None:
                 continue
             d = next((x for x in reversed(a.drafts) if x.review_status == "pending"), None)
+            manifest = delivery_review.describe(s, d) if d else {"can_act": False, "reasons": ["no_draft"]}
             out.append({"id": a.id, "company": company_name(a.job.company), "title": a.job.title, "draft_id": d.id if d else None,
+                        **manifest, "attachments": [m.get("name") for m in d.materials or []] if d else [],
                         "unresolved": len(d.unresolved) if d else 0, "unsure": actions._unsure(d)[:30] if d else [],
-                        "changed": actions._changed(s, d)[:30] if d else [], "can": d is not None and not d.unresolved})
+                        "changed": actions._changed(s, d)[:30] if d else [], "can": manifest["can_act"]})
     return out
 
 
-def bulk(action: str, ids: list[int]) -> dict[str, Any]:
+def bulk(action: str, ids: list[int], *, seen: dict | None = None) -> dict[str, Any]:
     """One action on several applications: approve | rerun | withdraw | archive | unarchive. What does not apply to one
     (a record with open questions, an application that went out) is counted as skipped, with the reason."""
-    from . import drafts as _drafts, tasks
+    from . import delivery_review, drafts as _drafts, tasks
 
     if action not in ("approve", "rerun", "withdraw", "archive", "unarchive"):
         raise NotAllowed("unsupported action")
     done, skipped, errors = 0, 0, {}
-    to_approve: list[tuple[int, int]] = []
+    if action == "approve":
+        results = []
+        for item in delivery_review.batch_items(seen or {}):
+            aid = item.get("application_id") or item.get("id")
+            try:
+                did = int(item.get("draft_id") or 0)
+                with db.session() as s:
+                    d = s.get(Draft, did)
+                    if not d or d.application_id != int(aid):
+                        raise delivery_review.Conflict("version_changed")
+                _drafts.approve(did, seen=item)
+                done += 1
+                results.append({"id": aid, "status": 200})
+            except (KeyError, TypeError, ValueError, delivery_review.Conflict) as e:
+                skipped += 1
+                reason = _drafts.batch_reason(e)
+                errors[str(aid)] = T("server.applications.questionsOpen", n=e.count) if isinstance(e, _drafts.Unanswered) else reason
+                results.append({"id": aid, "status": getattr(e, "status_code", 400), "reason": reason})
+        return {"done": done, "skipped": skipped, "errors": errors, "results": results}
     to_run: list[tuple[int, str]] = []
     with db.session() as s:
         for i in ids[:500]:
@@ -344,20 +366,6 @@ def bulk(action: str, ids: list[int]) -> dict[str, Any]:
                     errors[str(a.id)] = lifecycle.closed_to_work(a)
                 else:
                     to_run.append((a.job_id, a.job.deadline or ""))
-            else:
-                d = next((x for x in reversed(a.drafts) if x.review_status == "pending"), None)
-                if d is None or d.unresolved:
-                    skipped += 1
-                    errors[str(a.id)] = T("server.applications.nothingToApprove") if d is None else T("server.applications.questionsOpen", n=len(d.unresolved))
-                else:
-                    to_approve.append((a.id, d.id))
-    for aid, did in to_approve:
-        try:
-            _drafts.approve(did)
-            done += 1
-        except ValueError as e:
-            skipped += 1
-            errors[str(aid)] = str(e)
     for job_id, deadline in to_run:      # (after the session: one writer at a time)
         tasks.enqueue("apply", ref=f"job:{job_id}", payload={"job_id": job_id}, priority=tasks.deadline_priority(deadline))
         done += 1
@@ -457,7 +465,9 @@ def detail(application_id: int) -> dict[str, Any] | None:
         out["explained"] = explained(a.last_event)
         out["detail"], out["auto_approved"], out["channel"] = a.detail, bool(a.auto_approved), a.channel
         out["job_id"] = j.id
-        out["job"] = {"id": j.id, "company": j.company, "title": j.title, "location": j.location, "deadline": j.deadline, "apply_url": j.apply_url, "score": j.score,
+        from .material_plans import job_revision
+
+        out["job"] = {"id": j.id, "material_revision": job_revision(j), "company": j.company, "title": j.title, "location": j.location, "deadline": j.deadline, "apply_url": j.apply_url, "score": j.score,
                       "online": bool(j.online), "posted": j.posted, "summary": j.summary, "brief": j.brief, "source": j.source, "source_id": j.source_id,
                       "ats_label": humanize.ats_name(j.ats), "term": j.term, "months": j.months, "salary": j.salary, "direction": j.direction,
                       "score_reason": j.score_reason, "jd_text": j.jd_text, "status": j.status}
@@ -472,17 +482,29 @@ def detail(application_id: int) -> dict[str, Any] | None:
         drafts = list(a.drafts)
         out["drafts"] = [{"id": d.id, "version": d.version, "review_status": d.review_status, "review_label": humanize.REVIEW.get(d.review_status, d.review_status),
                           "created_at": _iso(d.created_at)} for d in drafts]
-        # what was sent: the materials of the draft the form was filled from (the approved one; else the latest)
+        from . import delivery_review
+        from .models import Outgoing
+
+        out["seen"] = delivery_review.resolution(s, a)
         used = next((d for d in reversed(drafts) if d.review_status in ("approved", "closed")), drafts[-1] if drafts else None)
-        out["materials"] = [{"slot": m.get("slot_label") or m.get("slot") or "", "name": m.get("name") or "", "kind": m.get("kind") or "", "document_id": m.get("document_id"),
-                             "exists": bool(m.get("path") and Path(str(m["path"])).exists())} for m in ((used.materials if used is not None else None) or [])]
+        sent_mail = (ev.get("mail") or {}).get("outgoing_id")
+        outgoing = s.query(Outgoing).filter_by(id=sent_mail, application_id=a.id, status="sent").first() if sent_mail else None
+        manifest = delivery_review.latest(s, outgoing or used) if outgoing or used else None
+        # A mutable library path cannot attest to a historical attachment. Leave legacy names visible without a link.
+        out["materials"] = [
+            {"slot": item.get("slot_label") or item.get("slot", ""), "name": item.get("name", ""), "kind": item.get("kind", "file"),
+             "document_id": item.get("document_id"), "version_id": item.get("version_id"),
+             "exists": Path(item.get("storage_key") or item.get("path") or item.get("source") or "").is_file(),
+             **({"outgoing_id": outgoing.id, "reference": delivery_review.reference(manifest)} if outgoing and manifest else {})}
+            for item in (manifest.items_json if manifest else outgoing.attachments if outgoing else used.materials if used else []) or []
+        ]
         if "material_snapshots" in ev:
             out["materials"] = [
                 {"slot": m.get("slot") or "", "name": m.get("name") or "", "kind": "file", "snapshot": i,
                  "exists": submitted_material(a, i) is not None}
                 for i, m in enumerate(ev["material_snapshots"] or [])
             ]
-        out["materials_from_draft"] = used.id if used is not None and "material_snapshots" not in ev else None
+        out["materials_from_draft"] = used.id if used is not None and not outgoing and "material_snapshots" not in ev else None
         mails = s.query(MailEvent).filter_by(application_id=a.id).order_by(MailEvent.received_at.desc().nullslast(), MailEvent.id.desc()).all()
         out["mails"] = [{"message_id": m.message_id, "received_at": _iso(m.received_at), "sender": m.sender, "subject": m.subject, "category": m.category,
                          "event": m.event or "new", "label": messages.mail_label(m.category, m.event or "new")[1], "summary": m.summary,

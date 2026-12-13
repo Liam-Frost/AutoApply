@@ -50,14 +50,13 @@ def test_recovery_requires_same_backup_and_preapproval_snapshot(agent, tmp_path,
     from autoapply.agent import work
     from autoapply.models import Task
 
-    agent.ends.append(READY)
+    agent.ends.append({**READY, "record": {**READY["record"], "files": [{"file": "file.pdf"}]}})
     did = work.work(agent.job)["draft_id"]
     with db.session() as session:
         draft = session.get(Draft, did)
         folder = work.folder_of(draft.application_id)
         url = draft.application.job.apply_url
         draft.schema = {**draft.schema, "url": url}
-        draft.materials = [{"name": "file.pdf", "path": ""}]
     drafts.approve(did)
     with db.session() as session:
         draft = session.get(Draft, did)

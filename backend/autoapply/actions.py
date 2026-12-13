@@ -16,9 +16,9 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any
 
-from . import db, i18n
+from . import db, delivery_review as review, i18n
 from .messages import Card
-from .models import Draft, Job, Todo
+from .models import ApplicationManifest, Draft, Job, RequestReceipt, Todo
 
 log = logging.getLogger("autoapply.actions")
 
@@ -49,6 +49,9 @@ def for_todo(todo_id: int) -> list[dict[str, str]]:
         if kind == "followup":
             return [{"label": _t(T("server.actions.done")), "data": f"t:{todo_id}:done"}, {"label": _t(T("server.actions.remindMeTomorrow")), "data": f"t:{todo_id}:snooze"}]
         if kind == "answer" and p.get("draft_id") and not p.get("review"):
+            draft = s.get(Draft, int(p["draft_id"]))
+            if not draft or not p.get("manifest_id") or (m := review.latest(s, draft)) is None or m.id != p["manifest_id"]:
+                return []
             q = _open_question(s, int(p["draft_id"]))
             if q is None:
                 return []
@@ -87,6 +90,15 @@ def for_record(draft_id: int) -> list[dict[str, str]]:
             return []
         if len(_unsure(d)) > SHOWN or len(_changed(s, d)) > SHOWN:
             return []
+        # Keep the short callback compatible with chat limits. Its target can never be rebound to an edit.
+        m = review.current(s, d)
+        token = s.query(RequestReceipt).filter_by(scope="phone:approval", request_id=str(draft_id)).first()
+        if token:
+            if token.result_ref != str(m.id):
+                return []
+        else:
+            s.add(RequestReceipt(scope="phone:approval", request_id=str(draft_id), result_ref=str(m.id),
+                                 payload_digest=m.digest, status="shown"))
     return [{"label": _t(T("server.actions.approveAndSend")), "data": f"d:{draft_id}:approve"}]
 
 
@@ -169,8 +181,16 @@ def run(data: str, value: str = "", *, via: str = "") -> str:
             from . import drafts
 
             try:
-                drafts.approve(int(parts[1]))
-            except ValueError as e:
+                with db.session() as s:
+                    token = s.query(RequestReceipt).filter_by(scope="phone:approval", request_id=parts[1]).first()
+                    m = s.get(ApplicationManifest, int(token.result_ref)) if token else None
+                    if not m or m.draft_id != int(parts[1]) or token.payload_digest != m.digest:
+                        raise review.Conflict("version_changed")
+                    seen = {**review.reference(m), "request_id": f"phone-{m.id}"}
+                    if s.get(Draft, m.draft_id).review_status != "pending":
+                        raise review.Conflict("version_changed")
+                drafts.approve(int(parts[1]), seen=seen)
+            except (ValueError, review.Conflict) as e:
                 raise Done(_t(T("server.actions.thisRecordIsNo"))) from e
             return _t(T("server.actions.approvedSendingNow"))
         if parts[0] != "t" or len(parts) < 3:
@@ -212,17 +232,30 @@ def run(data: str, value: str = "", *, via: str = "") -> str:
             reminders.snooze(todo_id, until)
             return _t(T("server.actions.okIWillRemind"))
         if what in ("opt", "sug", "answer"):
-            return answer(int(p["draft_id"]), value if what == "answer" else "", option=int(parts[3]) if what == "opt" and len(parts) > 3 else None, suggested=what == "sug")
+            return answer(int(p["draft_id"]), value if what == "answer" else "", option=int(parts[3]) if what == "opt" and len(parts) > 3 else None,
+                          suggested=what == "sug", todo_id=todo_id)
     except HTTPException as e:
         raise Done(str(e.detail)) from e
     raise Done(_t(T("server.actions.thisButtonNoLonger")))
 
 
-def answer(draft_id: int, text: str, *, option: int | None = None, suggested: bool = False) -> str:
+def answer(draft_id: int, text: str, *, option: int | None = None, suggested: bool = False, todo_id: int | None = None) -> str:
     """Answer the first open question of a record (as on the record's page). Returns what was entered, said back."""
     from . import drafts
 
     with db.session() as s:
+        todo = s.get(Todo, todo_id) if todo_id else None
+        if not todo or todo.status != "open" or todo.kind != "answer":
+            raise Done(_t(T("server.actions.thisRecordIsNo")))
+        p = todo.payload or {}
+        seen = p.get("next_question") if text and p.get("next_question") else p
+        draft = s.get(Draft, draft_id)
+        if p.get("draft_id") != draft_id or not draft:
+            raise Done(_t(T("server.actions.thisRecordIsNo")))
+        try:
+            review.check(review.latest(s, draft), seen)
+        except review.Conflict as e:
+            raise Done(_t(T("server.actions.thisRecordIsNo"))) from e
         q = _open_question(s, draft_id)
         if q is None:
             raise Done(_t(T("server.actions.thisApplicationHasNo")))
@@ -235,7 +268,16 @@ def answer(draft_id: int, text: str, *, option: int | None = None, suggested: bo
         if not hit:
             raise Done(_t(T("server.actions.thisQuestionTakesOne", p0=' / '.join(map(str, options[:10])))))
         value = hit[0]
-    drafts.edit_answer(draft_id, qid, value)
+    try:
+        drafts.edit_answer(draft_id, qid, value, seen={**seen, "request_id": f"phone-{todo_id}-{seen['manifest_id']}"})
+    except (drafts.Locked, review.Conflict) as e:
+        raise Done(_t(T("server.actions.thisRecordIsNo"))) from e
+    with db.session() as s:
+        # Text replies may continue the same sequence only after this exact answer. Option buttons stay pinned.
+        todo = s.get(Todo, todo_id)
+        m = review.latest(s, s.get(Draft, draft_id))
+        if todo.status == "open" and m.previous_id == seen["manifest_id"] and _open_question(s, draft_id):
+            todo.payload = {**todo.payload, "next_question": review.reference(m)}
     return _t(T("server.actions.noted", p0=label[:80], p1=value))
 
 
@@ -271,7 +313,7 @@ def reply(ref: str, todo_id: int | None, text: str) -> str:
             d = s.get(Draft, n)
             app_id = d.application_id if d is not None else 0
         if asks or not app_id:
-            return answer(n, text)
+            return answer(n, text, todo_id=todo_id)
         return speak(app_id, text)      # a record that asks nothing (one waiting for approval): a word to its agent
     if what == "application":
         return speak(n, text)

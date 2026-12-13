@@ -1,0 +1,66 @@
+{
+  "labels": {
+    "name": "(?:full )?name|nom(?: complet)?|姓名",
+    "contact": "contact|e-?mail|courriel|phone|téléphone|邮箱|电话|联系方式",
+    "major": "major|program(?:me)?|spécialité|专业",
+    "portfolio": "portfolio|作品集(?:链接)?|portefeuille"
+  },
+  "sections": [
+    "contact",
+    "education",
+    "formation",
+    "identity",
+    "identity & contact",
+    "identité",
+    "materials",
+    "教育",
+    "联系方式",
+    "身份与联系方式"
+  ],
+  "format_only": "(?:\\b{fmt}[-\\s]+(?:only|uniquement|seulement)\\b|(?:\\bonly\\b|uniquement|seulement|仅(?:接受|收|限)?)\\s*\\.?{fmt}(?![a-z]))",
+  "recipient": [
+    "Hiring Team\n{company}",
+    "{company}",
+    "Hiring Manager\n{company}",
+    "Équipe de recrutement\n{company}",
+    "{company}\n招聘团队"
+  ],
+  "subject": [
+    "Re: ",
+    "Objet : ",
+    "应聘："
+  ],
+  "salutation": [
+    "Dear Hiring Team:",
+    "Dear Hiring Team,",
+    "Dear Hiring Manager,",
+    "Dear Hiring Manager:",
+    "Dear Recruitment Team,",
+    "Hello",
+    "Hello,",
+    "Madame, Monsieur,",
+    "Bonjour,",
+    "尊敬的招聘团队：",
+    "您好：",
+    "您好！"
+  ],
+  "phrases": [
+    "I am applying for the {title} position at {company}.",
+    "I would welcome the opportunity to discuss the role.",
+    "Thank you for considering my application.",
+    "Thank you for your time and consideration.",
+    "Je vous propose ma candidature au poste de {title} chez {company}.",
+    "Je souhaite échanger avec vous au sujet de ce poste.",
+    "Je vous remercie de l’attention portée à ma candidature.",
+    "我希望申请{company}的{title}职位。",
+    "期待有机会与您进一步交流。",
+    "感谢您考虑我的申请。"
+  ],
+  "pronouns": [
+    "I",
+    "Je",
+    "J'",
+    "我"
+  ],
+  "prefix_pattern": "^(?:i |je |j'|我)"
+}

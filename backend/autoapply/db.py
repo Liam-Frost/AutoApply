@@ -42,6 +42,9 @@ def get_engine():
 
         @event.listens_for(_engine, "connect")
         def _pragmas(dbapi_conn, _):  # noqa: ANN001
+            from . import material_migration
+
+            material_migration.register_writer(dbapi_conn)
             cur = dbapi_conn.cursor()
             cur.execute("PRAGMA journal_mode=WAL")
             cur.execute("PRAGMA foreign_keys=ON")
@@ -103,13 +106,24 @@ def reset_engine() -> None:
 
 
 def init_db() -> None:
-    from . import models  # noqa: F401  (register tables)
+    from . import material_migration, models, onboarding_runtime
 
-    models.Base.metadata.create_all(get_engine())
-    _add_missing_columns()
+    onboarding_runtime.check_process()
+    # An explicit BEGIN covers SQLite DDL too. No older writer can interleave
+    # a change between the backup, additive schema and activation of the guard.
+    with get_engine().begin() as c:
+        c.exec_driver_sql("BEGIN IMMEDIATE")
+        checkpoint = material_migration.preflight(c)
+        models.Base.metadata.create_all(c)
+        _add_missing_columns(c)
+        material_migration.take_over(c, checkpoint)
     from .recruitment_migration import backfill
 
     backfill()
+    from . import consents
+
+    consents.migrate()
+    material_migration.resume()
 
 
 # Columns added after the first release. SQLite has no "ADD COLUMN IF NOT EXISTS", so check first.
@@ -130,15 +144,14 @@ _NEW_COLUMNS = {"jobs": {"brief": "TEXT DEFAULT ''", "duplicate_of": "INTEGER", 
                 "prep_attempts": {"kind": "VARCHAR DEFAULT 'custom'", "question_id": "INTEGER", "practice_id": "INTEGER", "response": "JSON", "score": "JSON"}}
 
 
-def _add_missing_columns() -> None:
+def _add_missing_columns(c) -> None:
     from sqlalchemy import text
 
-    with get_engine().begin() as c:
-        for table, cols in _NEW_COLUMNS.items():
-            have = {r[1] for r in c.execute(text(f"PRAGMA table_info({table})"))}
-            for name, ddl in cols.items():
-                if name not in have:
-                    c.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+    for table, cols in _NEW_COLUMNS.items():
+        have = {r[1] for r in c.execute(text(f"PRAGMA table_info({table})"))}
+        for name, ddl in cols.items():
+            if name not in have:
+                c.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
 
 
 @contextmanager
@@ -168,10 +181,15 @@ def get_setting(key: str, default: Any = None) -> Any:
     return config.DEFAULT_SETTINGS.get(key)
 
 
-def set_setting(key: str, value: Any) -> None:
+def set_setting(key: str, value: Any, *, preference_only: bool = False) -> None:
+    from . import consents
     from .models import Setting
 
     with session() as s:
+        if not preference_only and key in consents.KEYS:
+            from sqlalchemy import text
+            s.execute(text("BEGIN IMMEDIATE"))
+            consents.programmatic_choice(s, key, value)
         row = s.get(Setting, key)
         if row is None:
             s.add(Setting(key=key, value=_dumps(value)))

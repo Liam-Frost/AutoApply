@@ -178,6 +178,8 @@ def test_the_agent_hands_an_applications_mail_over_and_the_applicants_setting_de
     with db.session() as s:
         assert s.get(Application, app_id).status == "submitted" and len(mailbox) == 1
     db.set_setting("mail.send", "auto")
+    from autoapply import consents
+    consents.choose("web", {"expected_revision": 0, "choice": "auto", "request_id": "allow-application"})
     app2, job2 = _application()
     tasks.enqueue("apply", ref=f"job:{job2}", payload={"job_id": job2})
     assert tasks.drain() == 1 and len(mailbox) == 2              # sent by itself, as set

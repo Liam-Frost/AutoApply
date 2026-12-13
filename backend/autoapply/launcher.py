@@ -224,7 +224,14 @@ class Server:
                                          stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, creationflags=flags)
 
     def _runtime(self, release: Path) -> Path:
-        if release == config.ROOT:
+        from . import material_migration, onboarding_runtime
+
+        if not material_migration.can_activate(release):
+            raise ValueError("incompatible-release")
+        selected = onboarding_runtime.runtime(release)
+        if selected:
+            onboarding_runtime.check_home(release, selected)
+        if release == config.ROOT and not selected:
             return Path(sys.executable)
         runtime = release / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         if not runtime.is_file():
@@ -248,6 +255,10 @@ class Server:
             raise ValueError("Release must be in the release directory")
         if not (release / "frontend/dist/index.html").is_file():
             raise FileNotFoundError("Release frontend build is missing")
+        from . import material_migration
+
+        if not material_migration.can_activate(release):
+            raise ValueError("incompatible-release")
         return release
 
     def preflight(self, release: Path) -> None:
@@ -331,7 +342,13 @@ class Launcher:
         self._stop = threading.Event()
         self._last_needs = 0
         self._restart_lock = threading.Lock()
-        self.release = self.server.staged_release("active-release") or config.ROOT
+        try:
+            self.release = self.server.staged_release("active-release") or config.ROOT
+        except (OSError, ValueError):
+            # A repaired installation can inherit an old active marker. The bundled release
+            # still passes _runtime's writer and interpreter checks before it may start.
+            log.warning("The previous active release is unavailable or incompatible")
+            self.release = config.ROOT
 
     @property
     def t(self) -> dict[str, str]:

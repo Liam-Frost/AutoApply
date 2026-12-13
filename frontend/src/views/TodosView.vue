@@ -1,8 +1,10 @@
 <script setup>
+import { versioned } from '../materialForms'
 import { t as T } from '../i18n/catalog'
 import { computed, inject, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
+import { reviewAction, reviewBatch } from '../materialReview'
 import VerificationRecovery from '../components/VerificationRecovery.vue'
 import EmptyState from '../components/EmptyState.vue'
 import HelpPop from '../components/HelpPop.vue'
@@ -230,7 +232,11 @@ const giveCode = (t) => act(async () => {
 const factPick = ref({})      // to-do id -> the applications ticked on a "profile changed" card
 const factsLeft = (t) => (t.payload.applications || []).filter((r) => !(t.payload.decided || []).includes(r.application_id))
 const factsPicked = (t) => factsLeft(t).filter((r) => (factPick.value[t.id] || {})[r.application_id] !== false).map((r) => r.application_id)
-const factsDecide = (t, action) => act(() => api.post(`/facts/${t.id}`, { action, application_ids: factsPicked(t) }), action === 'redo' ? T('todos.queuedTheAgentChanges') : T('todos.allRightSentAs'))
+const factsDecide = (t, action) => {
+  const selected = factsLeft(t).filter((row) => factsPicked(t).includes(row.application_id))
+  const body = reviewBatch(action, selected)
+  return act(() => reviewAction(() => api.post(`/facts/${t.id}`, body)), action === 'redo' ? T('todos.queuedTheAgentChanges') : T('deliveryReview.savedPending'))
+}
 const sentTitles = (t) => (t.payload.sent || []).map((r) => r.title).join(', ')
 const factTick = (t, id, on) => { factPick.value = { ...factPick.value, [t.id]: { ...(factPick.value[t.id] || {}), [id]: on } } }
 const writeReply = (t) => act(() => api.post(`/todos/${t.id}/reply`), T('todos.theReplyIsBeing'))
@@ -264,7 +270,7 @@ const removeOwn = (t) => act(async () => {
 const mailWhen = (w) => (w.all_day ? dateOf(new Date(w.start.slice(0, 10) + 'T00:00')) : dateTimeOf(new Date(w.start.slice(0, 16))))
 const ackAll = () => act(() => api.post('/todos/bulk', { ids: infoIds.value }), T('todos.closedNotes', { n: infoIds.value.length }, infoIds.value.length))
 const moreBudget = (t) => act(() => api.post(`/applications/${t.application.id}/budget?request_id=todo-${t.id}`), T('todos.anotherBudgetIsGiven'))
-const tryAgainFor = async (t, backend) => { await api.post(`/jobs/${t.job.id}/draft`, backend ? { browser_backend: backend } : {}); await api.post(`/todos/${t.id}/done`, { status: 'dismissed', resume: false }).catch(() => {}) }
+const tryAgainFor = async (t, backend) => { await api.post(`/jobs/${t.job.id}/draft`, versioned(t.job.material_revision, backend ? { browser_backend: backend } : {})); await api.post(`/todos/${t.id}/done`, { status: 'dismissed', resume: false }).catch(() => {}) }
 const tryAgain = (t) => act(() => tryAgainFor(t), T('todos.theAgentHasStarted'))
 const appliedMyself = (t) => act(() => api.post(`/jobs/${t.payload.job_id}/mark-submitted`), T('todos.markedAsAppliedWell'))
 const skipJob = (t) => act(async () => { await api.patch(`/jobs/${t.payload.job_id}`, { status: 'skipped' }); await api.post(`/todos/${t.id}/done`, { status: 'dismissed', resume: false }) }, T('todos.markedAsNotApplying'))
@@ -311,7 +317,7 @@ function acts(t) {
   } else if (t.kind === 'facts_changed') {
     const none = !factsPicked(t).length
     main = A(T('todos.prepareTheTickedOnes'), 'refresh', { go: () => factsDecide(t, 'redo'), disabled: none })
-    beside = [A(T('todos.sendTheTickedOnes'), '', { go: () => factsDecide(t, 'keep'), disabled: none })]
+    beside = [A(T('deliveryReview.keep'), '', { go: () => factsDecide(t, 'keep'), disabled: none })]
   } else if (t.kind === 'mail_out') {
     main = A(T('todos.lookAtItAnd'), 'mail', { to: '/mail/' + p.outgoing_id }); beside = openApp()
   } else if (t.kind === 'gone') {

@@ -87,17 +87,35 @@ def countries_of(location: str) -> set[str]:
 
 def rules(settings: dict | None = None) -> dict[str, Any]:
     st = settings or db.all_settings()
-    return {k: st[f"intake.{k}"] for k in ("enabled", "title_any", "title_role_any", "title_none", "countries", "max_age_days", "exempt_sources")}
+    r = {k: st[f"intake.{k}"] for k in ("enabled", "title_any", "title_role_any", "title_none", "countries", "max_age_days", "exempt_sources")}
+    groups = (st.get("persona") or {}).get("groups")
+    if groups:
+        r.update(groups=groups, title_role_any=[])
+    return r
+
+
+def groups_for(title: str, r: dict) -> list[dict]:
+    """Each exclusion belongs only to its own field. Report the actual words that decided the result."""
+    out = []
+    for g in r.get("groups", []):
+        included = next((w for w in g["title_role_any"] if _has(title, w)), "")
+        excluded = next((w for w in g["title_none"] if _has(title, w)), "")
+        why = "excluded" if excluded else "role" if g["title_role_any"] and not included else ""
+        out.append({"id": g["id"], "field": g["field"], "word": excluded or included, "reason": why})
+    return out
 
 
 def title_ok(title: str, r: dict[str, Any]) -> str:
     """'' when the title passes, else the reason key."""
     if r["title_any"] and not any(_has(title, k) for k in r["title_any"]):
         return "kind"
-    if r["title_role_any"] and not any(_has(title, k) for k in r["title_role_any"]):
+    if not r.get("groups") and r["title_role_any"] and not any(_has(title, k) for k in r["title_role_any"]):
         return "role"
     if any(_has(title, k) for k in r["title_none"] or []):
         return "excluded"
+    if groups := groups_for(title, r):
+        if all(g["reason"] for g in groups):
+            return "excluded" if any(g["reason"] == "excluded" for g in groups) else "role"
     return ""
 
 
@@ -229,4 +247,31 @@ def apply(rows: Iterable[dict[str, Any]], stats: dict[str, Any], r: dict | None 
                 stats["_filtered"].append(str(row["source_id"]))
             continue
         stats["kept"] += 1
+        if r.get("groups"):
+            counts = stats.setdefault("matched", {})
+            for group in groups_for(row.get("title", ""), r):
+                if not group["reason"]:
+                    counts[group["id"]] = counts.get(group["id"], 0) + 1
         yield row
+
+
+def try_rules(body: dict) -> dict:
+    """No site activity: use the same predicate as discovery on the form's unsaved values."""
+    from .onboarding_fields import clean_groups
+    from fastapi import HTTPException
+
+    override = body.get("rules") or {}
+    r = {**rules(), **{k: v for k, v in override.items() if k in ("title_any", "title_role_any", "title_none", "countries", "max_age_days")}, "enabled": True}
+    groups = body.get("groups", override.get("groups"))
+    if groups is not None:
+        r["groups"] = clean_groups(groups)
+    if any(not isinstance(r[k], list) or not all(isinstance(w, str) for w in r[k]) for k in ("title_any", "title_role_any", "title_none", "countries")):
+        raise HTTPException(422, "invalid_rules")
+    out = []
+    for line in (body.get("examples") or [])[:60]:
+        title, _, loc = str(line).partition("|")
+        row = {"source": "x", "title": title.strip(), "location": loc.strip()}
+        why = check(row, r)
+        out.append({"title": row["title"], "location": row["location"], "kept": not why, "why": REASONS.get(why, ""),
+                    "common": check(row, {**r, "groups": [], "title_role_any": []}), "groups": groups_for(title, r)})
+    return {"results": out, "input_id": body.get("input_id")}

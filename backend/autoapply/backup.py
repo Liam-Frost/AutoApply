@@ -10,11 +10,14 @@ Restoring replaces the data folder, so it is done from the command line while th
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
 import sqlite3
+import tempfile
 import zipfile
+from contextlib import closing
 from datetime import datetime
 from importlib import metadata
 from pathlib import Path
@@ -29,7 +32,7 @@ def exports_dir() -> Path:
     return config.DATA / "exports"
 
 
-NAME = re.compile(r"^autoapply-backup-\d{8}-\d{6}\.zip$")
+NAME = re.compile(r"^autoapply-backup-\d{8}-\d{6}(?:-\d{6})?\.zip$")
 
 
 def version() -> str:
@@ -43,40 +46,64 @@ def version() -> str:
 def export(*, sessions: bool = False) -> dict[str, Any]:
     kept = exports_dir()
     kept.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     target = kept / f"autoapply-backup-{stamp}.zip"
-    snap = kept / f".db-{stamp}.tmp"
-    src = sqlite3.connect(config.DB_PATH)
-    try:  # a consistent copy even while the program is writing
-        dst = sqlite3.connect(snap)
-        with dst:
-            src.backup(dst)
-        dst.close()
-    finally:
-        src.close()
-    # (data/agent: what the agent wrote down about each application - its journal, what the application has used of its
-    # budget, what the applicant said when they asked for it, the picture of the confirmation. An application that is
-    # carried to another computer is taken up from these. The pictures it took on the way are left out: large, and of
-    # no use to the next run.)
-    folders = {"data/files": config.FILES, "data/materials": config.MATERIALS, "knowledge": config.KNOWLEDGE, "data/agent": config.DATA / "agent"}
-    if sessions:
-        folders["data/sessions"] = config.SESSIONS
-    count = 1
-    try:
-        with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
-            z.write(snap, "data/app.db")
-            for arc, folder in folders.items():
-                for f in sorted(folder.rglob("*")):
-                    if f.is_file() and "shots" not in f.relative_to(folder).parts:
-                        z.write(f, f"{arc}/{f.relative_to(folder).as_posix()}")
-                        count += 1
-            z.writestr("manifest.json", json.dumps({"app": "autoapply", "version": version(), "created": datetime.now().isoformat(timespec="seconds"),
-                                                    "sessions": sessions, "files": count}, indent=1))
-    finally:
-        snap.unlink(missing_ok=True)
+    count = archive(target, sessions=sessions)
     for old in sorted(kept.glob("autoapply-backup-*.zip"))[:-5]:  # keep the last five
         old.unlink(missing_ok=True)
     return {"name": target.name, "path": str(target), "size": target.stat().st_size, "files": count, "sessions": sessions}
+
+
+def folders(sessions=False):
+    result = {"data/files": config.FILES, "data/materials": config.MATERIALS, "knowledge": config.KNOWLEDGE,
+              "data/agent": config.DATA / "agent", "data/material-versions": config.DATA / "material-versions"}
+    if sessions:
+        result["data/sessions"] = config.SESSIONS
+    return result
+
+
+def contents(sessions=False):
+    for arc, folder in folders(sessions).items():
+        for f in sorted(folder.rglob("*")):
+            rel = f.relative_to(folder)
+            if arc == "data/agent" and "shots" in rel.parts:
+                continue
+            if f.is_file():
+                if not f.resolve().is_relative_to(folder.resolve()):
+                    raise ValueError("external_backup_path")
+                yield f, f"{arc}/{rel.as_posix()}"
+
+
+def _copy(source, target):
+    digest = hashlib.sha256()
+    while chunk := source.read(1024 * 1024):
+        digest.update(chunk)
+        target.write(chunk)
+    return digest.hexdigest()
+
+
+def archive(target: Path, *, sessions=False, migration=False) -> int:
+    """Keep migration checkpoints outside the rolling export retention policy."""
+    with tempfile.TemporaryDirectory(dir=target.parent) as staging:
+        snap, partial = Path(staging) / "app.db", Path(staging) / "archive.zip"
+        uri = config.DB_PATH.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as src, closing(sqlite3.connect(snap)) as dst:
+            src.backup(dst)
+            if dst.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                raise ValueError("backup_integrity")
+        hashes = {}
+        with zipfile.ZipFile(partial, "x", zipfile.ZIP_DEFLATED) as z:
+            for path, name in [(snap, "data/app.db"), *contents(sessions)]:
+                with path.open("rb") as src, z.open(name, "w", force_zip64=True) as out:
+                    hashes[name] = _copy(src, out)
+            z.writestr("manifest.json", json.dumps({"app": "autoapply", "version": version(),
+                       "created": datetime.now().astimezone().isoformat(timespec="seconds"), "sessions": sessions,
+                       "files": len(hashes), "sha256": hashes, "migration": migration}, indent=1))
+        # Check the copied database against the bytes that actually reached this archive.
+        # A bad snapshot must never displace a good export in the rolling retention window.
+        unpack(partial, Path(staging) / "verified")
+        partial.rename(target)
+    return len(hashes)
 
 
 def exports() -> list[dict[str, Any]]:
@@ -117,40 +144,79 @@ def path_of(name: str) -> Path:
     return exports_dir() / name
 
 
-def restore(zip_path: str | Path) -> dict[str, Any]:
-    """Replace the data and knowledge folders with an export. Run while the program is stopped."""
-    zp = Path(zip_path)
-    with zipfile.ZipFile(zp) as z:
+def unpack(zip_path: Path, staging: Path, *, relocating=False) -> dict[str, Any]:
+    """Verify an isolated extraction, never writing unverified bytes to the live database."""
+    from . import material_migration
+
+    with zipfile.ZipFile(zip_path) as z:
         names = z.namelist()
         if "manifest.json" not in names or "data/app.db" not in names:
             raise ValueError("this is not an AutoApply export (no manifest.json / data/app.db inside)")
         manifest = json.loads(z.read("manifest.json"))
-        if manifest.get("app") != "autoapply":
+        if (not isinstance(manifest, dict) or manifest.get("app") != "autoapply"
+                or type(manifest.get("sessions", False)) is not bool):
             raise ValueError("this is not an AutoApply export")
-        bad = [n for n in names if n.startswith(("/", "\\")) or ".." in Path(n).parts or not (n == "manifest.json" or n.startswith(("data/", "knowledge/")))]
-        if bad:
-            raise ValueError(f"the archive contains paths outside data/ and knowledge/: {bad[:3]}")
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        kept = []
-        for folder in (config.DATA, config.KNOWLEDGE):
-            if folder.exists() and any(folder.iterdir()):
-                before = folder.with_name(f"{folder.name}.before-restore-{stamp}")
-                shutil.copytree(folder, before, ignore=shutil.ignore_patterns("runs", "exports"))
-                kept.append(str(before))
-        for folder in (config.FILES, config.MATERIALS):
-            shutil.rmtree(folder, ignore_errors=True)
-        if manifest.get("sessions"):
-            shutil.rmtree(config.SESSIONS, ignore_errors=True)
-        for stale in (config.DB_PATH, config.DB_PATH.with_name(config.DB_PATH.name + "-wal"), config.DB_PATH.with_name(config.DB_PATH.name + "-shm")):
-            stale.unlink(missing_ok=True)
+        valid = tuple(key + "/" for key in folders(bool(manifest.get("sessions"))))
+        hashes = {}
+        if len(set(n.casefold() for n in names)) != len(names):
+            raise ValueError("duplicate_backup_path")
         for n in names:
-            if n == "manifest.json" or n.endswith("/"):
+            if n == "manifest.json":
                 continue
-            base = config.DATA if n.startswith("data/") else config.KNOWLEDGE
-            out = base / n.split("/", 1)[1]
+            if (n != "data/app.db" and not n.startswith(valid) or "\\" in n or ":" in n
+                    or any(not p or p.endswith((" ", ".")) for p in n.split("/"))):
+                raise ValueError("the archive contains paths outside data/ and knowledge/")
+            out = staging / n
             out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_bytes(z.read(n))
-    return {"restored": len(names) - 1, "from_version": manifest.get("version"), "created": manifest.get("created"), "previous_kept_at": kept}
+            with z.open(n) as src, out.open("xb") as dst:
+                hashes[n] = _copy(src, dst)
+    if manifest.get("files") != len(hashes) or manifest.get("sha256", hashes) != hashes:
+        raise ValueError("backup_checksum")
+    material_migration.verify_archive(staging, relocating=relocating)
+    return manifest
+
+
+def restore(zip_path: str | Path) -> dict[str, Any]:
+    """Replace the data and knowledge folders with a verified export while the program is stopped."""
+    from . import material_migration
+
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    before = config.DATA.with_name(f"{config.DATA.name}.before-restore-{stamp}")
+    notes = config.KNOWLEDGE.with_name(f"{config.KNOWLEDGE.name}.before-restore-{stamp}")
+    with tempfile.TemporaryDirectory(dir=config.DATA.parent) as temp:
+        stage = Path(temp)
+        manifest = unpack(Path(zip_path), stage, relocating=True)
+        material_migration.check_restore(stage / "data" / "app.db")
+        before.mkdir()
+        paths = [(stage / key, target, before / target.name)
+                 for key, target in folders(manifest.get("sessions")).items() if key.startswith("data/")]
+        for ext in ("-wal", "-shm", ""):
+            name = config.DB_PATH.name + ext
+            paths.append((stage / "data" / name, config.DB_PATH.with_name(name), before / name))
+        # Knowledge may live on another volume. Stage its replacement there too.
+        config.KNOWLEDGE.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=config.KNOWLEDGE.parent) as scratch:
+            new_notes = Path(scratch) / "knowledge"
+            if (stage / "knowledge").is_dir():
+                shutil.copytree(stage / "knowledge", new_notes)
+            paths.append((new_notes, config.KNOWLEDGE, notes))
+            moved = []
+            try:
+                for new, live, old in paths:
+                    if live.exists():
+                        live.rename(old)
+                        moved.append((old, live))
+                    if new.exists():
+                        new.rename(live)
+                        moved.append((live, new))
+            except Exception:
+                for current, prior in reversed(moved):
+                    current.rename(prior)
+                raise
+    for folder in (config.FILES, config.MATERIALS, config.KNOWLEDGE, config.PLAYBOOKS):
+        folder.mkdir(exist_ok=True, parents=True)
+    return {"restored": manifest["files"], "from_version": manifest.get("version"),
+            "created": manifest.get("created"), "previous_kept_at": [str(p) for p in (before, notes) if p.exists()]}
 
 
 def _key(v: str) -> tuple:

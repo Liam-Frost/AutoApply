@@ -80,12 +80,18 @@ def _catalog_rows() -> list[dict[str, Any]]:
     return [*data["employers"], *data.get("boards", [])]
 
 
-def catalog(field: str = "", countries: list[str] | None = None) -> list[dict[str, Any]]:
+def recommendations(p: dict) -> dict:
+    from . import persona
+
+    fields = [g["field"] for g in p.get("groups", [])] or ([p["field"]] if p.get("field") else [])
+    return {"field": p.get("field") or "", "fields": fields, "names": {f: persona.FIELDS[f]["name"] for f in fields if f in persona.FIELDS},
+            "employers": catalog(fields, db.get_setting("intake.countries") if p.get("groups") else p.get("countries") or [])}
+
+
+def catalog(field: str | list[str] = "", countries: list[str] | None = None) -> list[dict[str, Any]]:
     """Employers whose postings this program is known to be able to read (each address was checked against the employer's
     public job API on the date in catalog.json), best matches for the user first. Ones already on the list are left out."""
-    import json
-    from pathlib import Path
-
+    fields = [field] if isinstance(field, str) else field
     rows = _catalog_rows()
     have = {(r["kind"], r["ref"].get("url") if r["kind"] == "feed" else str(sorted(r["ref"].items()))) for r in listing()}
     want = {c.upper() for c in countries or []}
@@ -94,8 +100,10 @@ def catalog(field: str = "", countries: list[str] | None = None) -> list[dict[st
         d = detect(r["url"])
         if (d["kind"], d["ref"].get("url") if d["kind"] == "feed" else str(sorted(d["ref"].items()))) in have:
             continue
-        fit = (2 if field and field in r["fields"] else 0) + (1 if not want or want & set(r["regions"]) else 0)
-        out.append({**r, "kind_label": KIND_LABEL.get(d["kind"], d["kind"]), "fit": fit, "match": bool(field) and field in r["fields"], "board": d["kind"] == "feed"})
+        matches = [f for f in fields if f and f in r["fields"]]
+        fit = (2 if matches else 0) + (1 if not want or want & set(r["regions"]) else 0)
+        out.append({**r, "kind_label": KIND_LABEL.get(d["kind"], d["kind"]), "fit": fit, "match": bool(matches),
+                    "matched_fields": matches, "board": d["kind"] == "feed"})
     return sorted(out, key=lambda r: (-r["fit"], r["name"].lower()))
 
 

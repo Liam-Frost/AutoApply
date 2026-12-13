@@ -4,7 +4,11 @@ import { t as T } from '../i18n/catalog'
 // a card, a notice or another page can lead to the very thing that needs changing.
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api } from '../api'
+import { versioned } from '../materialForms'
 import AiPanel from '../components/AiPanel.vue'
+import OnboardingConsent from '../components/OnboardingConsent.vue'
+import OnboardingFieldsEditor from '../components/OnboardingFieldsEditor.vue'
+import MaterialLetterSettings from '../components/MaterialLetterSettings.vue'
 import ClearSecret from '../components/ClearSecret.vue'
 import MailboxPanel from '../components/MailboxPanel.vue'
 import AccessPanel from '../components/AccessPanel.vue'
@@ -167,11 +171,16 @@ async function save() {
     // (ui.run: what the server refused stays on the page, next to the button, until it is saved again)
     const done = await runAction(async () => {
       const st = {}
-      for (const k of keys) st[k] = s.value[k]       // what was changed, and only that: a setting another part saved meanwhile is not sent back as it was
+      for (const k of keys) st[k] = clone(s.value[k])       // Keep edits made during the request dirty.
+      if (keys.some(k => k.startsWith('cover_letter.'))) {
+        const preview = info.value.letter_preview
+        st.letter_preview = { template: preview?.template, digest: preview?.digest }
+      }
       const secrets = {}
       for (const k in sec.value) if (sec.value[k]) secrets[k] = sec.value[k]
-      await api.put('/settings', { settings: st, secrets })
-      for (const k of keys) saved.value[k] = clone(s.value[k])
+      const scope = keys.includes('policy.manual_companies') ? versioned(info.value.company_revision) : {}
+      await api.put('/settings', { settings: st, secrets, ...scope })
+      for (const k of keys) saved.value[k] = clone(st[k])
       sec.value = blankSecrets()
     }, T('settings.page.savedChangeS', { p0: n }, n), async () => {
       await load()
@@ -242,10 +251,14 @@ function setTakes(ch, cat, on) {
   s.value['notify.channel_categories'] = all
 }
 const hasWord = computed(() => docs.value.some((d) => d.kind === 'resume_docx' && d.active))
-const template = computed(() => docs.value.find((d) => d.kind === 'cl_template' && d.active))
-// the conventions of the applicant's own letter template, one per line
-const pairs = (key, a, b) => (s.value[key] || []).map((x) => `${x[a]} | ${x[b]}`).join('\n')
-const setPairs = (key, a, b, text) => { s.value[key] = text.split('\n').map((l) => l.split('|').map((x) => x.trim())).filter((p) => p.length >= 2 && p[0] && p[1]).map((p) => ({ [a]: p[0], [b]: p.slice(1).join('|').trim() })) }
+function fieldsSaved(values) {
+  for (const key of ['title_none', 'title_role_any']) {
+    const path = 'intake.' + key
+    if (!dirtyKeys.value.includes(path)) s.value[path] = clone(values[key])
+    saved.value[path] = clone(values[key])
+  }
+  load()
+}
 onMounted(() => { load(); loadDiscord() })
 </script>
 
@@ -306,6 +319,7 @@ onMounted(() => { load(); loadDiscord() })
             <router-link to="/settings/automation/prepare">{{ $t('settings.page.startingApplicationsByItself') }}</router-link>
           </div>
         </div>
+        <OnboardingFieldsEditor @saved="fieldsSaved" />
       </SetSection>
 
       <SetSection id="filters" :title="$t('settings.page.hardConditionsBeforeIntake')">
@@ -315,7 +329,7 @@ onMounted(() => { load(); loadDiscord() })
           </CardHead>
           <div class="field"><label for="f-title-any">{{ $t('settings.page.titleMustIncludeOne') }}<HelpPop :text="$t('settings.page.separateWithCommasMatches')" /></label>
             <input id="f-title-any" :value="csv('intake.title_any')" @change="setCsv('intake.title_any', $event.target.value)" /></div>
-          <div class="field"><label for="f-role-any">{{ $t('settings.page.andMustHaveOne') }}</label>
+          <div v-if="!persona.features.grouped" class="field"><label for="f-role-any">{{ $t('settings.page.andMustHaveOne') }}</label>
             <textarea id="f-role-any" class="plain" rows="3" :value="csv('intake.title_role_any')" @change="setCsv('intake.title_role_any', $event.target.value)"></textarea></div>
           <div class="field"><label for="f-title-none">{{ $t('settings.page.titlesCantContainThese') }}</label>
             <input id="f-title-none" :value="csv('intake.title_none')" @change="setCsv('intake.title_none', $event.target.value)" /></div>
@@ -386,16 +400,8 @@ onMounted(() => { load(); loadDiscord() })
               <p>{{ $t('settings.page.howFormsAreFilled') }} <router-link to="/profile">{{ $t('settings.page.openTheProfile') }}</router-link></p>
             </template>
           </CardHead>
+          <OnboardingConsent />
           <div class="kv">
-            <label for="f-submit-policy">{{ $t('settings.page.sending') }}</label>
-            <div class="set-val">
-              <AaSelect id="f-submit-policy" v-model="s['submit.policy']" class="w-line">
-                <option value="auto">{{ $t('settings.page.sendWhenNothingIs') }}</option>
-                <option value="approve">{{ $t('settings.page.showMeEachOne') }}</option>
-                <option value="hand_over">{{ $t('settings.page.goToTheLast') }}</option>
-              </AaSelect>
-              <span class="hint">{{ s['submit.policy'] === 'auto' ? $t('settings.page.whenYourProfileAnswers') : s['submit.policy'] === 'approve' ? $t('settings.page.theAgentStopsBefore') : $t('settings.page.theAgentIsTold') }}</span>
-            </div>
             <label for="f-manual">{{ $t('settings.page.forTheseCompaniesI') }}</label>
             <div class="set-val"><input id="f-manual" class="w-full" :value="(s['policy.manual_companies'] || []).join(', ')" :placeholder="$t('settings.page.eGGoogleApple')" @change="s['policy.manual_companies'] = $event.target.value.split(SEP).map((x) => x.trim()).filter(Boolean)" />
               <span class="hint">{{ $t('settings.page.whateverIsChosenAbove') }}</span></div>
@@ -421,13 +427,6 @@ onMounted(() => { load(); loadDiscord() })
             <label for="f-keep">{{ $t('settings.page.whenARecordWaits') }}<HelpPop :text="$t('settings.page.whenARecordIs')" /></label>
             <div class="set-val"><input id="f-keep" v-model.number="s['agent.keep_window_minutes']" class="w-num" type="number" min="0" max="120" /><span class="unit">{{ $t('settings.page.minutesAtMost2') }}</span>
               <input v-model.number="s['agent.keep_window_most']" class="w-num" type="number" min="1" max="6" :aria-label="$t('settings.page.atMostHowMany')" /><span class="unit">{{ $t('settings.page.items') }}</span></div>
-            <label for="f-mail-send">{{ $t('settings.page.eMailsTheProgram') }}<HelpPop :text="$t('settings.page.applicationsThatAreSent')" /></label>
-            <div class="set-val">
-              <AaSelect id="f-mail-send" v-model="s['mail.send']" class="w-line">
-                <option value="review">{{ $t('settings.page.iLookAtIt') }}</option>
-                <option value="auto">{{ $t('settings.page.sendByItselfWhen') }}</option>
-              </AaSelect>
-              <span class="hint">{{ $t('settings.page.mailCannotBeUndone') }}</span></div>
             <label for="f-show-window">{{ $t('settings.page.theBrowserWindowWhile') }}<HelpPop :text="$t('settings.page.whenOnTheBrowser')" /></label>
             <div class="set-val"><label><input id="f-show-window" v-model="s['agent.show_window']" type="checkbox" /> {{ $t('settings.page.showItOnScreen') }}</label></div>
           </div>
@@ -496,19 +495,7 @@ onMounted(() => { load(); loadDiscord() })
       </SetSection>
 
       <SetSection id="cover" :title="$t('settings.page.coverLetter')">
-        <div class="card">
-          <p class="t-secondary">{{ $t('settings.page.lettersAreWrittenFrom') }}</p>
-          <div class="set-actions flush">
-            <Status :tone="template ? 'ok' : 'warn'" :label="template ? $t('settings.page.templateInUse', { name: template.name }) : $t('settings.page.noTemplate')" />
-            <router-link to="/files" class="btn sm">{{ $t('settings.page.files') }}</router-link>
-          </div>
-          <div class="field"><label for="f-bold">{{ $t('settings.page.namesSetInBold') }}</label>
-            <input id="f-bold" :value="csv('cover_letter.bold_terms')" :placeholder="$t('settings.page.forExampleNamesOf')" @change="setCsv('cover_letter.bold_terms', $event.target.value)" /></div>
-          <div class="field"><label for="f-links">{{ $t('settings.page.linksToKeepIn') }}</label>
-            <textarea id="f-links" class="plain" rows="2" :value="pairs('cover_letter.links', 'text', 'url')" :placeholder="$t('settings.page.onePerLineThe')" @change="setPairs('cover_letter.links', 'text', 'url', $event.target.value)"></textarea></div>
-          <div class="field last"><label for="f-repl">{{ $t('settings.page.fixedTextOfThe') }}</label>
-            <textarea id="f-repl" class="plain" rows="2" :value="pairs('cover_letter.replace', 'find', 'with')" :placeholder="$t('settings.page.onePerLineThe2')" @change="setPairs('cover_letter.replace', 'find', 'with', $event.target.value)"></textarea></div>
-        </div>
+        <MaterialLetterSettings :form="s" :saved="saved" :preview="info.letter_preview" />
       </SetSection>
 
       <!-- preparation for a round: how the web is searched for what is known about it (prep/search.py) -->

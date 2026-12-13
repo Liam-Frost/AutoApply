@@ -1,4 +1,5 @@
 <script setup>
+import { versioned } from '../../materialForms'
 // One item, the same from the month, the week and the day: what it is and where it stands, its time (as the mail wrote
 // it too), what it is about, and what can be done with it - only what the program can do: a posting's deadline is the
 // source's and is not moved here; a card's date and link are the applicant's to change; what happened is only shown.
@@ -58,7 +59,7 @@ async function remove() {
 }
 const saveDue = () => run(() => api.post(`/todos/${x.value.about.todo_id}/due`, { due: dueEdit.value }), t('calendar.movedMsg'), changed)
 const saveLink = (link) => run(() => api.post(`/calendar/items/${x.value.about.todo_id}/link`, { link }), t('calendar.linkSaved'), changed)
-const startApplication = () => run(() => api.post(`/jobs/${x.value.about.job_id}/draft`, {}), t('calendar.started'), changed)
+const startApplication = () => run(() => api.post(`/jobs/${x.value.about.job_id}/draft`, versioned(x.value.about.material_revision)), t('calendar.started'), changed)
 const notApplying = () => run(() => api.patch(`/jobs/${x.value.about.job_id}`, { status: 'skipped' }), t('calendar.skipped'), changed)
 
 // --- preparing for it: an interview or an assessment has a preparation session (made the first time it is asked for)

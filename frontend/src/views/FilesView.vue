@@ -2,6 +2,10 @@
 import { t as T } from '../i18n/catalog'
 import { computed, onMounted, ref, watch } from 'vue'
 import { api, ROOT } from '../api'
+import { requestId } from '../onboarding'
+import { versioned, materials, channels } from '../materialForms'
+import MaterialPermissions from '../components/MaterialPermissions.vue'
+import MaterialTexProject from '../components/MaterialTexProject.vue'
 import BulkBar from '../components/BulkBar.vue'
 import EmptyState from '../components/EmptyState.vue'
 import FileButton from '../components/FileButton.vue'
@@ -31,6 +35,13 @@ const renaming = ref(false)
 const newName = ref('')
 const upKind = ref('resume_site')
 const picked = ref(new Set())
+const seen = new Map()
+const role = ref('')
+const channel = ref('')
+const language = ref('')
+const direction = ref('')
+const failed = ref([])
+const renameRev = ref('')
 
 // What a file is used as. `base` kinds are things you upload once; `generated` are written per job.
 const KINDS = {
@@ -78,10 +89,14 @@ const onlySent = ref(false)
 const onlyInUse = ref(false)
 const showArchived = ref(false)
 const archivedCount = computed(() => docs.value.filter((d) => d.archived).length)
-const filtersOn = computed(() => [onlySent.value, onlyInUse.value, showArchived.value, showInactive.value].filter(Boolean).length)
+const filtersOn = computed(() => [onlySent.value, onlyInUse.value, showArchived.value, showInactive.value, role.value, channel.value, language.value, direction.value].filter(Boolean).length)
 const shown = computed(() => {
   const needle = q.value.trim().toLowerCase()
   let rows = docs.value.filter((d) => showArchived.value || !d.archived)
+  if (role.value) rows = rows.filter(d => d.role === role.value)
+  if (channel.value) rows = rows.filter(d => !d.channels?.length || d.channels.includes(channel.value))
+  if (language.value) rows = rows.filter(d => d.language === language.value)
+  if (direction.value) rows = rows.filter(d => !d.directions?.length || d.directions.includes(direction.value))
   if (onlySent.value) rows = rows.filter((d) => d.sent)
   if (onlyInUse.value) rows = rows.filter((d) => d.in_use)
   if (folder.value === 'base') rows = rows.filter((d) => !isGen(d))
@@ -121,38 +136,64 @@ async function read() { docs.value = await api.get('/documents'); if (cur.value)
 const act = (fn, ok) => run(fn, ok, load)
 function go(f) { folder.value = f; picked.value = new Set(); cur.value = null }
 function pick(d) { cur.value = d; renaming.value = false }
-function togglePick(id) { const s = new Set(picked.value); s.has(id) ? s.delete(id) : s.add(id); picked.value = s }
+function togglePick(id) {
+  const s = new Set(picked.value)
+  if (s.has(id)) s.delete(id)
+  else { s.add(id); seen.set(id, docs.value.find(d => d.id === id)?.revision) }
+  picked.value = s
+}
 function upload(ev) {
   const files = [...ev.target.files]
   if (!files.length) return
-  run(async () => {
-    let last = null
-    for (const f of files) { const fd = new FormData(); fd.append('kind', upKind.value); fd.append('file', f); last = await api.upload('/documents', fd) }
-    await load()
-    if (last) cur.value = docs.value.find((d) => d.id === last.id) || null
-  }, files.length > 1 ? T('files.page.uploadedFiles', { p0: files.length }) : T('files.page.uploaded', { p0: files[0].name }))
+  uploadFiles(files.map(file => ({ file, kind: upKind.value, request: requestId() })))
   ev.target.value = ''
 }
-const rename = () => act(async () => { await api.patch('/documents/' + cur.value.id, { name: newName.value }); renaming.value = false }, T('files.page.renamed'))
-const setKind = (k) => act(() => api.patch('/documents/' + cur.value.id, { kind: k }), T('files.page.purposeChanged'))
-const setActive = (on) => act(() => api.patch('/documents/' + cur.value.id, { active: on }), on ? (isGen(cur.value) ? T('files.page.thisVersionIsNow') : T('files.page.turnedOnOtherFiles')) : T('files.page.turnedOffFutureDrafts'))
-const destroy = async () => (await ask(T('files.page.permanentlyDeleteTheFile', { p0: cur.value.name }), { danger: true })) && act(async () => { await api.del('/documents/' + cur.value.id + '?permanent=true'); cur.value = null }, T('files.page.deleted'))
+function uploadFiles(files) {
+  run(async () => {
+    let last = null
+    const errors = []
+    for (const item of files) {
+      const fd = new FormData()
+      fd.append('kind', item.kind)
+      fd.append('file', item.file)
+      fd.append('request_id', item.request)
+      try { last = await api.upload('/documents', fd) }
+      catch (e) { errors.push({ ...item, message: e.message }) }
+    }
+    failed.value = errors
+    await load()
+    if (last) cur.value = docs.value.find((d) => d.id === last.id) || null
+    if (last) toast(T('files.page.uploadedFiles', { p0: files.length - errors.length }))
+  }, '')
+}
+const rename = () => act(async () => { await api.patch('/documents/' + cur.value.id, versioned(renameRev.value, { name: newName.value })); renaming.value = false }, T('files.page.renamed'))
+const setKind = (k) => act(() => api.patch('/documents/' + cur.value.id, versioned(cur.value.revision, { kind: k })), T('files.page.purposeChanged'))
+const setActive = (on) => act(() => api.patch('/documents/' + cur.value.id, versioned(cur.value.revision, { active: on })), on ? (isGen(cur.value) ? T('files.page.thisVersionIsNow') : T('profile.saved')) : T('files.page.turnedOffFutureDrafts'))
+const destroy = async (doc = cur.value) => (await ask(T('files.page.permanentlyDeleteTheFile', { p0: doc.name }), { danger: true })) && act(async () => { await api.del('/documents/' + doc.id + '?permanent=true&expected_revision=' + doc.revision + '&request_id=' + requestId()); cur.value = null }, T('files.page.deleted'))
+const batch = (action, items) => api.post('/documents/bulk', { action, items, request_id: requestId() })
+const refOf = (d) => ({ id: d.id, expected_revision: d.revision })
 async function bulk(action) {
   const ids = [...picked.value]
+  const items = ids.map(id => ({ id, expected_revision: seen.get(id) }))
   if (action === 'delete' && !(await ask(t('files.deleteAsk', { n: ids.length }, ids.length), { danger: true }))) return
-  await act(() => api.post('/documents/bulk', { action, ids }), (r) => (action === 'delete' ? (r.archived_instead ? t('files.deletedKept', { n: r.done - r.archived_instead, kept: r.archived_instead }) : T('files.page.deletedFiles', { p0: ids.length }))
-    : action === 'archive' ? t('files.archived', { n: ids.length }, ids.length) : T('files.page.disabledFiles', { p0: ids.length })))
-  picked.value = new Set()
+  await act(async () => {
+    const result = await batch(action, items)
+    const errors = Object.keys(result.errors || {}).map(Number)
+    picked.value = new Set(errors)
+    if (errors.length) toast(t('materialPlan.stale'), 'bad')
+    return result
+  }, r => t('materialPlan.batch', { n: r.done, total: ids.length }))
 }
 // Files made for applications that are over (or versions no longer used), that nothing being prepared still uses: put
 // away in one go. Archived, never deleted - one that went out is what was sent (the server says which, `cleanable`).
 const stale = computed(() => docs.value.filter((d) => d.cleanable))
 async function cleanUp() {
   if (!stale.value.length) return toast(t('files.nothingToClean'))
-  if (!(await ask(t('files.cleanAsk', { n: stale.value.length }, stale.value.length)))) return
-  await act(() => api.post('/documents/bulk', { action: 'archive', ids: stale.value.map((d) => d.id) }), t('files.archived', { n: stale.value.length }, stale.value.length))
+  const items = stale.value.map(refOf)
+  if (!(await ask(t('files.cleanAsk', { n: items.length }, items.length)))) return
+  await act(() => batch('archive', items), r => t('materialPlan.batch', { n: r.done, total: items.length }))
 }
-const setArchived = (on) => act(() => api.post('/documents/bulk', { action: on ? 'archive' : 'unarchive', ids: [cur.value.id] }), on ? t('files.archived', { n: 1 }, 1) : t('files.unarchived'))
+const setArchived = (on) => act(() => batch(on ? 'archive' : 'unarchive', [refOf(cur.value)]), r => r.done ? (on ? t('files.archived', { n: 1 }, 1) : t('files.unarchived')) : t('materialPlan.stale'))
 // what else can be done with the open file: rarely, so behind a menu - the one that cannot be undone last
 const curMenu = computed(() => {
   const d = cur.value
@@ -178,6 +219,10 @@ onMounted(load)
     <FileButton class="primary" multiple @change="upload"><Icon name="draft" />{{ $t('files.page.upload') }}</FileButton>
   </PageHead>
   <DataState :s="st" :what="$t('files.page.files2')" @retry="load" />
+  <div v-if="failed.length" class="callout warn">
+    <div class="grow"><Trunc v-for="item in failed" :key="item.request" as="div" :text="item.file.name + ' · ' + item.message" /></div>
+    <button class="sm" @click="uploadFiles(failed)">{{ $t('materialPlan.retry') }}</button>
+  </div>
   <template v-if="st.at">
 
   <!-- (the three panes are laid out by the width of this box, not of the window: the side bar and a narrow page are the same to it) -->
@@ -216,6 +261,16 @@ onMounted(load)
         <Popover :label="$t('files.filter.label')" :width="280" align="end">
           <template #trigger="{ toggle, attrs }"><button class="sm" v-bind="attrs" @click="toggle"><Icon name="filter" />{{ $t('files.filter.label') }}<span v-if="filtersOn" class="n">{{ filtersOn }}</span></button></template>
           <div class="fm-filters">
+            <AaSelect v-model="role" small :aria-label="$t('materialPlan.roleLabel')">
+              <option value="">{{ $t('materialPlan.allRoles') }}</option>
+              <option v-for="r in materials" :key="r" :value="r">{{ $t('materialPlan.role.' + r) }}</option>
+            </AaSelect>
+            <AaSelect v-model="channel" small :aria-label="$t('materialPlan.channel')">
+              <option value="">{{ $t('materialPlan.allChannels') }}</option>
+              <option v-for="c in channels" :key="c" :value="c">{{ $t('materialPlan.channels.' + c) }}</option>
+            </AaSelect>
+            <input v-model.trim="language" :placeholder="$t('materialPlan.language')" :aria-label="$t('materialPlan.language')" />
+            <input v-model.trim="direction" :placeholder="$t('materialPlan.directions')" :aria-label="$t('materialPlan.directions')" />
             <label><input v-model="onlySent" type="checkbox" /> {{ $t('files.filter.sent') }}</label>
             <label><input v-model="onlyInUse" type="checkbox" /> {{ $t('files.filter.inUse') }}</label>
             <label v-if="archivedCount"><input v-model="showArchived" type="checkbox" /> {{ $t('files.filter.archived', { n: archivedCount }) }}</label>
@@ -276,16 +331,18 @@ onMounted(load)
             </div>
           </dd>
         </dl>
+        <MaterialPermissions v-if="cur.capabilities" :key="cur.id + '/' + cur.revision" :row="cur" @saved="load" />
+        <MaterialTexProject v-if="cur.capabilities?.project || cur.project?.generated" :key="cur.revision" :row="cur" @saved="load" />
         <p v-if="cur.in_draft && !cur.active" class="callout fm-note"><Icon name="info" /><span>{{ $t('files.page.theDraftThatExists') }}</span></p>
         <p v-if="cur.overwritten" class="callout warn fm-note"><Icon name="alert" /><span class="grow">{{ $t('files.page.thisVersionsFileHas') }}</span><HelpPop :label="$t('files.page.overwritten')" :text="$t('files.page.earlierVersionsOfThe')" /></p>
         <div v-if="cur.problems.length" class="callout warn fm-note"><Icon name="alert" /><div><div class="t-primary">{{ $t('files.page.issuesFoundInSelf') }}</div><div v-for="(x, k) in cur.problems" :key="k" class="small">{{ x }}</div></div></div>
         <div class="actions fm-acts">
-          <a :href="`api/documents/${cur.id}/file`" :download="cur.name" class="btn sm"><Icon name="download" />{{ $t('files.page.download') }}</a>
-          <button v-if="!renaming" class="sm" @click="renaming = true; newName = cur.name"><Icon name="edit" />{{ $t('files.page.rename') }}</button>
+          <a :href="`api/documents/${cur.id}/versions/${cur.version_id}/file`" :download="cur.name" class="btn sm"><Icon name="download" />{{ $t('files.page.download') }}</a>
+          <button v-if="!renaming" class="sm" @click="renaming = true; newName = cur.name; renameRev = cur.revision"><Icon name="edit" />{{ $t('files.page.rename') }}</button>
           <Menu :label="$t('common.more')" :items="curMenu" @pick="onCur" />
         </div>
         <div v-if="cur.missing" class="empty"><div class="t">{{ $t('files.page.theFileIsNo') }}</div><div>{{ $t('files.page.onlyOneRecordLeft') }}</div></div>
-        <PdfView v-else-if="previewable(cur)" :key="cur.id" :src="`${ROOT}/api/documents/${cur.id}/bytes`" />
+        <PdfView v-else-if="previewable(cur)" :key="cur.version_id" :src="`${ROOT}/api/documents/${cur.id}/bytes?version_id=${cur.version_id}`" />
         <div v-else class="empty"><div class="t">{{ $t('files.page.thisFileTypeCant') }}</div><div>{{ $t('files.page.clickDownloadToView') }}</div></div>
       </template>
       <EmptyState v-else icon="search" :title="$t('files.page.clickAFileTo')" :text="$t('files.page.youCanViewPdf')" />
@@ -300,3 +357,8 @@ onMounted(load)
     <Menu :label="$t('common.more')" :items="[{ id: 'delete', label: $t('files.page.deletePermanently'), icon: 'trash', danger: true }]" placement="top" @pick="bulk('delete')" />
   </BulkBar>
 </template>
+
+<style scoped>
+.fm-view { overflow-y: auto; }
+.fm-view > * { flex-shrink: 0; }
+</style>

@@ -67,7 +67,7 @@ DEFAULT_SETTINGS: dict[str, object] = {
     # How an application is sent (the application agent): "auto" - when nothing is open, without asking; "approve" -
     # once the applicant has approved its record; "hand_over" - the agent stops at the last step and gives the window
     # to the applicant (an instruction to the agent, not a lock: see agent/apply.md).
-    "submit.policy": "auto",
+    "submit.policy": "approve",
     "agent.parallel": 3,          # how many applications are worked at the same time (1-6); never two on one site
     "mail.send": "review",        # a mail the program wrote for the applicant: "review" - they look at it and send it; "auto" - sent when nothing is missing from it
     "agent.keep_window_minutes": 10,  # a record waiting for approval keeps its window this long: approved meanwhile, it is sent from it (0: off)
@@ -85,6 +85,7 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "llm.failover": [],
     # conventions of the user's own Word cover-letter template, applied when a letter is generated from it
     "cover_letter.bold_terms": [],   # names set in bold on first mention in a paragraph (project or employer names)
+    "cover_letter.preferences": {},  # explicit per-field decisions, independent of onboarding and the account login
     "cover_letter.links": [],        # [{"text": "careers@school.example", "url": "mailto:careers@school.example"}] restored in the closing paragraph
     "cover_letter.replace": [],      # [{"find": "...", "with": "..."}] fixed text of the template to correct
     # allowance of the AI services that report one (quota.py): checked on a timer, warned about once per window

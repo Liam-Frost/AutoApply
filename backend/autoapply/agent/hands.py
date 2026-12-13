@@ -147,6 +147,8 @@ class Hands:
     def __init__(self, page: Any, *, files: dict[str, str] | None = None, shots: Path | None = None) -> None:
         self.page, self.files, self.shots = page, dict(files or {}), shots
         self.snapshot_upload: Any = None
+        self.manifest_id: int | None = None
+        self.job_id: int | None = None
         self.final_observation = None
         self.uploaded: dict[str, str] = {}
         self.n_shots = 0
@@ -349,6 +351,15 @@ class Hands:
             raise LookupError(f"[{at['ref']}] has no entry like {option!r}: list the controls to see its entries")
         return f"chose {got!r} in [{at['ref']}]."
 
+    def _check_upload(self, file, path, *, alias=""):
+        from .. import delivery_review
+
+        if self.manifest_id:
+            return delivery_review.upload(self.manifest_id, file, path, alias=alias)
+        if self.job_id:
+            return delivery_review.prepare_upload(self.job_id, file, self.files[file], path, alias=alias)
+        return path
+
     def upload(self, file: str, ref: str = "", selector: str = "") -> str:
         """Give one of the applicant's files to a file field, or to the button that opens the file window."""
         if file not in self.files:
@@ -360,6 +371,7 @@ class Hands:
         before = self._pages()
         if self.snapshot_upload:
             path = self.snapshot_upload(path)
+        path = self._check_upload(file, path)
         from .upload_recovery import attachment_state, listen, name_limit
 
         messages = []
@@ -387,6 +399,7 @@ class Hands:
                 if check := getattr(self, "check_attachment", None):
                     check(file)
                 self._at(at["ref"])
+                path = self._check_upload(file, path, alias=alias)
                 self._give_file(at, path)
                 settled = self._settle(before, 1.5)
                 current = attachment_state(original_page)

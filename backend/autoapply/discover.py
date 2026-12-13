@@ -43,7 +43,7 @@ def _older_read(job, observed):
 
 
 def upsert(rows: Iterable[dict[str, Any]], *, source: str, scope: str | None = None, complete: bool = True, stale_days: int = 0,
-           listing: dict | None = None, filtered: Iterable[str] = ()) -> dict[str, int]:
+           listing: dict | None = None, rules: dict | None = None, filtered: Iterable[str] = ()) -> dict[str, int]:
     """Store what one listing showed, and take offline what it has stopped showing.
 
     A followed employer's missing postings are rechecked instead of taken offline. For legacy callers
@@ -60,8 +60,12 @@ def upsert(rows: Iterable[dict[str, Any]], *, source: str, scope: str | None = N
     did not: every successful reading of one employer aged out the postings of all the others on the same service,
     whether or not theirs had been read.)"""
     from datetime import timedelta
+    from sqlalchemy import text
+
+    from . import onboarding_fields
 
     new = back = offline = seen_n = 0
+    rules = rules or intake.rules()
     seen: set[str] = set(filtered)
     if listing:
         prefix = f"{listing['id']}:{listing['site_id']}" if listing.get("site_id") else scope
@@ -69,13 +73,14 @@ def upsert(rows: Iterable[dict[str, Any]], *, source: str, scope: str | None = N
     observed = (listing or {}).get("_observed_at") or now()
     rows = list(rows)  # read the source completely first: fetching inside the transaction would lock the database for minutes
     with db.session() as s:
-        follow = None
-        if listing:
+        if listing or rules.get("groups"):
             s.execute(text("BEGIN IMMEDIATE"))
-            if listing.get("_revision"):
-                follow = s.get(CareerFollow, listing["id"])
-                if not follow or follow.revision != listing["_revision"]:
-                    return {"seen": 0, "new": 0, "back": 0, "offline": 0}
+        follow = None
+        if listing and listing.get("_revision"):
+            follow = s.get(CareerFollow, listing["id"])
+            if not follow or follow.revision != listing["_revision"]:
+                return {"seen": 0, "new": 0, "back": 0, "offline": 0}
+        version = onboarding_fields.rule_version(s, rules) if rules.get("groups") else None
         for r in rows:
             sid = str(r["source_id"])
             j = s.query(Job).filter_by(source=source, source_id=sid).first()
@@ -137,6 +142,8 @@ def upsert(rows: Iterable[dict[str, Any]], *, source: str, scope: str | None = N
                 j.tenant = scope        # which listing it belongs to is how it is found again below
             j.last_seen = observed
             j.missed_since = None
+            if version:
+                onboarding_fields.record(s, j, rules, version)
         if complete or stale_days:
             q = s.query(Job).filter(Job.source == source, Job.online == 1)
             if scope:
@@ -376,7 +383,7 @@ def run(*, notify_user: bool = True) -> dict[str, Any]:
             kw.setdefault("stale_days", 5)
             stats = _stats if _stats is not None else {"_filtered": []}
             rows = rows_fn() if _stats is not None else list(intake.apply(rows_fn(), stats, rules))
-            summary["sources"][name] = upsert(rows, source=source, scope=scope, filtered=stats.pop("_filtered", []), **kw)
+            summary["sources"][name] = upsert(rows, source=source, scope=scope, rules=rules, filtered=stats.pop("_filtered", []), **kw)
             summary["intake"][name] = stats
         except NeedsHuman:
             raise
@@ -454,7 +461,7 @@ def run(*, notify_user: bool = True) -> dict[str, Any]:
         try:
             from .sources import pdportal
 
-            summary["sources"]["pdportal"] = upsert(pdportal.scan(), source="pdportal")
+            summary["sources"]["pdportal"] = upsert(pdportal.scan(), source="pdportal", rules=rules)
         except NeedsHuman as e:
             summary["errors"]["pdportal"] = f"needs login: {e.reason}"
         except Exception as e:  # noqa: BLE001

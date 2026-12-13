@@ -128,7 +128,10 @@ def test_several_at_once_say_what_they_skipped(world):
     seen = {r["id"]: r for r in c.get(f"/api/applications/review?ids={world['draft']},{world['sent']}").json()}
     assert seen[world["draft"]]["unresolved"] == 1 and not seen[world["draft"]]["can"] and seen[world["draft"]]["unsure"] == ["Salary：30"]
     assert seen[world["sent"]]["draft_id"] is None
-    out = c.post("/api/applications/bulk", json={"action": "approve", "ids": [world["draft"]]}).json()
+    item = seen[world["draft"]]
+    out = c.post("/api/applications/bulk", json={"action": "approve", "request_id": "review-open",
+                 "items": [{"id": item["id"], "draft_id": item["draft_id"], "expected_revision": item["revision"],
+                            "manifest_id": item["manifest_id"], "digest": item["digest"]}]}).json()
     assert out["done"] == 0 and out["skipped"] == 1 and "1" in out["errors"][str(world["draft"])]
     out = c.post("/api/applications/bulk", json={"action": "withdraw", "ids": [world["draft"], world["sent"]]}).json()
     assert out["done"] == 1 and out["skipped"] == 1                                # what went out is not withdrawn by a tick in a list

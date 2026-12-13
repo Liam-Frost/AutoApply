@@ -43,7 +43,7 @@
 | **Scores them** | Against rules written in plain language that you can edit. Postings that cannot fit (wrong country, wrong level) are dropped before any AI is spent on them. |
 | **Applies** | For a posting worth it, one AI agent opens the employer's site and works the application the way a careful person would: it reads the pages, signs in or registers, fills every section from your profile and résumé, uploads the right files, and looks again after every step. What the form needs and you never told the program, it asks you - it does not guess. |
 | **Keeps a record** | What was entered for every question and where that comes from. Correct an entry or say what to change in plain words ("say I can start in May"), and the agent goes back and changes it. |
-| **Sends it the way you chose** | By itself when nothing is open (the default); only after you have approved the record; or it stops at the last step and gives you the window. Per company if you like. |
+| **Sends it the way you chose** | Review each web application, take over at the last step, or opt into automatic submission. Check email permissions separately. |
 | **Tracks the result** | Reads your mailbox (read-only) for confirmations, rejections and interview invitations and updates each application. |
 | **Keeps the calendar** | Deadlines, interviews, assessments and what an employer asked for, on one calendar - times an employer gives on its own clock converted to yours, dates from the periods mails state, reminders you choose, and a feed for your calendar app. An interview for an application you made elsewhere goes there too, from its email. |
 | **Prepares you for the rounds** | Each interview or assessment you are invited to gets a preparation page: what is publicly known about that round, each statement with its source and whether it is confirmed, reported by candidates, inferred or unknown (the program checks quotes against the pages it read; sites that show a bot check or need a sign-in are listed as blocked, never worked around); a plan that fits your time; material and practice with the AI's feedback on your own words; and afterwards a debrief you confirm, offered at your next similar round. |
@@ -76,6 +76,24 @@ The agent decides how to work a form. Four things are not its to decide:
 
 ## Install
 
+### With Claude Code or Codex
+
+Copy the whole block into a local session. [Setup guide and troubleshooting](docs/agent-setup.md) · [中文版](docs/agent-setup.zh-CN.md)
+
+```text
+Help me install and open AutoApply on this computer, then walk me through setup in English.
+Check the OS, CPU architecture, existing installs, running instances and port owner first.
+Reuse a healthy instance. Never reset, overwrite, upgrade or start a second copy. Ask before restarting an old copy because scheduled work may resume. Leave unknown listeners alone.
+For a new install choose the matching asset from the latest stable release of https://github.com/Liam-Frost/AutoApply. Follow that tag’s README. Verify the exact filename and SHA-256 against the same release’s SHA256SUMS.txt. Stop on missing or mismatched evidence.
+Keep access local. Leave system Python and security protections intact. I will handle OS prompts, credentials, sign-in and keys in the local UI. Never request or print them in chat.
+Verify the actual AutoApply address, login or first-run page and /api/auth/state. A 401 from /api/health before login is inconclusive. Run this install’s autoapply doctor --deep and summarize browser and document checks only.
+Explain the administrator account, AI connection, profile, résumé, optional letter, search fields and sources. Stop before any automatic scan. Skip “Try one” in 2.2.0. If the version offers local preview, I will paste text and select materials myself. Let me review web and email permissions separately.
+Guide only. Do not authorize actions, upload files, scan, create employer accounts, try a real posting, submit or send mail for me.
+Report the installed version, folder, address, how to quit and reopen, verified steps, gaps and next step. On failure preserve files and give the stage and redacted error code.
+```
+
+### Install it yourself
+
 Download from the [latest release](https://github.com/Liam-Frost/AutoApply/releases/latest):
 
 | System | File | How |
@@ -88,11 +106,13 @@ Download from the [latest release](https://github.com/Liam-Frost/AutoApply/relea
 
 <p align="center"><img src="docs/images/setup-en.png" alt="The setup window" width="560"></p>
 
-The installer needs no administrator rights and puts everything in your user folder. It brings [uv](https://docs.astral.sh/uv/) with it and uses it to download Python, the dependencies and the program's own browser (about 600 MB, a few minutes; you can cancel, and running it again continues). Running a newer installer upgrades: your data is never touched, AutoApply has to be quit first (the installer says so and waits), and if the new version cannot be made ready the previous one is put back. Running it again when the same version is installed repairs it. Later versions can also come through the program itself: *About* (in the sidebar) looks for a new release, downloads and checks it, prepares it next to the running one and switches over when you say so - or by itself when nothing is being done, if you choose that - keeping the version before to go back to. Remove it from *Settings → Apps*; you are asked whether your data goes too. Its language follows your system (Chinese or English) and can be switched in the window.
+Install as your current user. Packages with bundled Windows x64 Python verify the runtime before downloading dependencies and Chromium. Earlier installers, including 2.2.0, use [uv](https://docs.astral.sh/uv/) to obtain Python. The portable ZIP also needs uv. Check the tagged README for your package.
 
-> **The packages are not code-signed.** Windows shows *Windows protected your PC*: choose *More info → Run anyway*. On macOS, right-click the app the first time and choose *Open*. Every package is built by [the release workflow](.github/workflows/release.yml), installed and started on its own system before it is published, and listed with its SHA-256 in `SHA256SUMS.txt`.
+Before upgrading, let current work finish and quit from the tray. If *About* asks for a newer Windows runtime, keep the existing folder and use that version’s official installer. It verifies the new environment before switching. Preserve the previous installation if a check fails.
 
-Cover letters, résumé tailoring and Word previews need a Word-to-PDF converter: Microsoft Word if you have it, otherwise the free [LibreOffice](https://www.libreoffice.org/).
+> **Verify the archive or installer first.** Match the exact filename and SHA-256 to `SHA256SUMS.txt` in the same release. Stop if a check fails. Handle system security prompts yourself and keep protections enabled. See the [setup guide](docs/agent-setup.md) for the commands.
+
+For Word templates and previews, use Microsoft Word or [LibreOffice](https://www.libreoffice.org/). To compile a single LaTeX file or a project ZIP locally, follow the [optional Docker setup](docs/agent-setup.md#optional-latex-projects). A finished PDF needs neither tool.
 
 ## First run
 
@@ -100,13 +120,25 @@ An icon appears in the tray (menu bar on macOS) and the page opens at `http://12
 
 <p align="center"><img src="docs/images/tray-en.png" alt="The tray menu" width="300"></p>
 
-1. **The guide** asks who you are and what you are looking for, then proposes filters and scoring rules you can edit.
-2. **AI service**: sign in with a Claude or ChatGPT subscription, or paste an API key (see below).
-3. **Profile**: upload your résumé; the program drafts your profile from it and marks what forms will ask that the résumé does not say.
-4. **How applications are sent**: by itself, after your approval, or by you (*Settings → Automation and work plan → How it is submitted*). To watch first, choose approval.
-5. **Try one**: paste a posting's address and watch the agent work it.
+Check the version in *About*. **On 2.2.0**, finishing setup can start a scan. Pause before confirming and skip *Try one*, which can start a real application. Review both web and email settings.
 
-After that it works on a schedule: scan, score, apply, and tell you when something needs you (in the page, and on Telegram or Discord if you set one up - where the buttons under a card, a reply to it, or a few words to the bot deal with it from your phone).
+In versions with separate permissions and local preview, you can take setup at your own pace.
+
+1. Choose your career stage, one or more search fields and the roles you want. In step 5, edit the filters and continue even if AI suggestions are still loading. Test the filters independently.
+2. Connect an AI service when you need it. Add your résumé and check any profile draft against it. A cover letter is optional during setup.
+3. Choose employers and job boards. Review one scan, scheduled scans, automatic preparation, web submission and email separately. New installs with these controls require approval for each web application and review of outgoing mail by default.
+4. For a local preview, paste the job description and select your own materials. A link alone is insufficient. AI enhancement requires a separate choice of service and excerpts. The preview produces no application.
+
+### Choosing materials for one posting
+
+In versions with **Materials for this application**, a finished PDF or DOCX can be used before you complete your profile.
+
+1. In *Files*, check the purpose, permitted channels and expiry date of each upload. Use *Upload a new version* to replace a file. You can still download earlier versions, including files with the same name.
+2. Open the posting, choose the channel and preview the selection. If multiple versions fit equally well, select one explicitly. This choice leaves your defaults unchanged.
+3. To build a résumé from projects, check the source of each entry under *Experience and permissions*. Choose what the program may use. In the posting, lock or exclude individual projects, set the page and project limits, and review the proposed list. For a custom Word layout, map the editable paragraphs in *Files* before generating.
+4. Check the resulting PDF, links, name and contact details. Review the actual files and answers before approving. A source project, blank template or example letter is never an employer attachment.
+
+The three Word letter options are optional. Fixed text replacements apply only to the template you reviewed. If the template changes or Word is unavailable, check the layout shown in Settings before generating again.
 
 ## On a server
 

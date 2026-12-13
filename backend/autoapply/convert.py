@@ -59,19 +59,20 @@ def docx_to_pdf(docx: str | Path, *, timeout: int = 180) -> Path:
     err = ""
     if _has_word():
         r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(SCRIPTS / "docx_to_pdf.ps1"), "-docx", str(docx)],
-                           capture_output=True, text=True, timeout=timeout)
-        if pdf.exists():
+                           capture_output=True, text=True, timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if not r.returncode and pdf.exists() and pdf.stat().st_size:
             return pdf
-        err = (r.stderr or r.stdout)[-300:]
+        raise RuntimeError("word_export_failed")
     if (lo := _soffice()):
         # its own profile folder, so a LibreOffice window the user has open does not block the conversion
         prof = config.DATA / "tmp" / "lo-profile"
         prof.mkdir(parents=True, exist_ok=True)
         r = subprocess.run([lo, "--headless", f"-env:UserInstallation={prof.as_uri()}", "--convert-to", "pdf", "--outdir", str(docx.parent), str(docx)],
-                           capture_output=True, text=True, timeout=timeout, env={**os.environ, "HOME": os.environ.get("HOME", str(prof))})
-        if pdf.exists():
+                           capture_output=True, text=True, timeout=timeout, env={**os.environ, "HOME": os.environ.get("HOME", str(prof))},
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if not r.returncode and pdf.exists() and pdf.stat().st_size:
             return pdf
-        err = (r.stderr or r.stdout)[-300:] or err
+        err = "libreoffice_export_failed"
     if not _has_word() and not _soffice():
         raise NoConverter(T("server.convert.thisComputerHasNeither"))
     raise RuntimeError(f"PDF export failed: {err}")

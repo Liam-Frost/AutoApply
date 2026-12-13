@@ -18,6 +18,7 @@ A derived view of every decision log and ADR. The source column says where the f
 | D-20261213-careers-retention | 2026-12-13 | B | active | agent | false | 试读翻页与请求重放 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-routing | 2026-12-13 | B | active | agent | false | 读取入口与最后一次完整结果 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-snapshot | 2026-12-13 | B | active | agent | false | 扫描、复核和申请时的身份检查 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261212-application-materials | 2026-12-12 | C | active | human | true | 一份申请如何选取事实、版式和附件，并保留用户批准的版本？ | docs/decisions/log.md |
 | D-20261212-careers-acceptance | 2026-12-12 | C | active | human | true | 90% 识别率的分母和多系统成功条件是什么？如何判定规则复用、改版恢复和两家旧来源迁移达到验收要求？ | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261212-careers-access | 2026-12-12 | C | active | human | true | 官网跳到第三方时，哪些证据足以确认雇主归属并允许自动访问？Oracle 缺少公开接口时，公开页面读取能否计为达标？ | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261212-careers-api | 2026-12-12 | C | active | human | true | 站点确认、启停、重新识别与试读历史如何扩展现有雇主公共接口？ | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
@@ -28,6 +29,8 @@ A derived view of every decision log and ADR. The source column says where the f
 | D-20261212-careers-preview | 2026-12-12 | C | active | human | true | 试读历史保留哪些岗位信息、保留多久、取消关注后如何处理？哪些内容可通过已配置的外部通知发送？ | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261212-careers-probe | 2026-12-12 | B | active | agent | false | 静态探测先于动态页面读取 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261212-careers-read-budget | 2026-12-12 | B | active | agent | false | 公开页面访问与试读预算 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261212-latex-output | 2026-12-12 | C | active | human | true | 哪些申请材料应支持 LaTeX，导入与生成的边界在哪里？ | docs/decisions/log.md |
+| D-20261212-search-fields | 2026-12-12 | C | active | human | true | 多领域求职意向如何参与筛选、评分和向导设置？ | docs/decisions/log.md |
 | D-20261208-characterise-on-late-placement | 2026-12-08 | B | active | agent | true | 事后归属的邮件（手动挂、`rematch_unplaced`、网站查到）在改状态、记轮次之前按所属申请定性；不调用模型，只用收据规则 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
 | D-20261208-latest-message-for-keys | 2026-12-08 | B | active | agent | true | 编号、职位名和模型引文只按最新一封（引用的旧信截掉）核对；事实里的编号也只保留最新一封里有的 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
 | D-20261208-replay-sent-threads-in-time | 2026-12-08 | B | active | agent | true | 回放中程序自己发出的信的会话，到了发出时间才加入案卷 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
@@ -69,3 +72,11 @@ A derived view of every decision log and ADR. The source column says where the f
 | ADR-0001 | accepted | 关注雇主的站点、岗位与试读记录 | 分站管理已核实的公开入口，按岗位证据聚合状态，试读记录与正式岗位隔离。 | docs/adr/ADR-0001-careers-sources.md |
 | ADR-0002 | accepted | 关注雇主的站点修改与后台任务接口 | 保留已有雇主接口，独立处理站点修改、重新识别、试读与历史查询。 | docs/adr/ADR-0002-careers-api.md |
 | ADR-0003 | accepted | 分开处理岗位核实与人工重复判定 | 保留岗位编辑，另行处理证据复核和重复判定。 | docs/adr/ADR-0003-careers-review.md |
+| ADR-0004 | accepted | 单独确认自动操作与隔离首次预览 | 首次预览不访问雇主。各项自动操作独立确认，升级只暂停缺少明确依据的自动项。 | docs/adr/ADR-0004-application-consent.md |
+| ADR-0005 | accepted | 申请按变更影响复核 | 能证明无关时继续，实质变更或无法确定时只暂停受影响范围，已外发先核实。 | docs/adr/ADR-0005-application-versions.md |
+| ADR-0006 | accepted | Windows 安装包携带独立 Python | Windows 正式安装包随包提供独立、经过校验的 Python。 | docs/adr/ADR-0006-windows-python.md |
+| ADR-0007 | accepted | 多领域共用资料和岗位身份 | 共用个人资料和全局条件，各方向独立筛选，任一组通过即可。保留命中方向，同岗只申请一次。 | docs/adr/ADR-0007-search-fields.md |
+| ADR-0008 | accepted | 多成稿推荐与按需编排 | 多份成稿按岗推荐，保留直接用成稿和仅调整原稿，按需开启跨项目选材与填模板。本次换件不修改默认。 | docs/adr/ADR-0008-application-materials.md |
+| ADR-0009 | accepted | 复用已有资料并按用途确认 | 在原出处确认内容与用途，支持仅本次使用，不要求先手工整理完整 Profile。 | docs/adr/ADR-0009-profile-use.md |
+| ADR-0010 | accepted | 直接导入并编辑 LaTeX 工程 | 接收已有 LaTeX 工程，分别验证导入、本地编译、按岗编辑与最终投递能力。 | docs/adr/ADR-0010-latex-projects.md |
+| ADR-0011 | accepted | 原库增量迁移与统一版本核验 | 保留原编号和可兼容读取，统一核对界面、通知及后台实际使用的内容版本。 | docs/adr/ADR-0011-materials-compatibility.md |

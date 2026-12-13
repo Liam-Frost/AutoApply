@@ -1,4 +1,5 @@
 <script setup>
+import { versioned } from '../materialForms'
 import { t as T } from '../i18n/catalog'
 // One application, its only home (plan §8.4): where it stands and whose move it is, with what can be done now - and
 // everything that can be done under "More"; then the record (every answer), the agent, the materials, the mail, the
@@ -6,6 +7,8 @@ import { t as T } from '../i18n/catalog'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
+import { reviewAction, reviewReason, reviewRequest } from '../materialReview'
+import MaterialPlan from '../components/MaterialPlan.vue'
 import AgentJournal from '../components/AgentJournal.vue'
 import VerificationRecovery from '../components/VerificationRecovery.vue'
 import Icon from '../components/Icon.vue'
@@ -33,6 +36,9 @@ const props = defineProps({ id: { type: String, required: true } })
 const route = useRoute()
 const router = useRouter()
 const a = ref(null)
+const inputId = ref(null)
+const mailedFile = (item) => `api/mail/out/${item.outgoing_id}/attachment/${encodeURIComponent(item.name)}?${new URLSearchParams(item.reference)}`
+watch(() => props.id, () => { inputId.value = null })
 const verification = ref(null)
 let verificationTimer
 async function checkWindow() {
@@ -65,6 +71,7 @@ async function load() {
 }
 // one action at a time: they all change where the application stands
 const act = (fn, ok, opts = {}) => run(fn, ok, load, { name: 'app', ...opts })
+const actOnRecord = (record, action, ok, fields = {}) => act(() => reviewAction(() => api.post(`/drafts/${record.id}/${action}`, reviewRequest(record, fields))), ok)
 function recover(command) {
   const generation = a.value.recovery.generation
   return act(async () => {
@@ -106,24 +113,27 @@ async function withdraw() {
   await act(() => api.post(`/applications/${props.id}/withdraw`), T('application.withdrawn'))
 }
 async function notSubmitted() {
+  const id = props.id
+  const seen = reviewRequest(a.value.seen, { not_submitted: true })
   if (!(await ask(T('application.notSubmittedAsk'), { ok: T('application.notSubmittedOk') }))) return
-  await act(() => api.post(`/applications/${props.id}/not-submitted`), T('application.rerunStarted'))
+  await act(() => reviewAction(() => api.post(`/applications/${id}/not-submitted`, seen)), T('application.rerunStarted'))
 }
 async function discard() {
+  const record = d.value
   if (!(await ask(T('application.discardAsk'), { ok: T('application.do.discard'), danger: true }))) return
-  await act(() => api.post(`/drafts/${d.value.id}/reject`, { withdraw: false }), T('application.discarded'))
+  await actOnRecord(record, 'reject', T('application.discarded'), { withdraw: false })
 }
 function answer() { openTab('record') }
 
 const ACTIONS = {
   approve: { label: () => (d.value && d.value.policy === 'hand_over' ? T('application.do.approveHandOver') : T('application.do.approve')), when: () => pending.value,
-    disabled: () => (d.value.unresolved.length ? T('application.answerFirst') : ''), run: () => act(() => api.post(`/drafts/${d.value.id}/approve`), T('application.approved')) },
-  rework: { label: () => T('application.do.rework'), when: () => pending.value, run: () => act(() => api.post(`/drafts/${d.value.id}/reanswer`), T('application.reworkStarted')) },
+    disabled: () => (d.value.unresolved.length ? T('application.answerFirst') : d.value.can_act ? '' : reviewReason(d.value.reasons?.[0])), run: () => actOnRecord(d.value, 'approve', T('application.approved')) },
+  rework: { label: () => T('application.do.rework'), when: () => pending.value, run: () => actOnRecord(d.value, 'reanswer', T('application.reworkStarted'), { input_id: inputId.value }) },
   answer: { label: () => T('application.do.answer'), when: () => a.value.act === 'answer', run: answer },
   execute: { label: () => T('application.do.execute'), when: () => !!d.value && d.value.review_status === 'approved' && ['failed', 'needs_human', 'approved', 'drifted'].includes(a.value.status) && !a.value.running_task,
-    run: () => act(() => api.post(`/drafts/${d.value.id}/execute`), T('application.rerunStarted')) },
+    run: () => actOnRecord(d.value, 'execute', T('application.rerunStarted')) },
   rerun: { label: () => T('application.do.rerun'), when: () => notOut.value && !a.value.running_task && !pending.value && !(d.value && d.value.review_status === 'approved'),
-    run: () => act(() => api.post(`/jobs/${a.value.job_id}/draft`, {}), T('application.rerunStarted')) },
+    run: () => act(() => api.post(`/jobs/${a.value.job_id}/draft`, versioned(a.value.material_revision, { input_id: inputId.value })), T('application.rerunStarted')) },
   budget: { label: () => T('application.do.budget'), when: () => a.value.act === 'budget', run: () => act(() => api.post(`/applications/${props.id}/budget`), T('application.budgetGiven')) },
   check_mail: { label: () => T('application.do.checkMail'), when: () => a.value.unknown || a.value.status === 'submitted', run: () => act(() => api.post(`/applications/${props.id}/check-mail`), T('application.checkingMail')) },
   not_submitted: { label: () => T('application.do.notSubmitted'), when: () => a.value.unknown, run: notSubmitted },
@@ -335,7 +345,7 @@ onMounted(async () => { await load(); tab.value = firstTab() })
     </div>
 
     <section v-if="tab === 'record'" id="record">
-      <RecordPanel v-if="d" :d="d" @update="d = $event; if (a.recovery) load()" @reload="load" />
+      <RecordPanel v-if="d" :d="d" :input-id="inputId" @update="d = $event; if (a.recovery) load()" @reload="load" />
       <AppPrepBlock :key="a.id" :application-id="a.id" :offer="!!a.sent && !a.recruitment?.rounds.length" :has-rounds="!!a.recruitment?.rounds.length" />
       <details v-if="a.timeline.length" class="card">
         <summary>{{ $t('application.tab.timeline') }}</summary>
@@ -354,13 +364,15 @@ onMounted(async () => { await load(); tab.value = firstTab() })
     <section v-else-if="tab === 'materials'" class="cols">
       <div>
         <div class="card">
+          <MaterialPlan v-if="notOut" :key="a.id" :job="a.job" :application-id="a.id" @selected="inputId = $event" />
           <SectionHead :title="$t('application.materials')"><router-link v-if="a.materials.length" to="/files" class="btn sm ghost">{{ $t('application.inFiles') }}</router-link></SectionHead>
           <p v-if="a.sent && a.materials_from_draft && a.materials.length" class="t-meta">{{ $t('application.materialsDraft') }}</p>
           <div v-if="a.materials.length" class="plain-list">
             <div v-for="(m, i) in a.materials" :key="i" class="file-line">
               <span v-if="m.slot" class="meta">{{ m.slot }}</span>
               <Trunc v-if="m.snapshot != null && m.exists" as="a" :href="`api/applications/${a.id}/materials/${m.snapshot}/file`" data-notr :text="m.name" />
-              <Trunc v-else-if="m.document_id && m.exists" as="a" :href="`api/documents/${m.document_id}/file`" target="_blank" rel="noopener" data-notr :text="m.name" />
+              <Trunc v-else-if="m.outgoing_id && m.exists" as="a" :href="mailedFile(m)" data-notr :text="m.name" />
+              <Trunc v-else-if="m.document_id && m.version_id && m.exists" as="a" :href="`api/documents/${m.document_id}/versions/${m.version_id}/file`" target="_blank" rel="noopener" data-notr :text="m.name" />
               <template v-else><Trunc data-notr :text="m.name" /><span v-if="!m.exists" class="t-meta atomic">{{ $t('application.fileGone') }}</span></template>
             </div>
           </div>

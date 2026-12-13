@@ -47,13 +47,16 @@ def what_i_apply_to() -> list[dict[str, str]]:
             out.append(_line("filter", T("server.rules.theTitleMustContain", p0=_words(r['title_any'])), FILTERS))
         if r["title_role_any"]:
             out.append(_line("filter", T("server.rules.andOneOfThese", p0=_words(r['title_role_any'])), FILTERS))
+        for g in r.get("groups", []):
+            out.append(_line("filter", persona.FIELDS[g["field"]]["name"], "/settings/goals/profile",
+                             T("server.onboardingFields.rules", included=_words(g["title_role_any"]) or "—", excluded=_words(g["title_none"]) or "—")))
         if r["title_none"]:
             out.append(_line("filter", T("server.rules.theTitleMustNot", p0=_words(r['title_none'])), FILTERS))
         if r["countries"]:
             out.append(_line("filter", T("server.rules.thePlaceOfWork", p0=_words(r['countries'])), FILTERS, T("server.rules.aPostingThatNames")))
         if int(r["max_age_days"] or 0) > 0:
             out.append(_line("filter", T("server.rules.onlyPostingsFromThe", p0=int(r['max_age_days'])), FILTERS, T("server.rules.aPostingWithoutA")))
-        if not any((r["title_any"], r["title_role_any"], r["title_none"], r["countries"], int(r["max_age_days"] or 0) > 0)):
+        if not any((r.get("groups"), r["title_any"], r["title_role_any"], r["title_none"], r["countries"], int(r["max_age_days"] or 0) > 0)):
             out.append(_line("filter", T("server.rules.theHardConditionsBefore2"), FILTERS))
         if r.get("exempt_sources"):
             out.append(_line("filter", T("server.rules.theSchoolPortalAnd"), FILTERS))
@@ -94,19 +97,21 @@ def _step(key: str, name: str, who: str, text: str, where: str, more: list[str] 
 
 def what_the_program_may_do() -> list[dict[str, Any]]:
     from .agent import work
+    from . import consents
 
     st = db.all_settings()
     out: list[dict[str, Any]] = []
     paused = bool(st["schedule.paused"])
 
-    every = int(st["schedule.discover_minutes"] or 0)
+    every = int(st["schedule.discover_minutes"] or 0) if consents.enabled("schedule") else 0
     out.append(_step("discover", T("server.rules.findingPostings"), "off" if (paused or not every) else "auto",
                      T("server.rules.automaticRunsArePaused") if paused else T("server.rules.itScansForNew", p0=every) if every else T("server.rules.scheduledScansAreOff"),
                      "/settings/automation/schedule", [T("server.rules.newPostingsAreScored", p0=int(st['scoring.max_per_run']))]))
 
     cap = int(st["drafts.max_pending"] or 0)
-    out.append(_step("prepare", T("server.rules.startingAnApplication"), "off" if paused else "auto",
-                     T("server.rules.automaticRunningIsPaused") if paused else T("server.rules.theAgentAppliesBy"), PREPARE,
+    prepare = not paused and consents.enabled("prepare")
+    out.append(_step("prepare", T("server.rules.startingAnApplication"), "auto" if prepare else "off",
+                     T("server.rules.theAgentAppliesBy") if prepare else T("server.onboardingFields.prepareOff"), PREPARE,
                      [T("server.rules.atMostApplicationsWait", p0=cap) if cap else T("server.rules.noLimitOnThe"), T("server.rules.applicationsYouStartYourself")]))
 
     policy = work.policy()
