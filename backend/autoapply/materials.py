@@ -284,7 +284,15 @@ LETTER_SCHEMA = llm.obj(
         "recipient": {"type": "string", "description": "2-3 lines separated by \\n: team/person, the exact company name (and division), city"},
         "re_line": {"type": "string", "description": "the subject line: the exact job title, and the Job ID when one is given"},
         "salutation": {"type": "string"},
-        "paragraphs": {"type": "array", "items": {"type": "string"}, "description": "body paragraphs, normally 4"},
+        "paragraphs": {"type": "array", "items": {"type": "string"},
+                       "description": "the body only, normally 4 paragraphs: no salutation, no complimentary close and no signature"},
+        "closing": {"type": "string", "description": "the complimentary close alone, e.g. 'Sincerely,'; the program prints it once "
+                                                     "after the body, with the applicant's name below it"},
+        "contact": llm.obj({
+            "email": {"type": "string", "description": "the e-mail address alone, exactly as the profile or résumé writes it; '' if none"},
+            "phone": {"type": "string", "description": "the phone number alone, exactly as the profile or résumé writes it; '' if none"},
+            "link": {"type": "string", "description": "at most one link (the one that matters most for this role), the URL alone; '' if none"},
+        }),
     }
 )
 
@@ -299,13 +307,24 @@ CHECK_SCHEMA = llm.obj(
 WRITE_SYSTEM = """You write one-page cover letters for a job applicant.
 Write the way the applicant's own approved letters read (examples are provided): specific, plain, confident.
 Open with something tied to this company and this role; use the applicant's strongest matching work as evidence;
-close with availability and, if the examples have one, the contact line they use.
+end the body with availability and a short thank-you.
 You write every part yourself: the recipient lines, the subject line, the salutation, the opening, the body and the
-closing. Choose, combine and rephrase what the applicant's materials say as a good writer would.
+complimentary close. Choose, combine and rephrase what the applicant's materials say as a good writer would.
+The letter is an argument, not a résumé: each body paragraph makes one point about why the applicant fits this role
+and backs it with one or two concrete pieces of work, told in full sentences with what was done and why it matters
+here. Do not walk through résumé bullets one after another, and do not list tools for their own sake.
+The paragraphs are the body only. The program prints the date, the letterhead, your `closing` and the applicant's
+name below the body, each once: never end a paragraph with a sign-off or the applicant's name.
+The subject line names the role as the posting titles it (and the Job ID when one is given), without the location,
+country or term tags a job board appends to the title, and without repeating the company name. Recipient lines name the team and the company, and the city
+only when the posting gives one.
+`contact` is the letterhead: the e-mail address, the phone number and at most one link, each copied exactly as the
+profile or résumé writes it and nothing else - the profile is written for agents, and words around a detail there
+(remarks, warnings, a country in brackets, a label) are notes, never part of the detail.
 Write in the language of the posting, whatever language the applicant's materials or this program are in.
 Every statement about the applicant must come from the résumé or the profile. Do not invent metrics, tools, or experience.
 Honour any explicit instructions in the posting about what the letter must contain.
-Body length: 300-370 words so it fits one page in the applicant's template."""
+Body length: 280-350 words in plain text (no markdown, no bullet points) so it fits one page."""
 
 
 def _doc_text(path: str) -> str:
@@ -417,7 +436,73 @@ def write_letter(job: Job, *, feedback: str = "", previous: dict[str, Any] | Non
         prompt += f"\n<instructions_from_applicant>\n{feedback}\n</instructions_from_applicant>\n"
     prompt += ("\nForms of address and subject lines that suit (examples only; write your own in the posting's language):\n"
                + json.dumps(_letter_headers(job), ensure_ascii=False) + "\n")
-    return llm.json(prompt, LETTER_SCHEMA, system=prompts.get("letter_write", job_id=job.id))
+    letter = llm.json(prompt, LETTER_SCHEMA, system=prompts.get("letter_write", job_id=job.id))
+    return settle(letter, f"{_profile(job, input_id)}\n{resume_text(job, input_id)}")
+
+
+_CLOSE = "|".join(sorted((re.escape(c) for c in LANGUAGE["closing"]), key=len, reverse=True))
+CLOSING_LINE = re.compile(rf"^\s*(?:{_CLOSE})\s*[,，:：]?\s*$", re.I)
+CLOSING_END = re.compile(rf"(?<=[.!?。！？])\s+((?:{_CLOSE})\s*[,，])\s*(?P<name>[^\n.,!?]{{0,60}})$", re.I)
+
+
+def _sign_off(paragraphs: list[str], name: str) -> tuple[list[str], str]:
+    """The body without a sign-off the writer put at its end (a close such as "Sincerely," and/or the applicant's
+    name): the renderer prints the close and the name once, so one written into the body would print them twice.
+    Returns (body, the close that was found there or '')."""
+    body = [str(p) for p in paragraphs]
+    found = ""
+    names = {n.casefold() for n in (name,) if n}
+
+    def short(line: str) -> str:
+        line = line.strip().strip("*").strip()
+        return line if line and len(line.split()) <= 5 and not re.search(r"[.!?:;。！？]", line) else ""
+
+    while body:
+        lines = body[-1].rstrip().split("\n")
+        while lines:
+            last = lines[-1].strip()
+            prev = lines[-2].strip() if len(lines) > 1 else ""
+            if not last:
+                lines.pop()
+            elif CLOSING_LINE.match(last):
+                found = last
+                lines.pop()
+            elif short(last) and (short(last).casefold() in names or CLOSING_LINE.match(prev)):
+                lines.pop()      # the name under a close, or the applicant's name on a line of its own
+            elif (m := CLOSING_END.search(last)) and (not m.group("name").strip() or short(m.group("name"))):
+                found = m.group(1).strip()
+                lines[-1] = last[:m.start()].rstrip()
+                break
+            else:
+                break
+        text = "\n".join(lines).strip()
+        if text and text == body[-1].strip():
+            break
+        if text:
+            body[-1] = text
+            break
+        body.pop()
+    return body, found
+
+
+def settle(letter: dict[str, Any], materials_text: str) -> dict[str, Any]:
+    """What the writer returned, made ready to render: the body without a sign-off at its end (the close is printed
+    once, by the renderer) and the letterhead's contact details checked against the applicant's materials."""
+    from . import material_letters
+
+    signed = material_letters.sender()
+    body, found = _sign_off(list(letter.get("paragraphs") or []), signed["name"])
+    closing = str(letter.get("closing") or "").strip()
+    if signed["name"] and closing.casefold().endswith(signed["name"].casefold()):
+        closing = closing[: -len(signed["name"])].strip()
+    closing = closing.split("\n")[0].strip() if closing else ""
+    if not CLOSING_LINE.match(closing) and not (closing and len(closing) <= 40 and closing.endswith((",", "，", "："))):
+        closing = found or LANGUAGE["closing"][0] + ","
+    contact, dropped = material_letters.checked(letter.get("contact"), materials_text, signed["details"])
+    out = {**letter, "paragraphs": body, "closing": closing, "contact": contact}
+    if dropped:
+        out["contact_replaced"] = dropped
+    return out
 
 
 def _profile(job, input_id):
@@ -430,8 +515,6 @@ def _profile(job, input_id):
         profile, stories = fact_review.application_context(s, app.id if app else None, requirements)
     signed = material_letters.sender()
     head = [f"The letter is signed with the name: {signed['name']}"] if signed["name"] else []
-    if signed["contact"]:
-        head.append(f"Contact line of the letter: {signed['contact']}")
     return "\n\n".join(filter(None, ["\n".join(head), profile, stories])).strip()
 
 
@@ -492,26 +575,37 @@ def _fits_layout(path: Path) -> bool:
 
 
 def _template() -> Path | None:
-    """The letter template: the one marked default, else the newest. One that does not fit the layout the Word script
-    fills is not used (the built-in layout is, and the result says so)."""
+    """The layout of every letter, as in 2.2.0: the template marked default, else the newest template, else the newest
+    of the applicant's own example letters that is in the layout the Word script fills - their letters look like
+    their own. A template that does not fit that layout is not used; with none of them the built-in layout is."""
     templates = _docs("cl_template")
     templates.sort(key=lambda d: (bool(d.meta["options"].get("default")), d.id), reverse=True)
     for d in templates:
         path = Path(d.path)
         if path.suffix.lower() in {".tex", ".zip"} or _fits_layout(path):
             return path
+    for d in _docs("cl_example"):      # newest first
+        if _fits_layout(Path(d.path)):
+            return Path(d.path)
     return None
 
 
 def _template_doc(path: Path, requirements=None) -> Document | None:
-    return next((d for d in _docs("cl_template", requirements=requirements) if Path(d.path) == path), None)
+    return next((d for kind in ("cl_template", "cl_example") for d in _docs(kind, requirements=requirements) if Path(d.path) == path), None)
 
 
-def _sender() -> tuple[str, str]:
+def _identity(letter: dict[str, Any]) -> dict[str, str]:
+    """Who signs and the letterhead's contact line: the details settled with the letter (see settle), else the bare
+    details of the profile."""
     from . import material_letters
 
-    sender = material_letters.sender()
-    return sender["name"], sender["contact"]
+    signed = material_letters.sender()
+    details = letter.get("contact") if isinstance(letter.get("contact"), dict) else signed["details"]
+    return {"name": signed["name"], "contact": material_letters.contact_line(details)}
+
+
+def _closing(letter: dict[str, Any]) -> str:
+    return str(letter.get("closing") or "").strip() or LANGUAGE["closing"][0] + ","
 
 
 def _render_builtin(letter: dict[str, Any], docx: Path, today: str) -> None:
@@ -519,7 +613,8 @@ def _render_builtin(letter: dict[str, Any], docx: Path, today: str) -> None:
     from docx import Document as Docx
     from docx.shared import Pt
 
-    name, contact = _sender()
+    who = _identity(letter)
+    name, contact = who["name"], who["contact"]
     doc = Docx()
     for sec in doc.sections:
         sec.left_margin = sec.right_margin = sec.top_margin = sec.bottom_margin = Pt(64)
@@ -551,11 +646,20 @@ def _render_builtin(letter: dict[str, Any], docx: Path, today: str) -> None:
     for p in letter["paragraphs"]:
         if p.strip():
             para(p.strip())
-    para("Sincerely,", after=2)
+    para(_closing(letter), after=2)
     if name:
         para(name)
     docx.parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(docx))
+
+
+def _closings(pdf) -> int:
+    """How many complimentary closes ("Sincerely,") the rendered letter prints: one is right."""
+    try:
+        text = "\n".join((pg.extract_text() or "") for pg in PdfReader(str(pdf)).pages)
+    except Exception:  # noqa: BLE001
+        return -1
+    return sum(1 for line in text.splitlines() if CLOSING_LINE.match(line))
 
 
 def _render_word(letter, tpl, paras, out_dir, basename, docx, today):
@@ -590,23 +694,37 @@ def render_letter(letter: dict[str, Any], out_dir: Path, basename: str, *, requi
     from . import convert
 
     tpl = _template()
-    paras = list(letter["paragraphs"])
+    who = _identity(letter)
+    paras = _sign_off(list(letter["paragraphs"]), who["name"])[0]      # the close and the name are printed once, below
     source = _template_doc(tpl, requirements) if tpl else None
     fallback = ""
     if tpl and requirements is not None and source is None:
         tpl, fallback = None, "scope"       # the applicant limited the template to other postings
     source_id = source.meta["version_id"] if source else None
     if tpl and tpl.suffix.lower() in {".tex", ".zip"}:
-        from . import latex_project, material_letters
+        from . import latex_project
 
         options = source.meta["options"] if source else {}
         if options.get("entry") and (options.get("fields") or {}).get("body"):
             try:
-                result = latex_project.render(tpl, out_dir, entry=options["entry"], fields=options["fields"], projects=[],
-                                              identity=material_letters.sender(), pages=1, engine=options.get("engine", ""),
-                                              body=[letter["recipient"], letter["re_line"], letter["salutation"], *paras])
+                body = [letter["recipient"], letter["re_line"], letter["salutation"], *paras]
+
+                def draw(lines):  # noqa: ANN001, ANN202
+                    return latex_project.render(tpl, out_dir, entry=options["entry"], fields=options["fields"], projects=[],
+                                                identity=who, pages=1, engine=options.get("engine", ""), body=lines)
+
+                result = draw(body)
+                if not result.get("problems") and _closings(result["pdf"]) == 0:
+                    # the template's own sign-off was inside the part the letter replaces: the close and name go at its end
+                    Path(result["project"]).unlink(missing_ok=True)
+                    closed = draw([*body, _closing(letter), *([who["name"]] if who["name"] else [])])
+                    if closed.get("problems"):      # the template could not draw them: the letter as it drew it
+                        Path(closed["project"]).unlink(missing_ok=True)
+                        closed = draw(body)
+                    result = closed
                 if not result.get("problems"):
-                    return {**result, "layout": "latex", "source_version_id": source_id}
+                    return {**result, "layout": "latex", "layout_source": source.kind if source else "", "fallback": "",
+                            "source_version_id": source_id, "closings": _closings(result["pdf"])}
                 # The template did not draw the letter as written (text missing, a token left): the built-in layout does.
                 log.info("LaTeX letter fell back to the built-in layout: %s", result["problems"][:3])
                 fallback = "latex_failed"
@@ -616,6 +734,7 @@ def render_letter(letter: dict[str, Any], out_dir: Path, basename: str, *, requi
         else:
             fallback = "mapping"
         tpl, source_id = None, None
+    body = list(paras)
     while len(paras) < 4:
         paras.append("")
     if len(paras) > 4:  # the template has four body slots
@@ -635,11 +754,11 @@ def render_letter(letter: dict[str, Any], out_dir: Path, basename: str, *, requi
             tpl, source_id, options, fallback = None, None, {}, "word_failed"
             shutil.rmtree(docx.parent, ignore_errors=True)
     if tpl is None:
-        _render_builtin(letter, docx, today)
+        _render_builtin({**letter, "paragraphs": body}, docx, today)
         pdf = convert.docx_to_pdf(docx)
     return {"docx": str(docx), "pdf": str(pdf), "pages": len(PdfReader(str(pdf)).pages),
-            "layout": "word" if tpl else "builtin", "fallback": fallback, "hits": options.get("hits", []),
-            "source_version_id": source_id, "template": options.get("template")}
+            "layout": "word" if tpl else "builtin", "layout_source": source.kind if tpl and source else "", "fallback": fallback, "hits": options.get("hits", []),
+            "source_version_id": source_id, "template": options.get("template"), "closings": _closings(pdf)}
 
 
 def letter_request_key(job: Job, instructions: str, *, input_id=None) -> str:
@@ -696,10 +815,11 @@ def make_cover_letter(job: Job, *, instructions: str = "", request_key: str = ""
             if not problems or attempt == MAX_REWRITES:
                 break
             letter = write_letter(job, feedback="\n".join(problems), previous=letter, **ref)
-        doc_id = publish("cover_letter", job.id, rendered["pdf"], {"letter": letter, "request_key": key,
-                         **rendered, "problems": problems, "profile_revision": used_profile}, **ref)
+        meta = {"letter": letter, "request_key": key, **rendered, "problems": problems, "profile_revision": used_profile}
+        doc_id = publish("cover_letter", job.id, rendered["pdf"], meta, **ref)
     return {"id": doc_id, "name": Path(rendered["pdf"]).name, "path": rendered["pdf"], "kind": "cover_letter", "problems": problems,
-            "letter": letter, "layout": rendered.get("layout"), "fallback": rendered.get("fallback", "")}
+            "letter": letter, "layout": rendered.get("layout"), "fallback": rendered.get("fallback", ""),
+            "meta": {k: meta.get(k) for k in ("layout", "layout_source", "fallback", "pages", "closings", "problems")}}
 
 
 # --- PDF utilities -----------------------------------------------------------------------
