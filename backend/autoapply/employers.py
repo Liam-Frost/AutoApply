@@ -249,47 +249,59 @@ BOARD_PAGES = "sources:workday"      # (the browser's record for the boards' pag
 
 def read_in_browser(boards: list[dict[str, Any]], terms: list[str], keep: Callable[..., bool]) -> list[tuple[list[dict[str, Any]] | None, dict[str, Any], BaseException | None]]:
     """Workday boards whose service refused the program's requests, read through their own pages in the program's
-    browser instead - each in a fresh public context. (rows, intake stats, error) for each board, in order.
+    browser instead - one after the other, in one browser. (rows, intake stats, error) for each board, in order.
 
     A page that shows a check while the browser is hidden is opened once more in a window (it opens and closes by
     itself); a check there too, or a 429 from the page, ends the turn of the boards that are left."""
     from . import browser, intake
     from .sources import public
 
-    def read(e: dict[str, Any]) -> list[dict[str, Any]]:
-        host, tenant, site, search = workday_board(e) or ("", "", "", "")
-        routes = public._workday_routes(host, tenant, site)
-        with browser.open_page(BOARD_PAGES, url=f"https://{host}/en-US/{site}", operation="scan",
-                               public_only=True, _public_routes=routes) as page:
-            if search is not None:
-                return list(public.workday_in_page(page, host, tenant, site, search=search, keep=keep, company=e.get("name", ""), report=e))
-            seen: set[str] = set()
-            rows = []
-            for q in terms:
-                for r in public.workday_in_page(page, host, tenant, site, search=q, limit=200, keep=keep, company=e.get("name", ""), report=e):
-                    if r["source_id"] not in seen:
-                        seen.add(r["source_id"])
-                        rows.append({**r, "source": e["ref"]["key"], "company": e.get("name") or r.get("company", "")})
-            return rows
-
-    out: list[tuple[list[dict[str, Any]] | None, dict[str, Any], BaseException | None]] = []
-    for e in boards:
-        stats: dict[str, Any] = {}
-        try:
+    def each(page: Any) -> list[tuple[list[dict[str, Any]] | None, dict[str, Any], BaseException | None]]:
+        out: list[tuple[list[dict[str, Any]] | None, dict[str, Any], BaseException | None]] = []
+        stop: BaseException | None = None
+        for e in boards:
+            stats: dict[str, Any] = {}
+            if stop is not None:
+                out.append((None, stats, stop))
+                continue
+            host, tenant, site, search = workday_board(e) or ("", "", "", "")
             try:
-                rows = read(e)
+                if search is None:      # (by the applicant's search terms, each once)
+                    seen: set[str] = set()
+                    rows = []
+                    for q in terms:
+                        for r in public.workday_in_page(page, host, tenant, site, search=q, limit=200, keep=keep, company=e.get("name", ""), report=e):
+                            if r["source_id"] not in seen:
+                                seen.add(r["source_id"])
+                                rows.append({**r, "source": e["ref"]["key"], "company": e.get("name") or r.get("company", "")})
+                else:
+                    rows = list(public.workday_in_page(page, host, tenant, site, search=search, keep=keep, company=e.get("name", ""), report=e))
+                stats["_filtered"] = []
+                out.append((list(intake.apply(iter(rows), stats, getattr(keep, "rules", None))), stats, None))
             except public.Challenged:
-                if not browser.needs_window(BOARD_PAGES):
-                    raise
-                rows = read(e)
-            stats["_filtered"] = []
-            out.append((list(intake.apply(iter(rows), stats, getattr(keep, "rules", None))), stats, None))
-        except (public.Resting, public.Refused) as err:
-            out.extend((None, {}, err) for _ in boards[len(out):])
-            break
-        except Exception as err:  # noqa: BLE001 - reported for this board; the others are still read
-            out.append((None, stats, err))
-    return out
+                raise
+            except (public.Resting, public.Refused) as err:
+                stop = err
+                out.append((None, stats, err))
+            except Exception as err:  # noqa: BLE001 - reported for this board; the others are still read
+                out.append((None, stats, err))
+        return out
+
+    if not boards:
+        return []
+    first = workday_board(boards[0]) or ("", "", "", "")
+    url = f"https://{first[0]}/"
+    try:
+        with browser.open_page(BOARD_PAGES, url=url, operation="scan") as page:
+            return each(page)
+    except public.Challenged as err:
+        if not browser.needs_window(BOARD_PAGES):      # (a window did not help either)
+            return [(None, {}, err) for _ in boards]
+    try:
+        with browser.open_page(BOARD_PAGES, url=url, operation="scan") as page:
+            return each(page)
+    except public.Challenged as err:
+        return [(None, {}, err) for _ in boards]
 
 
 def priority_names() -> set[str]:

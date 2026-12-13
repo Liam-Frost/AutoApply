@@ -177,7 +177,8 @@ def site_change(emp, site_id, body):
 
 
 def _queue(s, f, op, request_id, sid, *, probe_failure=None):
-    payload = {"probe_failure": probe_failure} if probe_failure else {}
+    # (the operation is the batch's; kept on the task too so that the task list can name it - humanize.task_label)
+    payload = {"operation": op, **({"probe_failure": probe_failure} if probe_failure else {})}
     task = Task(kind="careers", ref="career:" + f.generation + ":" + uuid4().hex, priority=90, payload=payload)
     s.add(task)
     s.flush()

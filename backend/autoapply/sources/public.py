@@ -9,8 +9,8 @@ import re
 import threading
 import time
 from contextvars import ContextVar
-from typing import Any, Callable, Iterator
-from urllib.parse import unquote, urlsplit
+from typing import Any, Iterator
+from urllib.parse import unquote
 
 import httpx
 
@@ -75,7 +75,7 @@ class Challenged(Refused):
 class Resting(RuntimeError):
     """The service said "too many requests" (HTTP 429) and is left alone - by the program's own requests - for as long as
     it asked, and longer each time it says it again, also across restarts (it is kept in the settings). Its boards are
-    read through the browser only if the page itself has not refused (``workday_in_page``)."""
+    read through their own pages in the browser meanwhile (``workday_in_page``)."""
 
     def __init__(self, who: str, until: float) -> None:
         self.seconds = max(0.0, until - time.monotonic())
@@ -124,9 +124,9 @@ PROBE_LONGEST = 900.0               # seconds a probe rests at most when the sit
 PROBING: ContextVar[bool] = ContextVar("public_probing", default=False)
 
 
-def _kept(who: str, *, page: bool = False) -> float:
+def _kept(who: str) -> float:
     """Seconds the service still rests, as kept across restarts (0: it does not)."""
-    return _left(RESTING, who, page=page)
+    return _left(RESTING, who)
 
 
 def _probe_kept(who: str) -> float:
@@ -134,14 +134,12 @@ def _probe_kept(who: str) -> float:
     return _left(PROBE_RESTING, who)
 
 
-def _left(key: str, who: str, *, page: bool = False) -> float:
+def _left(key: str, who: str) -> float:
     from datetime import datetime, timezone
 
     from .. import db
 
     got = (db.get_setting(key) or {}).get(who) or {}
-    if page and not got.get("page"):
-        return 0.0
     try:
         left = (datetime.fromisoformat(str(got.get("until"))) - datetime.now(timezone.utc)).total_seconds()
     except (TypeError, ValueError):
@@ -149,7 +147,7 @@ def _left(key: str, who: str, *, page: bool = False) -> float:
     return max(0.0, left)
 
 
-def _rested(who: str, at_least: float, *, page: bool = False) -> float:
+def _rested(who: str, at_least: float) -> float:
     """The service refused once more: it rests at least ``at_least`` seconds, and longer than the last time. Returns how
     many seconds."""
     from datetime import datetime, timedelta, timezone
@@ -159,7 +157,7 @@ def _rested(who: str, at_least: float, *, page: bool = False) -> float:
     kept = dict(db.get_setting(RESTING) or {})
     n = int((kept.get(who) or {}).get("strikes") or 0) + 1
     seconds = max(at_least, min(86400.0, 1800.0 * 2 ** min(n - 1, 6)))
-    kept[who] = {"until": (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat(timespec="seconds"), "strikes": n, "page": page}
+    kept[who] = {"until": (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat(timespec="seconds"), "strikes": n}
     db.set_setting(RESTING, kept)
     return seconds
 
@@ -219,13 +217,6 @@ def _retry_after(value: str) -> float | None:
 
 def _asked(r: httpx.Response) -> float | None:
     return _retry_after(r.headers.get("Retry-After", ""))
-
-
-def _page_limit(who: str, header: str) -> Resting:
-    # The router sees the response before the page does. Count it only once.
-    with _locks.setdefault(who, threading.RLock()):
-        seconds = _kept(who, page=True) or _rested(who, _retry_after(header) or 0.0, page=True)
-        return Resting(who, time.monotonic() + seconds)
 
 
 def _probe(c: httpx.Client, method: str, url: str, *, gap: float, **kw: Any) -> httpx.Response:
@@ -413,7 +404,7 @@ _ASK = """async ({method, url, body}) => {
   const r = await fetch(url, {method, credentials: 'same-origin', headers: {'Accept': 'application/json', 'Content-Type': 'application/json'},
                               body: body ? JSON.stringify(body) : undefined});
   let json = null; try { json = await r.json() } catch (e) {}
-  return {status: r.status, json, retryAfter: r.headers.get("Retry-After")};
+  return {status: r.status, json};
 }"""
 
 
@@ -425,92 +416,26 @@ def challenged(page: Any) -> bool:
         return False
 
 
-def _workday_routes(host: str, tenant: str, site: str) -> Callable:
-    """Scope a fresh browser context to one board before its first navigation."""
-    from .careers_access import _public_link
-
-    base = _workday_base(host, tenant, site)
-
-    def allowed(request, url):
-        if not _public_link("", url) or urlsplit(url).netloc != host:
-            return False
-        if request.method in ("GET", "HEAD"):
-            return True
-        if request.method != "POST" or url != f"https://{host}{base}/jobs":
-            return False
-        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
-            return False
-        try:
-            body = request.post_data_json
-        except Exception:
-            return False
-        return (isinstance(body, dict) and set(body) == {"appliedFacets", "limit", "offset", "searchText"}
-                and body["appliedFacets"] == {} and type(body["offset"]) is int and body["offset"] >= 0
-                and type(body["limit"]) is int and 0 < body["limit"] <= 20 and isinstance(body["searchText"], str))
-
-    limited = False
-
-    def route_request(route):
-        nonlocal limited
-        request = route.request
-        current = request.url
-        for _ in range(6):
-            if not current or not allowed(request, current):
-                break
-            try:
-                if limited:
-                    route.fulfill(status=429, body="")
-                    return
-                response = route.fetch(url=current, max_redirects=0, timeout=15000)
-            except Exception:
-                break
-            if response.status == 429:
-                limited = True
-                _page_limit(service(host), response.headers.get("retry-after", ""))
-            if not (300 <= response.status < 400 and response.headers.get("location")):
-                route.fulfill(response=response)
-                return
-            # Never replay a query body at another endpoint or let Chromium follow an unchecked hop.
-            if request.method == "POST":
-                break
-            current = _public_link(current, response.headers["location"])
-        route.abort()
-
-    def install(context):
-        context.route("**/*", route_request)
-        context.route_web_socket("**/*", lambda ws: ws.close())
-
-    return install
-
-
 def workday_in_page(page: Any, host: str, tenant: str, site: str, *, search: str = "", limit: int = 200, keep=lambda *a: True, company: str = "", report: dict[str, Any] | None = None) -> Iterator[dict[str, Any]]:  # noqa: ANN001
     """A Workday board read through its own page in the program's browser (see above); the same rows as ``workday``."""
     from urllib.parse import quote
 
-    base = _workday_base(host, tenant, site)
     who = service(host)
-    remaining = _kept(who, page=True)
-    if remaining:
-        raise Resting(who, time.monotonic() + remaining)
-    response = page.goto(f"https://{host}/en-US/{site}" + (f"?q={quote(search)}" if search else ""), wait_until="domcontentloaded", timeout=60000)
-    if getattr(response, "status", None) == 429:
-        raise _page_limit(who, response.headers.get("retry-after", ""))
+    page.goto(f"https://{host}/en-US/{site}" + (f"?q={quote(search)}" if search else ""), wait_until="domcontentloaded", timeout=60000)
     for _ in range(20):           # (a check that passes by itself is given the time it takes)
         if not challenged(page):
             break
         page.wait_for_timeout(1000)
     else:
         raise Challenged(f"{who} shows a check only a person can answer, also in the browser")
+    base = f"/wday/cxs/{tenant}/{site}"
 
     def ask(method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any] | None:
         page.wait_for_timeout(PAGE_GAP_MS)
-        remaining = _kept(who, page=True)
-        if remaining:
-            raise Resting(who, time.monotonic() + remaining)
         got = page.evaluate(_ASK, {"method": method, "url": base + path, "body": body}) or {}
         status = int(got.get("status") or 0)
         if status == 429:
-            raise _page_limit(who, got.get("retryAfter") or "")
+            raise Resting(who, time.monotonic() + _rested(who, 1800.0))
         if status == 200:
             return got.get("json") or {}
         if method == "POST":

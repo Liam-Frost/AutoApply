@@ -2119,7 +2119,7 @@ def list_tasks(limit: int = 100, task_id: int | None = None) -> list[dict[str, A
         work = s.query(Task)
         if task_id is not None:
             work = work.filter(Task.id == task_id)
-        rows = [{"id": t.id, "kind": t.kind, "status": t.status, "ref": t.ref, "error": t.error, "result": t.result, "attempts": t.attempts,
+        rows = [{"id": t.id, "kind": t.kind, "label": humanize.task_label(t.kind, t.payload), "status": t.status, "ref": t.ref, "error": t.error, "result": t.result, "attempts": t.attempts,
                  "created_at": t.created_at.isoformat(), "started_at": t.started_at.isoformat() if t.started_at else None,
                  "finished_at": t.finished_at.isoformat() if t.finished_at else None,
                  "due_at": t.due_at.isoformat() if t.due_at and t.status == "queued" else None,      # waiting for its time, not for its turn
@@ -2131,7 +2131,6 @@ def list_tasks(limit: int = 100, task_id: int | None = None) -> list[dict[str, A
     for r in rows:
         if r["kind"] == "profile_init" and (r["result"] or {}).get("draft"):     # a whole profile: the page that shows it asks for it (/api/profile/init)
             r["result"] = {k: v for k, v in r["result"].items() if k != "draft"}
-        r["label"] = humanize.TASK.get(r["kind"], r["kind"])
         r["subject"] = humanize.subject(r["ref"])
         r["status_label"], r["tone"] = humanize.TASK_STATUS.get(r["status"], (r["status"], ""))
         r["explained"] = humanize.explain(r["error"])
@@ -2290,7 +2289,7 @@ def overview() -> dict[str, Any]:
             "stage_counts": _stage_counts(s),
             "weekly": _weekly(s),
             "closing_soon": _closing_soon(s),
-            "running": [{"label": humanize.TASK.get(t.kind, t.kind), "subject": humanize.subject(t.ref)} for t in s.query(Task).filter(Task.status == "running")],
+            "running": [{"label": humanize.task_label(t.kind, t.payload), "subject": humanize.subject(t.ref)} for t in s.query(Task).filter(Task.status == "running")],
             "recent_applications": [{"job_id": a.job_id, "company": a.job.company, "title": a.job.title, "submitted_at": a.submitted_at.isoformat(),
                                      **stages.describe(stages.stage(a.job.status, bool(a.job.online), a.job.deadline or "", a.status))}
                                     for a in s.query(Application).filter(Application.submitted_at.isnot(None)).order_by(Application.submitted_at.desc()).limit(8)],

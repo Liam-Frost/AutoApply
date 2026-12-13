@@ -558,7 +558,7 @@ def plan() -> dict[str, Any]:
     from .models import Todo
 
     def row(t: Task) -> dict[str, Any]:
-        return {"id": t.id, "kind": t.kind, "label": humanize.TASK.get(t.kind, t.kind), "subject": humanize.subject(t.ref), "ref": t.ref,
+        return {"id": t.id, "kind": t.kind, "label": humanize.task_label(t.kind, t.payload), "subject": humanize.subject(t.ref), "ref": t.ref,
                 "status": t.status, "by_hand": bool((t.payload or {}).get("_by_hand")), "lane": lane_of(t.kind),
                 "created_at": t.created_at.isoformat() if t.created_at else None, "started_at": t.started_at.isoformat() if t.started_at else None,
                 "due_at": t.due_at.isoformat() if t.due_at else None, "why": humanize.explain(t.error)["message"] if t.error else ""}

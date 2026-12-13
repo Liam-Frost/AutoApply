@@ -1234,5 +1234,10 @@
  "server.careers.summary": "试读{p2}，读取 {p0} 个岗位，匹配 {p1} 个。请在来源页查看。",
  "server.careers.timeout": "读取超时",
  "server.careers.unmatched": "没有匹配岗位",
- "server.careers.unrecognized": "未识别岗位列表"
+ "server.careers.unrecognized": "未识别岗位列表",
+ "server.humanize.careerRecheck": "核实岗位是否还在招",
+ "server.humanize.careersIdentify": "识别雇主的站点",
+ "server.humanize.careersPreview": "试读雇主的岗位",
+ "server.humanize.careersSites": "识别雇主的站点或试读岗位",
+ "server.humanize.writeRequestedDocument": "生成所需材料"
 }

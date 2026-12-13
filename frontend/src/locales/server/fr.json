@@ -1234,5 +1234,10 @@
  "server.careers.summary": "Aperçu {p2}. Annonces lues : {p0} · Correspondances : {p1}. Consultez les sources.",
  "server.careers.timeout": "délai dépassé",
  "server.careers.unmatched": "aucune correspondance",
- "server.careers.unrecognized": "Liste des annonces introuvable"
+ "server.careers.unrecognized": "Liste des annonces introuvable",
+ "server.humanize.careerRecheck": "Revérifier si une annonce est toujours ouverte",
+ "server.humanize.careersIdentify": "Détecter les sites d’un employeur",
+ "server.humanize.careersPreview": "Aperçu des annonces d’un employeur",
+ "server.humanize.careersSites": "Détecter les sites d’un employeur ou prévisualiser ses annonces",
+ "server.humanize.writeRequestedDocument": "Rédiger un document demandé"
 }

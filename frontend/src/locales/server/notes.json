@@ -1234,5 +1234,10 @@
  "server.careers.summary": "Followed employer sites and preview history. Preview {p2}. Read {p0} postings, {p1} matched. See Sources.",
  "server.careers.timeout": "Followed site preview and status. timed out",
  "server.careers.unmatched": "Followed site preview and status. no matches",
- "server.careers.unrecognized": "Followed site preview and status. Could not identify a job list"
+ "server.careers.unrecognized": "Followed site preview and status. Could not identify a job list",
+ "server.humanize.careerRecheck": "Name of a background task in the task list: the program checks a followed employer's posting page again, to tell whether the posting is still open or was taken down.",
+ "server.humanize.careersIdentify": "Name of a background task in the task list: the program reads a followed employer's careers page to find which sites (boards) list its postings.",
+ "server.humanize.careersPreview": "Name of a background task in the task list: a trial read of a followed employer's sites, showing which postings they list and which match.",
+ "server.humanize.careersSites": "Name of a background task in the task list when it is not known which of the two it is: identifying a followed employer's sites, or a trial read of their postings.",
+ "server.humanize.writeRequestedDocument": "Name of a background task in the task list: the program writes a document an application asks for (supplement_build.py), for the applicant to check."
 }

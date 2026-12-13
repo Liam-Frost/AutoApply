@@ -844,3 +844,17 @@ def test_the_sources_page_counts_with_the_line_the_queue_uses(app_env, monkeypat
         for j in s.query(Job).filter_by(source="greenhouse"):
             j.online = 0
     assert rows()[1]["lines"] == [6.0] and rows()[1]["now"]["total"] == 0
+
+
+def test_every_task_kind_has_a_name_in_the_task_list(app_env):
+    """A kind without a label showed up in the run list as its raw name ("career_recheck")."""
+    from autoapply import handlers, humanize, tasks  # noqa: F401 - handlers registers the kinds
+
+    kinds = set(tasks._handlers) | set(tasks.OWN_LANE)
+    missing = sorted(k for k in kinds if k not in humanize.TASK)
+    assert not missing, missing
+    for kind in kinds:
+        assert humanize.task_label(kind) != kind
+    for (kind, op), _ in humanize.TASK_OPERATION.items():
+        assert humanize.task_label(kind, {"operation": op}) not in (kind, humanize.task_label(kind))
+    assert humanize.task_label("careers", {"operation": "something new"}) == humanize.task_label("careers")

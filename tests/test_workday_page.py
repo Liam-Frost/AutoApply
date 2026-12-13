@@ -133,3 +133,53 @@ def test_a_board_page_that_checks_the_hidden_browser_is_opened_once_more_in_a_wi
     boards["pages"]["next"] = [Board(check_for=10**6), Board(check_for=10**6)]
     got = employers.read_in_browser(employers.listing(), ["intern"], lambda *a: True)
     assert isinstance(got[0][2], public.Challenged) and got[0][0] is None
+
+
+def test_a_rested_service_s_boards_are_read_in_the_browser_the_policy_chose_not_an_isolated_one(app_env, monkeypatch):
+    """Regression (careers-page-sources): with the regular scan's rest kept for Workday - also one stored with the old
+    "page" mark - the scan's fallback still opens the boards through browser.open_page as on master: no public-only
+    context, and the backend the browser policy selects (here the ordinary browser), not a forced Playwright."""
+    from datetime import datetime, timedelta, timezone
+
+    import httpx
+
+    from autoapply import browser, discover, employers, nodriver_backend
+    from autoapply.models import Job
+    from autoapply.sources import public
+
+    employers.save([{"id": "td", "name": "TD", "kind": "workday", "enabled": True, "priority": False,
+                     "ref": {"host": "td.wd3.myworkdayjobs.com", "tenant": "td", "site": "TD_Bank_Careers", "search": ""}, "url": "https://td.wd3.myworkdayjobs.com/TD_Bank_Careers"}])
+    only = [e for e in employers.listing() if e["id"] == "td"]
+    monkeypatch.setattr(employers, "listing", lambda: only)
+    monkeypatch.setattr(employers, "migrate_legacy", lambda: None)
+    db.set_setting("browser.nodriver_enabled", True)
+    db.set_setting("browser.rules", [{"tenant": employers.BOARD_PAGES, "backend": "nodriver"}])
+    monkeypatch.setattr(browser, "find_chrome", lambda: "chrome")
+    monkeypatch.setenv("AUTOAPPLY_ORDINARY_HIDDEN", "1")
+    until = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+    db.set_setting(public.RESTING, {"myworkdayjobs.com": {"until": until, "strikes": 2, "page": True}})
+    monkeypatch.setattr(httpx.Client, "request", lambda *a, **k: (_ for _ in ()).throw(AssertionError("asked while it rests")))
+
+    asked: list[dict] = []
+    stubbed = browser.open_page          # (conftest's: the real open_page, always hidden)
+
+    def open_page(tenant_key=None, **kw):
+        asked.append({"tenant": tenant_key, **kw})
+        return stubbed(tenant_key, **kw)
+
+    monkeypatch.setattr(browser, "open_page", open_page)
+    pages: list[Board] = []
+
+    @contextmanager
+    def ordinary(state, *, headless, executable, args, profile=None, away=False):
+        pages.append(Board())
+        yield pages[-1]
+
+    monkeypatch.setattr(nodriver_backend, "open_page", ordinary)
+    db.set_setting("intake.enabled", False)
+    out = discover.run(notify_user=False)
+    assert "TD" not in out["errors"] and out["sources"]["TD"]["new"] == 21
+    assert asked == [{"tenant": employers.BOARD_PAGES, "url": "https://td.wd3.myworkdayjobs.com/", "operation": "scan"}]
+    assert len(pages) == 1 and pages[0].visited          # the ordinary browser the policy chose read the board
+    with db.session() as s:
+        assert s.query(Job).filter(Job.source == "workday").count() == 21

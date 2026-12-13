@@ -593,7 +593,7 @@ def test_a_long_discovery_limit_keeps_scans_and_the_browser_free(workday_clock, 
         assert hit.reason == "restricted" and 7100 < hit.retry_after <= 7200
     # Asked once: the other tenant waits as long as the site asked, without a request of its own.
     assert len(sent) == 1
-    assert public._kept("myworkdayjobs.com") == public._kept("myworkdayjobs.com", page=True) == 0
+    assert public._kept("myworkdayjobs.com") == 0
     # The regular scan of a board already followed is not stopped by it ...
     assert list(public.workday("third.wd5.myworkdayjobs.com", "third", "External")) == []
     assert sent[-1][1] == "https://third.wd5.myworkdayjobs.com/wday/cxs/third/External/jobs"
@@ -637,20 +637,22 @@ def test_trial_reads_and_rechecks_keep_their_limit_apart_but_scans_keep_theirs(w
     assert public._kept("myworkdayjobs.com") >= 1790
 
 
-@pytest.mark.parametrize("landing", [True, False])
-def test_browser_limit_stops_before_any_other_query(app_env, landing):
+def test_a_429_inside_the_board_page_rests_the_scans_half_an_hour(app_env):
+    """As on master: the page's own request told to wait rests the service for the regular scans (at least half an
+    hour, kept across restarts) and ends the read."""
     from unittest.mock import Mock
+    from autoapply import db
     from autoapply.sources import public
 
     page = Mock()
     page.title.return_value = "Careers"
     page.inner_text.return_value = "Jobs"
-    page.goto.return_value = Mock(status=429 if landing else 200, headers={"retry-after": "5400"})
-    page.evaluate.return_value = {"status": 429, "retryAfter": "5400"}
+    page.evaluate.return_value = {"status": 429, "json": None}
     with pytest.raises(public.Resting):
         list(public.workday_in_page(page, "demo.wd3.myworkdayjobs.com", "demo", "Staff"))
-    assert page.evaluate.call_count == (0 if landing else 1)
-    assert 5390 < public._kept("myworkdayjobs.com", page=True) <= 5400
+    assert page.evaluate.call_count == 1
+    assert public._kept("myworkdayjobs.com") >= 1790
+    assert "page" not in db.get_setting(public.RESTING)["myworkdayjobs.com"]
 
 
 @pytest.mark.parametrize("resource,first,attempts,ok", [

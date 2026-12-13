@@ -1234,5 +1234,10 @@
  "server.careers.summary": "Preview {p2}. Read {p0} · Matched {p1}. See Sources.",
  "server.careers.timeout": "timed out",
  "server.careers.unmatched": "no matches",
- "server.careers.unrecognized": "Could not identify a job list"
+ "server.careers.unrecognized": "Could not identify a job list",
+ "server.humanize.careerRecheck": "Recheck whether a posting is still open",
+ "server.humanize.careersIdentify": "Identify an employer's sites",
+ "server.humanize.careersPreview": "Preview an employer's postings",
+ "server.humanize.careersSites": "Identify an employer's sites or preview its postings",
+ "server.humanize.writeRequestedDocument": "Write a requested document"
 }
