@@ -419,7 +419,8 @@ def rollback() -> dict[str, Any]:
 
 def after_start() -> None:
     """At every start: a switch asked for has happened - or has not, and the old version goes on. Said either way, once.
-    Versions older than the one before are cleared away."""
+    Then the copies in data/releases beyond the three kept are cleared away (_sweep)."""
+    used = _in_use()      # (before the switch is settled below: what it named is not cleared at this start)
     s = state()
     if s.get("status") in ("downloading", "preparing") and not _busy.locked():
         _save(status="failed", error="interrupted")      # (the program stopped while it was preparing)
@@ -442,15 +443,75 @@ def after_start() -> None:
         # The version that runs is the one prepared - or a later one (it was started another way: the installer, a
         # build of one's own). "Ready: switch to 2.0.2" on a program that is 2.0.2 was this.
         _save(staged="", status="idle" if state().get("status") == "ready" else state().get("status", "idle"), when_idle="")
+    try:
+        _sweep(used)
+    except Exception:  # noqa: BLE001 - clearing old copies never stops a start
+        log.exception("old release copies could not be cleared")
+
+
+KEEP = 3          # copies of the program kept in data/releases (more when more than that are in use)
+
+
+def _usable(d: Path) -> bool:
+    """Can the tray start this copy? The same test a switch and a way back make."""
+    return (d / "frontend" / "dist" / "index.html").is_file()
+
+
+def _in_use() -> set[str] | None:
+    """The folders of data/releases something still points at: the one that runs, the one to go back to, the one
+    prepared, a switch under way, and the tray's markers. None when a marker is there and cannot be read: what it
+    names is not known, so nothing is cleared at this start."""
+    s = state()
+    names = {running(), version(), *(str(s.get(k) or "") for k in ("previous", "staged", "switching_to"))}
+    for f in ("active-release", "next-release", "restart-request"):
+        p = config.DATA / "run" / f
+        try:
+            if p.is_file():
+                names.add(p.read_text(encoding="utf-8").strip())
+        except (OSError, UnicodeDecodeError):
+            return None
+    return names - {""}
+
+
+def _sweep(used: set[str] | None) -> None:
+    """Keep at most KEEP copies in data/releases, whatever they are named (a version, or the date of a build staged by
+    hand). A copy in use (``used``: _in_use()) is never removed, even when more than KEEP are; the rest of the KEEP are the newest by the
+    folder's modification time. A folder the tray could not start (a copy half removed at an earlier start) does not
+    count and goes too. Only real folders directly in data/releases; not in a container."""
     rel = config.DATA / "releases"
-    keep = {version(), str(state().get("previous") or ""), str(state().get("staged") or "")}
-    active = config.DATA / "run" / "active-release"
-    if active.is_file():
-        keep.add(active.read_text(encoding="utf-8").strip())
-    if rel.is_dir() and kind() == "managed":
-        for d in rel.iterdir():
-            if d.is_dir() and d.name not in keep and re.fullmatch(r"\d+\.\d+\.\d+[\w.-]*", d.name):
-                shutil.rmtree(d, ignore_errors=True)
+    if kind() == "container" or not rel.is_dir():
+        return
+    if used is None:
+        log.warning("a release marker could not be read: no release copy is cleared at this start")
+        return
+    home = rel.resolve()
+    spare: list[tuple[float, str, Path]] = []
+    broken: list[Path] = []
+    kept = 0
+    for d in rel.iterdir():
+        try:
+            # (a link or a junction is not followed and not removed: what it points at is not ours to clear)
+            if not _name_ok(d.name) or d.is_symlink() or d.is_junction() or not d.is_dir() or d.resolve() != home / d.name:
+                continue
+            if d.name in used:
+                kept += 1
+            elif _usable(d):
+                spare.append((d.stat().st_mtime, d.name, d))
+            else:
+                broken.append(d)
+        except OSError:
+            continue
+    if kept > KEEP:
+        log.info("%d release copies are in use: all of them are kept", kept)
+    spare.sort(reverse=True)
+    for d in broken + [d for _, _, d in spare[max(0, KEEP - kept):]]:
+        try:
+            # First the file a switch and a way back look for: a copy that cannot be removed whole (a file of it is
+            # open) is then not one to start, and the next start removes what is left.
+            (d / "frontend" / "dist" / "index.html").unlink(missing_ok=True)
+            shutil.rmtree(d)
+        except OSError as e:
+            log.warning("the release copy %s could not be removed, it is tried again at the next start: %s", d.name, e)
 
 
 # --- by itself -------------------------------------------------------------------------------------------------------------

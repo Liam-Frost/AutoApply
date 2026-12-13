@@ -1,0 +1,44 @@
+---
+id: 2026-12-13-release-retention
+title: 版本副本不再无限增长
+phase: executing        # brief | scanning | deciding | contracted | executing | reviewing | delivering | done
+updated: 2026-12-13
+executor: claude-code / fable-5.2
+prs: []                 # 本轮迭代开过的 PR 编号
+---
+
+<!-- 这是一份“现状”文档：直接重写，不要越积越长。之后的会话只靠这一份文件接着干。 -->
+
+## 进度
+
+- Contract 范围第 1 至 8 条都已实现，改动都在改动清单之内：
+  - `backend/autoapply/updates.py`：`after_start()` 末尾改为调用 `_sweep()`。规则是在用的全留，其余按目录修改时间从新到旧补足三份；容器里不运行；只处理 `data/releases` 下真实的直接子目录。
+  - `scripts/stage_local_release.py`：uv 缓存放在 `data/uv-cache`，要求硬链接，装完打印检查结果；先复制 `frontend/dist`。
+  - `tests/test_release_retention.py`：21 项，全部在 pytest 临时目录里用合成目录做。
+  - 发布片段 `changes/fragments/2026-12-13-release-copies-keep-three-5cdf.md`。
+- 执行时发现，工作区里 `updates.py` 和 `launcher.py` 的“其他迭代的未提交改动”已经随 #195 合进 `origin/master`（136a3b0）。本地 `master` 停在 c502285，落后于远端。本轮的提交以 `origin/master` 为基。
+- 过程中的五条 B 档决定记在 `docs/iterations/2026-12-13-file-management/decisions.md`，编号以 `D-20261213-rr-` 开头，都还没有经负责人看过。
+- Q2 的本机验证：在开发检出的 `data/tmp` 下用同盘缓存和硬链接方式试装两个小包，45 个包文件里 43 个链接数大于 1，另外 2 个是环境自带的文件。说明 D 盘上硬链接生效。真实的本地构建没有做。
+
+## 验证
+
+- AC-1：`uv run pytest tests/test_release_retention.py`，21 passed。
+- AC-4：`uv run python scripts/release.py validate`，184 fragments，0 error，0 warning。
+- AC-2、AC-3：`node scripts/workflow/verify.mjs --iteration 2026-12-13-release-retention` 在跑，写这一段时还没有结果。没有结果之前不算通过。
+
+## 下一步
+
+- 等 `verify.mjs` 跑完，把四条的结果写到这里。
+- 负责人 2026-12-13 指示先提交、推送并开 PR，没有等验证结束，也还没有做 `/wf-review`。PR 开出后仍需 `/wf-review`。
+- Contract “必须另行人工核验”一节的四项由负责人在真实安装上做。
+
+## 阻塞项
+
+- 无。Q1、Q3 没有触发：回退目标 `previous` 始终保留，上一个本地构建靠“从新到旧”保住；在用超过三份时只记日志。Q2 待负责人看过本机验证结果后定，代码目前按“只提示”保留。
+
+## 备注
+
+- 在用的副本达到三份或更多、而上一个本地构建不在其中时，它会被删。这时界面上的回退仍指向 `previous`，可用，但那可能是很旧的一份（Contract A2）。
+- `docs/governance/DECISION_INDEX.md` 没有重新生成：它不在改动清单内。
+
+<!-- 如果某一轮改了代码但这里没有需要更新的内容，加一行：no-update: <原因> -->
