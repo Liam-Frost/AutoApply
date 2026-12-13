@@ -315,7 +315,8 @@ class Page:
 
         async def opened(event, _tab=None):
             kind = event.type_.value
-            callback(kind, event.message)
+            if callback(kind, event.message) is False:
+                return
             await self.tab.send(cdp.page.handle_java_script_dialog(accept=kind == "alert"))
 
         event = cdp.page.JavascriptDialogOpening

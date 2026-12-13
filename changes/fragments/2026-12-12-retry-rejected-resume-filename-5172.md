@@ -24,3 +24,9 @@ Submission diagnostics link each response to a redacted route and explain verifi
 After an application request completes without an error, background verification traffic alone no longer prompts a takeover. The agent checks for a receipt before marking the application as delivered.
 
 Radio selections are checked against the approved group question. Editing a paused draft allows a new approval without losing the site's waiting period. Time spent on verification is excluded from the agent's time budget.
+
+The agent now reports native validation dialogs between actions, reuses verified application attachments, and sends one actionable failure notification. PDFs that open without a password are checked for readable content even when editing is restricted.
+
+Background-only retries stay hidden even for sites that normally request a window. A single run pauses for review instead of scheduling further attempts. Cover letters can read a marked form name without including profile instructions.
+
+A positive upload alert no longer counts as a rejection. An approved form can be compared with its saved record before the single submission request. Differences are located by field number without recording the field value in the diagnostic.

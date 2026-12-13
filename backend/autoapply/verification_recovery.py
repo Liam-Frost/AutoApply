@@ -159,7 +159,7 @@ def transition(s, app, row, phase, delay=0, *, approved_draft=None, **fields):
         if owner and owner.kind == "apply" and owner.ref == ref:
             for key in ("consent_ids", "input_id", "auto_prepare", "manifest_id", "expected_revision",
                         "profile_revision", "read_manifest_id", "review_only", "continuation",
-                        "verified_manifest_id", "approved_draft", "instructions"):
+                        "verified_manifest_id", "approved_draft", "instructions", "restore_files", "background_only"):
                 if key in owner.payload:
                     payload[key] = owner.payload[key]
         if phase == "resume":
@@ -265,7 +265,8 @@ def claim(s, app, task, mode):
     ctx = current.get()
     row = s.get(Recovery, app.id)
     generation = (task.payload or {}).get("_recovery") if task else None
-    ctx.update(app_id=app.id, snapshot=signature(app), task=task.id if task else None, mode=mode)
+    ctx.update(app_id=app.id, snapshot=signature(app), task=task.id if task else None, mode=mode,
+               single_run=bool(task and task.payload.get("single_run")))
     if not row:
         return generation is None
     data = row.state
@@ -360,6 +361,8 @@ def remember(phase, delay=0, *, attempt_id=None, **fields):
             owner = s.get(Task, ctx["task"])
             if owner and owner.status == "running" and owner.payload.get("_recovery") == ctx["claimed"]:
                 owner.payload = {key: val for key, val in owner.payload.items() if key != "_recovery"}
+        if ctx.get("single_run") and phase in ("network", "cooldown", "rejected"):
+            phase = "paused"
         transition(s, app, row, phase, delay, snapshot=ctx["snapshot"], owner=ctx["task"],
                    pinned=ctx.get("pinned", False), backend=ctx.get("backend"), **fields)
         ctx["generation"] = row.generation
