@@ -45,7 +45,7 @@ def requirement(label, source, *, kind="", level="", question=""):
             level = "required" if source == "posting" or re.search(r"\*|required|\u5fc5[\u586b\u4ea4]|obligatoire", label, re.I) else "unknown"
     if level not in LEVELS:
         raise Conflict("invalid_request", 422)
-    size = re.search(r"(\d+(?:\.\d+)?)\s*([km])b\b", label, re.I)
+    size = re.search(r"(?<![\d.])(\d{1,9}(?:\.\d{1,6})?)\s*([km])b\b", label, re.I)
     return {"id": uuid4().hex, "label": label, "kind": kind, "level": level, "source": source, "question": question,
             "formats": sorted(set(re.findall(r"\b(?:pdf|docx)\b", label.lower()))),
             "limit": int(float(size[1])*1024**(2 if size[2].lower() == "m" else 1)) if size else 0}

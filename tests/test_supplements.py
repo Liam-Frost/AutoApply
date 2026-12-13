@@ -474,3 +474,11 @@ def test_same_category_slot_and_fresh_evidence_before_send(agent, tmp_path):
         assert not desk.sending_started and letter["id"] not in desk.supplement_evidence
         assert "Missing documents" in desk.hand_window()
         browser.close()
+
+
+def test_file_size_limits_parse_whole_values_only():
+    from autoapply.supplements import requirement
+
+    assert requirement("Portfolio PDF 2.5 MB", "form")["limit"] == 2621440
+    assert requirement("Proof 512KB", "form")["limit"] == 524288
+    assert requirement("9" * 338 + "MB", "form")["limit"] == 0
