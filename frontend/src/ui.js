@@ -1,4 +1,4 @@
-import { t as T } from './i18n/catalog'
+import { i18n, t as T } from './i18n/catalog'
 // Shared UI state and helpers. Views call toast()/run() instead of keeping their own msg/err refs.
 import { reactive } from 'vue'
 import { asDate, when } from './i18n/format'
@@ -34,6 +34,13 @@ const going = reactive(new Set())
 const marked = typeof WeakSet === 'function' ? new WeakSet() : null
 export const busy = (name) => going.has(name)
 export const formErrors = reactive({})
+// What the server refused, in words: it names some refusals by a code ("unsafe_link") that the interface has a
+// sentence for; anything else is said as it came.
+export function refusal(message) {
+  if (!/^[a-z][a-z_]{2,40}$/.test(message || '')) return message
+  const key = 'materialPlan.reason.' + message
+  return i18n.global.te(key) ? T(key) : message
+}
 
 // the button this call comes out of, when it comes out of a click (window.event is the event being handled)
 function pressed() {
@@ -74,7 +81,7 @@ export async function run(fn, ok, after, opts = {}) {
   try {
     let r
     try { r = await fn() } catch (e) {
-      const said = e.message || T('common.failed')
+      const said = refusal(e.message) || T('common.failed')
       if (opts.form) formErrors[opts.form] = said; else toast(said, 'bad')
       // what the page shows may be what is out of date (a card for something that is settled meanwhile): show it afresh
       if (after) await Promise.resolve().then(after).catch(() => {})

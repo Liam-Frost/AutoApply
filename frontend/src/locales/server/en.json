@@ -623,6 +623,7 @@
  "server.humanize.theApplicationFormHas": "The application form has changed since you approved draft v\\1: \\2 new or changed questions need your review. All other answers carry over.",
  "server.humanize.theChatgptConnectorIsnt": "The ChatGPT connector isn't installed yet.",
  "server.humanize.theCoverLetterCouldnt": "The cover letter couldn't be generated.",
+ "server.humanize.theCoverLetterNeedsName": "The cover letter has no name to sign with. Choose it under Settings → Cover letter, then start the application again.",
  "server.humanize.theCoverLetterStill": "The cover letter still has unresolved issues: \\1",
  "server.humanize.theEmailWasAlready": "The email was already linked",
  "server.humanize.theFormHasNo": "The form has no transcript field, so your transcript will be uploaded in the cover letter field.",

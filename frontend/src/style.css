@@ -746,6 +746,8 @@ details.card > summary { cursor: pointer; }
 .btn-spin { display: inline-block; width: 16px; height: 16px; flex: none; }
 button.sm .btn-spin { width: 14px; height: 14px; }
 @media (prefers-reduced-motion: reduce) { [data-busy]::after, [data-busy]:not(.icon-btn) > svg:first-child, .btn-spin { animation: none; border-top-color: currentColor; opacity: 0.6; } }
+:where(svg.aa-icon) { width: 1.25em; height: 1.25em; flex: none; }
+.form-error svg { width: 16px; height: 16px; flex: none; margin-top: 2px; }
 .form-error { display: flex; gap: 8px; align-items: flex-start; margin-top: 10px; padding: 8px 12px; border-radius: var(--r-sm); background: var(--bad-soft); color: var(--bad); font-size: var(--fs-sm); }
 .toast a, .toast button.toast-act { color: inherit; text-decoration: underline; white-space: nowrap; }
 .toast button.toast-act { opacity: 1; font: inherit; font-weight: var(--fw-semibold); cursor: pointer; }

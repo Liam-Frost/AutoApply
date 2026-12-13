@@ -273,3 +273,38 @@ def test_complete_source_can_end_with_an_abbreviation():
     assert supported(job, ["Developed APIs in C. Automated API tests."], resume, "")
     assert supported(job, ["I worked for Acme Inc. Thank you for considering my application."], "I worked for Acme Inc.", "")
     assert not supported(job, ["Our vendor Acme Inc. I built an API."], "Our vendor Acme Inc. built an API.", "")
+
+
+def test_every_name_on_a_line_is_offered_and_none_is_chosen(app_env):
+    """A profile may give several names, each for its own use: the settings offer them all, the letter waits."""
+    import pytest
+    from autoapply import db, knowledge, material_letters, materials
+
+    knowledge.write("profile", "# Profile\n\n## Identity & contact\n\n"
+                    "- Name on forms: **Robin Vale** (First: Robin) whenever a form just asks for a name. "
+                    "Legal name: **Roberta Valen** (when a form asks for the legal name). "
+                    "Preferred name: **Robin Frost** (in a separate preferred-name field).\n", source="user")
+    names = material_letters.preview()["suggestions"]["name"]
+    assert [(n["value"], n["excerpt"]) for n in names] == [
+        ("Robin Vale", "Name on forms: Robin Vale"), ("Roberta Valen", "Legal name: Roberta Valen"),
+        ("Robin Frost", "Preferred name: Robin Frost")]
+    with pytest.raises(ValueError, match="identity"):
+        materials._sender()
+    picked = names[0]
+    material_letters.save_settings({"cover_letter.preferences": {"name": {"state": "accepted", "value": picked["value"], "proof": picked["proof"]}},
+                                    "letter_preview": {k: material_letters.preview()[k] for k in ("template", "digest")}})
+    assert materials._sender()[0] == "Robin Vale"
+
+
+def test_a_portfolio_address_without_its_scheme_is_kept_as_https(app_env):
+    from autoapply import material_letters
+
+    current = {"previous": {}, "suggestions": {"portfolio": []}, "saved": {}}
+    assert material_letters._preference("portfolio", {"state": "manual", "value": "github.example/robin"}, current)["value"] == "https://github.example/robin"
+
+
+def test_a_letter_without_a_name_is_explained_in_words():
+    from autoapply import humanize
+
+    said = humanize.explain("ValueError: identity")
+    assert "Settings" in str(said) or "设置" in str(said) or "Réglages" in str(said)
