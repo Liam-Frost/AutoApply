@@ -330,7 +330,12 @@ function acts(t) {
     beside = p.url ? [mine] : []
     menu = [A(T('todos.letTheAppTry'), 'refresh', { go: () => done(t) }), A(T('todos.skipThisOne'), 'x', { go: () => skipJob(t) })]
   } else if (t.kind === 'answer') {
-    main = p.draft_id ? A(p.review ? T('todos.viewTheApplicationsMaterials') : T('todos.answer'), 'edit', { to: '/drafts/' + p.draft_id }) : null
+    main = appId && p.document_question
+      ? A(T('supplement.convert'), 'draft', { to: '/applications/' + appId + '?question=' + encodeURIComponent(p.document_question) + '#materials' })
+      : appId && (p.supplements || p.review)
+      ? A(T('supplement.title'), 'draft', { to: '/applications/' + appId + '#materials' })
+      : p.draft_id ? A(p.review ? T('todos.viewTheApplicationsMaterials') : T('todos.answer'), 'edit', { to: '/drafts/' + p.draft_id }) : null
+    if (p.document_question) beside = draft
     menu = [away]
   } else if (t.kind === 'followup' || t.kind === 'note') {
     if (p.round_review) {

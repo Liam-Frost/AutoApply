@@ -1,5 +1,5 @@
 ---
-status: draft          # draft | confirmed。改为 confirmed 属于 D 档操作，agent 必须先问你。
+status: confirmed          # draft | confirmed。改为 confirmed 属于 D 档操作，agent 必须先问你。
 ---
 
 # 设计冻结（DESIGN_FREEZE）

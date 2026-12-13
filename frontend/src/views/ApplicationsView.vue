@@ -21,7 +21,7 @@ import EntityCell from '../components/cells/EntityCell.vue'
 import Icon from '../components/Icon.vue'
 import Menu from '../components/Menu.vue'
 import Popover from '../components/Popover.vue'
-import { actionName, activeRounds, mainRound, nextAction, pipelineLink, roundMatchesDates, roundMatchesTiming, roundName, roundState, roundVisual, ROUND_TYPES, ROUND_STATES, ROUND_OUTCOMES, ROUND_TIMES } from '../recruitment'
+import { actionName, activeRounds, mainRound, nextAction, pipelineLink, reviewLink, roundMatchesDates, roundMatchesTiming, roundName, roundState, roundVisual, ROUND_TYPES, ROUND_STATES, ROUND_OUTCOMES, ROUND_TIMES } from '../recruitment'
 import PageHead from '../components/PageHead.vue'
 import SideDrawer from '../components/SideDrawer.vue'
 import Status from '../components/Status.vue'
@@ -147,6 +147,7 @@ function eventOf(r) {
 
 // --- the one thing to press on a row ----------------------------------------------------------------------------------
 async function press(r) {
+  if (r.supplements === 'waiting' || r.supplements === 'queued') return router.push('/applications/' + r.id + '#materials')
   if (r.act === 'answer' || r.act === 'approve') return router.push(`/applications/${r.id}#record`)
   if (r.act === 'handle') return router.push(`/applications/${r.id}`)
   if (r.act === 'rerun') return run(() => api.post(`/jobs/${r.job_id}/draft`, versioned(r.material_revision)), T('applications.rerunStarted'), load)
@@ -279,12 +280,16 @@ onMounted(async () => {
         <Status v-else :tone="row.tone" :label="row.stage_label" />
       </template>
       <template #cell-next="{ row }">
-        <RouterLink v-if="nextAction(row)" class="recruitment-cell" :to="pipelineLink(row, nextAction(row))" @click.stop>
+        <RouterLink v-if="row.pending_recruitment_count" class="recruitment-cell" :to="reviewLink(row)" @click.stop>
+          <Trunc class="tag warn" :text="$t('recruitment.review.count', { n: row.pending_recruitment_count })" />
+          <Trunc v-if="nextAction(row)" class="t-secondary" :text="actionName(nextAction(row))" />
+        </RouterLink>
+        <RouterLink v-else-if="nextAction(row)" class="recruitment-cell" :to="pipelineLink(row, nextAction(row))" @click.stop>
           <Trunc :text="actionName(nextAction(row))" />
           <Trunc class="t-secondary" :text="$t('recruitment.owner.' + nextAction(row).owner)" />
         </RouterLink>
         <div v-else-if="row.next || row.act" class="next-step">
-          <button v-if="row.act && ACT[row.act]" class="sm ghost" @click.stop="press(row)">{{ $t(ACT[row.act]) }}</button>
+          <button v-if="row.act && ACT[row.act]" class="sm ghost" @click.stop="press(row)">{{ $t(row.supplements === 'waiting' ? 'supplement.title' : row.supplements === 'queued' ? 'supplement.track' : ACT[row.act]) }}</button>
           <Trunc v-else class="next-what" :text="row.next" />
           <span v-if="WHO[row.who] && !oneOwner" class="t-meta atomic">{{ $t('applications.owner', { who: $t(WHO[row.who]) }) }}</span>
         </div>

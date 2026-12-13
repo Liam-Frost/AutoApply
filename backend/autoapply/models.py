@@ -1065,3 +1065,16 @@ for _subject in ("application_id", "outgoing_id"):
     _owner = getattr(DeliveryAttempt, _subject)
     Index(f"uq_delivery_pending_{_subject}", _owner, unique=True,
           sqlite_where=_owner.is_not(None) & DeliveryAttempt.state.in_(("sending", "unknown")))
+
+
+class SupplementSheet(Base):
+    """One editable set per application. Final submissions retain their own manifest."""
+    __tablename__ = "supplement_sheets"
+
+    application_id: Mapped[int] = mapped_column(ForeignKey("applications.id"), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    items: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    phase: Mapped[str] = mapped_column(String, default="waiting")
+    task_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    posting: Mapped[str] = mapped_column(String, default="")
+    events: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)

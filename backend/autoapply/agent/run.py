@@ -26,7 +26,7 @@ from typing import Any
 from .. import llm
 from ..errors import tolerated
 from . import brief
-from .hands import Hands
+from .hands import Hands, attachment_script
 
 OUTCOMES = ("ready", "submitted", "needs_you", "cannot", "gone")
 STOP = "stop"       # a file of this name in the application's folder: the applicant says "stop" (work.stop)
@@ -208,6 +208,11 @@ class Desk:
         # asked, did not ask again, and reported a record with no question in it - the applicant was told "three
         # questions wait for your answer" on a page that had nothing to answer. What an earlier run asked and nobody
         # has answered since is this run's too: it is in the record it reports, and it stands in the way of sending.
+        self.supplements = []
+        self.supplement_evidence = {}
+        self.supplement_anchors = {}
+        self.attachment_rows = {}
+        self.observed_documents = {}
         self.asked: list[dict[str, Any]] = self._still_open()
         self.reported: dict[str, Any] | None = None
         self.human_seconds = 0.0
@@ -386,6 +391,8 @@ class Desk:
                     if t.name != "click" or kw.get("double") or len(self._said()) != self.heard_at_send:
                         raise ValueError("Use one click after sending. Check any new applicant instruction.")
                     try:
+                        if not self._attachments_ready():
+                            raise ValueError("The attachment changed. Request another review.")
                         approval.reserve(work._initial_draft.get(), self.hands.uploaded, page=self.hands.page)
                     except ValueError:
                         self.write("submission_diagnostic", state="local_block")
@@ -431,6 +438,17 @@ class Desk:
         self.write("log", text=str(text)[:1000])
         return "written down."
 
+    def _attachments_ready(self):
+        targets = getattr(getattr(self, "hands", None), "supplement_targets", {})
+        for name, entries in targets.items():
+            if name not in self.attachment_rows:
+                return False
+            expected = "site" if self.hands.package_id is None else "package"
+            self.verify_attachment(name, *self.attachment_rows[name])
+            if any(self.supplement_evidence.get(entry["id"]) != expected for entry in entries):
+                return False
+        return True
+
     def sending(self, button: str = "", answers: list[dict] | None = None, files: list[dict] | None = None) -> str:
         """Called immediately before the press that sends the application. If the run is cut off after this and
         before its report, the application may be out: the program then finds that out before anything is pressed
@@ -438,6 +456,8 @@ class Desk:
         if self.send_requested:
             raise ValueError("The submission was already requested. Stop and verify its outcome.")
         self.send_requested = True
+        if getattr(self, "supplements", None) or not self._attachments_ready():
+            return "Missing documents. Stop for the applicant without sending."
         if self.material_task:
             return "The required cover letter is pending. Do not submit."
         if self.mode in ("prepare", "hand_over", "verify"):
@@ -502,6 +522,8 @@ class Desk:
     def hand_window(self, minutes: float = 20) -> str:
         """The window is the applicant's: they look the application over and press the last button themselves. Waits
         until they close the window or the time is up, then gives it back."""
+        if getattr(self, "supplements", None) or not self._attachments_ready():
+            return "Missing documents. Stop without handing over."
         start = time.monotonic()
         try:
             return self._hand_window(minutes)
@@ -566,6 +588,7 @@ class Desk:
         except (OSError, ValueError):
             return []
         answered = {" ".join(str(k).split()).lower() for k in self.answers}
+        answered.update(" ".join(k.split()).lower() for k in getattr(self.hands, "converted", ()))
         from .work import submission_question
         return [q for q in kept if isinstance(q, dict) and str(q.get("question") or "").strip()
                 and " ".join(str(q["question"]).split()).lower() not in answered
@@ -615,11 +638,34 @@ class Desk:
             return self._approval_message()
         return self._question(self.FACTS[fact], "job", [], "", "", "fact")
 
+    def request_document(self, selector):
+        """Anchor the request in the site's visible control or missing-document row."""
+        from .. import supplements
+
+        field = self.hands.page.evaluate(attachment_script("""selector => {
+            const hit = visible(selector);
+            if (hit.length !== 1 || hit[0].matches('body,html,textarea')) return null;
+            const e = hit[0];
+            const label = e.labels?.[0]?.innerText || e.getAttribute('aria-label') || e.innerText;
+            return {label, control:e.id || e.name || '', required:e.required || e.getAttribute('aria-required') === 'true', accept:e.accept};
+        }"""), selector)
+        label = (field or {}).get("label") or ""
+        if not label.strip() or len(label) > 350 or self.mode == "verify":
+            return "Use a single visible document label or missing attachment row."
+        item = supplements.requirement(label + (" " + field["accept"] if field.get("accept") else ""), "form")
+        item["target"] = " ".join(label.split())
+        item["control"] = field.get("control", "")
+        if field.get("required"):
+            item["level"] = "required"
+        if not any(i["label"] == item["label"] and i["control"] == item["control"] for i in self.supplements):
+            self.supplements.append(item)
+        return "Document requested. Finish other fields, report ready and stop without sending."
+
     def material_choice(self, files):
         choices = sorted(set(files) & self.hands.files.keys())
         if len(choices) < 2:
             return "Choose between at least two available filenames. For approval follow Mode."
-        return self._question("Which file should be used? " + " / ".join(choices), "job", choices, "", "", "material")
+        return "Call request_document with the visible slot selector. Do not turn a document request into a question."
 
     def _question(self, question, about, options, why, suggest, origin):
         q = " ".join(str(question).split())
@@ -818,7 +864,7 @@ class Desk:
         return (f"The cover letter is the file {got['name']!r}: upload it by that name."
                 + (f" The program's checks still object to: {'; '.join(got['problems'])[:400]}. Say so in your report." if got.get("problems") else ""))
 
-    def verify_attachment(self, file: str, selector: str) -> str:
+    def verify_attachment(self, file: str, selector: str, package_selector: str = "") -> str:
         """Read a single visible attachment row on the current site after upload or recovery."""
         from pathlib import Path
         from urllib.parse import urlsplit
@@ -826,15 +872,92 @@ class Desk:
 
         if file not in self.hands.files or not selector.strip():
             raise ValueError("Choose an available file and its attachment row.")
-        row = self.hands.page.evaluate("""(selector) => {
-            const rows = [...document.querySelectorAll(selector)].filter(e => e.getClientRects().length);
-            if (rows.length !== 1 || rows[0].matches('html, body, input, textarea')) return '';
-            return (rows[0].innerText || '').trim();
-        }""", selector)
+        targets = getattr(self.hands, "supplement_targets", {}).get(file, [])
+        for entry in targets:
+            self.supplement_evidence.pop(entry["id"], None)
+            self.supplement_anchors.pop(entry["id"], None)
+            self.attachment_rows.pop(file, None)
+        if targets:
+            # Read the complete row and its selection atomically, even when given a nested filename.
+            observed = self.hands.page.evaluate(attachment_script("""([selector, root]) => {
+                const rows = visible(selector);
+                if (rows.length !== 1 || rows[0].matches('html,body,input,textarea')) return {};
+                const packages = root ? visible(root) : [];
+                let pkg = null;
+                if (packages.length === 1 && !packages[0].matches('html,body')) {
+                    for (let node = rows[0]; node; node = parentOf(node)) {
+                        if (node === packages[0]) { pkg = node; break; }
+                    }
+                }
+                const control = 'input[type=checkbox], input[type=radio], [role=checkbox], [role=radio]';
+                const boundary = '[data-document-id], [data-file-id], [aria-selected], tr, li, [role=row]';
+                let entry = rows[0];
+                for (let node = entry; node && node !== pkg && !node.matches('form,html,body'); node = parentOf(node)) {
+                    if (node.matches(boundary) || matches(control, node).length) {
+                        entry = node;
+                        break;
+                    }
+                }
+                const error = 'progress, [aria-busy=true], [role=alert], .error, [aria-invalid=true]';
+                if (entry.matches(error) || matches(error, entry).length || entry === pkg) return {};
+                const options = matches(control, entry);
+                const chosen = [...options].every(e => e.checked || e.getAttribute('aria-checked') === 'true');
+                const selected = chosen && !entry.closest('[aria-selected=false], [aria-checked=false]');
+                return {text: (entry.innerText || '').trim(), package: pkg && selected ? pkg.innerText : '',
+                        remote: entry.dataset.documentId || entry.dataset.fileId ||
+                            entry.querySelector('[data-document-id]')?.dataset.documentId || ''};
+            }"""), [selector, package_selector])
+            row = observed.get("text", "")
+        else:
+            row = self.hands.page.evaluate(attachment_script("""(selector) => {
+                const rows = visible(selector);
+                if (rows.length !== 1 || rows[0].matches('html, body, input, textarea')) return '';
+                return (rows[0].innerText || '').trim();
+            }"""), selector)
         local = Path(self.hands.uploaded.get(file) or self.hands.files[file])
         if not row or len(row) > 500 or local.name.casefold() not in row.casefold():
             return "Unverified: the named file was not read back in a single visible attachment row."
         url = urlsplit(self.hands.page.url)
+        if targets:
+            from .. import supplements
+            import re
+
+            name = re.compile(r"(?<![\w.-])" + re.escape(local.name) + r"(?![\w.-])", re.I)
+            if len(name.findall(row)) != 1 or re.search(
+                    r"pending|processing|uploading|failed|rejected|error|invalid|missing|requis non fourni|\u5931\u8d25|\u62d2\u7edd|\u4e0a\u4f20\u4e2d|\u7f3a\u5931", row, re.I):
+                return "Unverified: check the current upload, acceptance and destination."
+            digest = hashlib.sha256(local.read_bytes()).hexdigest()
+            posting = getattr(self.hands, "package_id", None)
+            location = "site" if posting is None else "library"
+            # Persist only a digest of the site's stable document identifier, never a signed URL.
+            remote = observed["remote"]
+            if posting and package_selector:
+                package = observed["package"]
+                if (package and re.search(r"(?<!\w)" + re.escape(str(posting)) + r"(?!\w)", package)
+                        and re.search(r"application package|dossier de candidature|\u7533\u8bf7\u5305", package, re.I)):
+                    location = "package"
+            label = re.sub(r"\b(?:attached|accepted|uploaded|remove|download|view|delete|selected)\b", "", name.sub("", row), flags=re.I)
+            for entry in targets:
+                same_kind = sum(i["kind"] == entry["kind"] for group in self.hands.supplement_targets.values() for i in group)
+                if digest != entry["choice"]["sha256"] or (
+                        (same_kind > 1 or supplements.slot(label)) and not supplements.matches_slot(entry, label)):
+                    return "Unverified: the version or document slot does not match."
+                anchor = hashlib.sha256(json.dumps([url.scheme, url.netloc, posting, remote, entry["id"],
+                                                    entry["choice"]["version_id"], digest]).encode()).hexdigest() if remote else ""
+                if file in self.observed_documents and self.observed_documents[file] != anchor:
+                    return "Unverified: the remote document identifier changed."
+                if file not in self.hands.uploaded:
+                    if not anchor or anchor != entry.get("anchor"):
+                        return "Unverified: the existing document cannot be tied to this version."
+                    copy = self.hands.snapshot_upload(str(local)) if self.hands.snapshot_upload else str(local)
+                    self.hands.uploaded[file] = self.hands._check_upload(file, copy)
+                if anchor:
+                    self.supplement_anchors[entry["id"]] = anchor
+                    self.observed_documents[file] = anchor
+                self.supplement_evidence[entry["id"]] = location
+                self.attachment_rows[file] = (selector, package_selector)
+            if location == "library":
+                return "Library only. Select it in the application package and verify its row with package_selector."
         self.write("attachment_observed", file=file, local_sha256=hashlib.sha256(local.read_bytes()).hexdigest(),
                    url=url._replace(query="", fragment="").geturl(), evidence=self._clean(row))
         return "Recorded the filename shown in the site's attachment row. Check the site for pending uploads or errors."
@@ -844,6 +967,8 @@ class Desk:
         once or after they have looked at it, as they have set. Nothing about them is in it that was not given."""
         if self.mode in ("verify",):
             return "This run only looks whether the application went out (see Mode). It writes no mail."
+        if getattr(self, "supplements", None):
+            return "Missing documents. Do not compose the application yet."
         if self.asked:
             return ("There are questions to the applicant that are not answered (" + "; ".join(str(q.get("question"))[:80] for q in self.asked[:4]) + "). A mail that goes to "
                     "an employer is not written around them: report needs_you, and write the mail when they have answered.")
@@ -1445,7 +1570,7 @@ class Desk:
         return [
             llm.Tool("log", "Write a line in this application's journal: a milestone, what you worked around.", spec(["text"], text=s), self.log),
             llm.Tool("sending", "Call immediately before the one click that sends the application. Give the final answers and uploaded files, "
-                                "in review order, as in report. Omit credentials. Re-upload each approved attachment in this window. If this fails, stop without pressing.",
+                                "in review order, as in report. Omit credentials. Verify selected uploads on the final page. Reuse an existing attachment only after a verified readback. If this fails, stop without pressing.",
                      spec(["answers", "files"], button=s, answers={"type": "array", "items": answer}, files={"type": "array", "items": gave}), self.sending),
             llm.Tool("hand_window", "Give the window to the applicant, who looks the application over and presses the last button themselves (a run told to stop at the last step). "
                                     "Comes back when they are done.", spec(minutes={"type": "number"}), self.hand_window),
@@ -1454,6 +1579,7 @@ class Desk:
             llm.Tool("notes", "Read what is written down about a recruiting system.", spec(["about"], about=s), self.notes),
             llm.Tool("ask_applicant_fact", "A missing fact needed to fill this form. Never for review or approval.",
                      spec(["fact"], fact={"type": "string", "enum": list(self.FACTS)}), self.ask_fact),
+            llm.Tool("request_document", "For a missing or ambiguous attachment, including zero matching files, use the selector of a single visible file control or portal requirement. Never use ask for documents.", spec(["selector"], selector=s), self.request_document),
             llm.Tool("request_material_choice", "Choose between existing files for one slot. Never ask for approval.",
                      spec(["files"], files=arr), self.material_choice),
             llm.Tool("ask", "Use the current field ref from controls. The program reads its label and options. One call for each thing the form asks - each box, each "
@@ -1477,7 +1603,7 @@ class Desk:
                      spec(["ref"], ref=s, then_click=s, new=b, length={"type": "number"}, symbols=s), self.type_password),
             llm.Tool("mail", "Read what this site has just sent to the applicant's mailbox: a verification code, a confirmation link (open the link with goto; type the code "
                              "into its box). `minutes`: how far back; `about`: the employer's or the system's name, to find the mail by.", spec(minutes={"type": "number"}, about=s), self.mail),
-            llm.Tool("verify_attachment", "Read back the filename from one visible employer attachment row. After upload, wait for completion and call this with the row selector. On resume check existing attachments before uploading again.", spec(["file", "selector"], file=s, selector=s), self.verify_attachment),
+            llm.Tool("verify_attachment", "Read back the filename from one visible employer attachment row. After upload, wait for completion and call this with the row selector. On resume check existing attachments before uploading again.", spec(["file", "selector"], file=s, selector=s, package_selector=s), self.verify_attachment),
             llm.Tool("cover_letter", "Have a cover letter written for this posting, when the posting or the form asks for one and none is among the files. It becomes a file you can "
                                      "upload. `instructions`: anything the letter must take into account.", spec(instructions=s), self.cover_letter),
             llm.Tool("email_application", "For a posting that is applied to by e-mail (\"send your résumé to ...\"): hand the mail to the program, which sends it from the "
@@ -1617,6 +1743,9 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
     hands.snapshot_upload = lambda path, alias="": snapshot_upload(folder, path, alias)
     from urllib.parse import urlparse as _urlparse
 
+    hands.supplement_targets = getattr(applicant, "supplement_targets", {})
+    hands.package_id = getattr(applicant, "package_id", None)
+    hands.converted = getattr(applicant, "converted", [])
     desk = Desk(folder, hands, site=site, mode=mode, login=applicant.login, answers=answers, job_id=job_id, home=_urlparse(posting.url).hostname or "", on_hand=on_hand, heard=heard)
     hands.check_attachment = desk.check_attachment
     desk.on_checkpoint = on_checkpoint
@@ -1699,7 +1828,13 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
         res.outcome, res.record = "needs_you", {"outcome": "needs_you", "summary": desk.waiting, "asked": list(desk.asked)}
     else:
         desk.write("ended", why=res.stopped, steps=res.steps)
-    if desk.material_task and not desk.waiting and not desk.asked and res.outcome != "submitted":
+    if desk.supplement_evidence:
+        res.record["supplement_evidence"] = desk.supplement_evidence
+        res.record["supplement_anchors"] = desk.supplement_anchors
+    if desk.supplements and res.outcome in ("", "needs_you", "cannot", "ready") and not desk.waiting:
+        res.record.update(supplements=desk.supplements, asked=list(desk.asked), mode="prepare")
+        res.outcome = "ready"
+    elif desk.material_task and not desk.waiting and not desk.asked and res.outcome != "submitted":
         res.outcome = "material_pending"
         res.record["material_task"] = desk.material_task
     if desk.mail_reconnect and res.outcome in ("needs_you", "cannot", ""):

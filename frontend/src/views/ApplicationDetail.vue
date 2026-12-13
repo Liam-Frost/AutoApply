@@ -15,6 +15,7 @@ import Icon from '../components/Icon.vue'
 import IconButton from '../components/IconButton.vue'
 import Menu from '../components/Menu.vue'
 import PageHead from '../components/PageHead.vue'
+import SupplementPanel from '../components/SupplementPanel.vue'
 import RecordPanel from '../components/RecordPanel.vue'
 import SectionHead from '../components/SectionHead.vue'
 import Status from '../components/Status.vue'
@@ -27,7 +28,7 @@ import { renderMarkdown } from '../md'
 import { ask, fmtTime, run, toast } from '../ui'
 import ActivityTimeline from '../components/ActivityTimeline.vue'
 import RecruitmentPipeline from './RecruitmentPipeline.vue'
-import { actionName, nextAction, pipelineLink } from '../recruitment'
+import { actionName, applicationNotices, calendarLink, eventDate, nextAction, pipelineLink, reviewLink, reviewReason as mailReviewReason } from '../recruitment'
 import AppPrepBlock from './prep/AppPrepBlock.vue'
 import { asDate, dateTimeOf, dayText, stampDay } from '../i18n/format'
 import { dirLabel } from '../directions'
@@ -86,6 +87,7 @@ const tab = ref('')
 const firstTab = () => {
   const h = (route.hash || '').slice(1)
   if (TABS.includes(h)) return h
+  if (hasRequests.value) return 'materials'
   if (d.value && ['pending', 'approved'].includes(d.value.review_status)) return 'record'
   if (a.value && (a.value.running_task || a.value.run_expected)) return 'agent'
   return 'record'
@@ -125,7 +127,9 @@ async function discard() {
 }
 function answer() { openTab('record') }
 
+const hasRequests = computed(() => notOut.value && ['waiting', 'queued'].includes(a.value?.supplements))
 const ACTIONS = {
+  supply: { label: () => T(a.value.supplements === 'queued' ? 'supplement.track' : 'supplement.title'), when: () => hasRequests.value, run: () => openTab('materials') },
   approve: { label: () => (d.value && d.value.policy === 'hand_over' ? T('application.do.approveHandOver') : T('application.do.approve')), when: () => pending.value,
     disabled: () => (d.value.unresolved.length ? T('application.answerFirst') : d.value.can_act ? '' : reviewReason(d.value.reasons?.[0])), run: () => actOnRecord(d.value, 'approve', T('application.approved')) },
   rework: { label: () => T('application.do.rework'), when: () => pending.value, run: () => actOnRecord(d.value, 'reanswer', T('application.reworkStarted'), { input_id: inputId.value }) },
@@ -138,7 +142,7 @@ const ACTIONS = {
   check_mail: { label: () => T('application.do.checkMail'), when: () => a.value.unknown || a.value.status === 'submitted', run: () => act(() => api.post(`/applications/${props.id}/check-mail`), T('application.checkingMail')) },
   not_submitted: { label: () => T('application.do.notSubmitted'), when: () => a.value.unknown, run: notSubmitted },
   mark_submitted: { label: () => T('application.do.markSubmitted'), when: () => notOut.value || a.value.unknown, run: () => act(() => api.post(`/applications/${props.id}/mark-submitted`), T('application.markedSubmitted')) },
-  handle: { label: () => T('application.do.handle'), when: () => a.value.act === 'handle' || a.value.cards.length > 0, run: () => router.push('/todos') },
+  handle: { label: () => T('application.do.handle'), when: () => a.value.act === 'handle' || notices.value.cards.length > 0, run: () => router.push('/todos') },
   stop: { label: () => T('application.do.stop'), when: () => !!a.value.running_task, run: () => act(() => api.post(`/tasks/${a.value.running_task}/stop`), T('journal.stopped')) },
   outcome: { label: () => T('application.do.outcome'), when: () => a.value.sent || a.value.unknown, run: () => openPanel('outcome') },
   withdraw: { label: () => T('application.do.withdraw'), when: () => notOut.value, run: withdraw },
@@ -153,6 +157,7 @@ const ACTIONS = {
 const mainKeys = computed(() => {
   const x = a.value
   if (!x) return []
+  if (hasRequests.value) return ['supply']
   if (x.recovery) {
     if (x.unknown) return ['check_mail', 'mark_submitted']
     if (pending.value && !d.value.locked && ['paused', 'ready', 'unavailable', 'reminder', 'network', 'cooldown', 'resume'].includes(x.recovery.phase)) {
@@ -179,7 +184,7 @@ const mainKeys = computed(() => {
 const LAST = ['withdraw', 'discard']
 const menuItems = computed(() => {
   if (!a.value) return []
-  const keys = Object.keys(ACTIONS).filter((k) => (!a.value.recovery || ['stop','note','withdraw','open_job','archive'].includes(k)) && ACTIONS[k].when() && !mainKeys.value.includes(k))
+  const keys = Object.keys(ACTIONS).filter((k) => (!hasRequests.value || !['approve', 'rework', 'execute', 'rerun', 'answer'].includes(k)) && (!a.value.recovery || ['stop','note','withdraw','open_job','archive'].includes(k)) && ACTIONS[k].when() && !mainKeys.value.includes(k))
   const item = (k) => ({ id: k, label: ACTIONS[k].label(), disabled: !!(ACTIONS[k].disabled && ACTIONS[k].disabled()), danger: LAST.includes(k) })
   const calm = keys.filter((k) => !LAST.includes(k)), last = keys.filter((k) => LAST.includes(k))
   return [...calm.map(item), ...(calm.length && last.length ? [{ divider: true }] : []), ...last.map(item)]
@@ -187,8 +192,9 @@ const menuItems = computed(() => {
 // why a button that matters now cannot be pressed (a button that is off says nothing to a keyboard or a finger)
 const blocked = computed(() => mainKeys.value.map((k) => (ACTIONS[k].disabled ? ACTIONS[k].disabled() : '')).find(Boolean) || '')
 function doAction(k) { ACTIONS[k].run() }
-const latestCard = computed(() => a.value?.cards?.[0])
-const otherCards = computed(() => (a.value?.cards || []).slice(1).map((card) => ({ id: card.id, label: card.title })))
+const notices = computed(() => applicationNotices(a.value))
+const latestCard = computed(() => notices.value.cards[0])
+const otherCards = computed(() => notices.value.cards.slice(1).map((card) => ({ id: card.id, label: card.title })))
 const cardLink = (id) => ({ path: '/todos', query: { todo: id } })
 
 // --- the forms under the status: what came back, a note, a correction of the record -----------------------------------
@@ -221,9 +227,18 @@ async function saveFix() {
 }
 
 // --- mail -------------------------------------------------------------------------------------------------------------
+async function mailAction(m, action) {
+  if (action !== 'undo') return unlink(m)
+  const change = m.rejection_correction
+  const status = T('application.status.' + change.previous_status)
+  if (!await ask(T('recruitment.review.undoAsk', { status }), { ok: T('recruitment.review.undo') })) return
+  await act(() => api.post(`/applications/${props.id}/recruitment-signals/${change.id}/resolve`,
+    { decision: 'undo_rejection', revision: change.revision }), T('application.recorded'))
+}
 async function unlink(m) {
   if (!(await ask(T('application.unlinkAsk', { subject: m.subject }), { ok: T('application.unlinkOk') }))) return
-  await act(() => api.post(`/applications/${props.id}/mails/unlink`, { message_id: m.message_id }), T('application.unlinked'))
+  const revision = m.review?.revision || m.rejection_correction?.revision
+  await act(() => api.post(`/applications/${props.id}/mails/unlink`, { message_id: m.message_id, revision }), T('application.unlinked'))
 }
 async function showOthers() {
   try { others.value = await api.get(`/applications/${props.id}/mail-candidates`) } catch (e) { toast(e.message, 'bad') }
@@ -283,8 +298,19 @@ onMounted(async () => { await load(); tab.value = firstTab() })
       <p v-if="nextAction(a) && nextAction(a).owner !== 'user'" class="status-next">{{ actionName(nextAction(a)) }}</p>
       <p v-else-if="!nextAction(a) && a.next && !mainKeys.some((k) => ACTIONS[k].label() === a.next)" class="status-next">{{ a.next }}</p>
       <p v-if="a.next_why" class="status-why">{{ a.next_why }}</p>
+      <div v-if="a.pending_recruitment_count" class="status-cards application-notice">
+        <RouterLink class="application-notice-link" :to="reviewLink(a)">
+          <Status tone="warn" :label="$t('recruitment.review.count', { n: a.pending_recruitment_count })" />
+          <Trunc :text="$t('recruitment.review.open')" /><Icon name="chevron_right" />
+        </RouterLink>
+      </div>
       <p v-if="a.explained.message" class="status-why">{{ a.explained.message }}</p>
       <TechDetails :text="a.explained.detail" />
+      <div v-for="meeting in notices.meetings" :key="meeting.id" class="status-cards application-notice">
+        <RouterLink class="application-notice-link" :to="calendarLink(meeting)">
+          <Icon name="calendar" /><Trunc :text="[$t('calendar.kind.interview'), eventDate(meeting)].join(' · ')" />
+        </RouterLink>
+      </div>
       </template>
       <div v-if="latestCard" class="status-cards application-notice">
         <Status class="application-notice-state" tone="warn" :label="$t('application.waitingForYou')" />
@@ -345,7 +371,7 @@ onMounted(async () => { await load(); tab.value = firstTab() })
     </div>
 
     <section v-if="tab === 'record'" id="record">
-      <RecordPanel v-if="d" :d="d" :input-id="inputId" @update="d = $event; if (a.recovery) load()" @reload="load" />
+      <RecordPanel v-if="d" :d="d" :application-id="a.id" :supplements="hasRequests" :input-id="inputId" @update="d = $event; if (a.recovery) load()" @reload="load" />
       <AppPrepBlock :key="a.id" :application-id="a.id" :offer="!!a.sent && !a.recruitment?.rounds.length" :has-rounds="!!a.recruitment?.rounds.length" />
       <details v-if="a.timeline.length" class="card">
         <summary>{{ $t('application.tab.timeline') }}</summary>
@@ -355,14 +381,16 @@ onMounted(async () => { await load(); tab.value = firstTab() })
       <div v-if="!d && !a.sent" class="card muted">{{ $t('application.noRecord') }}</div>
     </section>
 
-    <RecruitmentPipeline v-else-if="tab === 'pipeline'" :application="a" @changed="load" @open-mail="showMail" />
+    <RecruitmentPipeline v-else-if="tab === 'pipeline'" :application="a" @changed="load" @open-mail="showMail" @unlink-mail="unlink" />
     <section v-else-if="tab === 'agent'">
+      <RouterLink v-if="a.supplements" class="btn" :to="'/applications/' + a.id + '#materials'">{{ $t('supplement.track') }}</RouterLink>
       <AgentJournal :journal="a.journal || []" :spent="a.spent" :running-task="a.running_task || 0" :expected="!!a.run_expected" :application-id="a.id" :note="$t('application.journalNote')" @refresh="load" />
       <div v-if="!(a.journal || []).length && !a.running_task" class="card muted">{{ a.run_expected ? $t('application.agentQueued') : $t('application.agentNothing') }}</div>
     </section>
 
     <section v-else-if="tab === 'materials'" class="cols">
       <div>
+        <SupplementPanel v-if="a.supplements || (notOut && d)" :key="a.id" :aid="a.id" :input-id="inputId" @changed="load" />
         <div class="card">
           <MaterialPlan v-if="notOut" :key="a.id" :job="a.job" :application-id="a.id" @selected="inputId = $event" />
           <SectionHead :title="$t('application.materials')"><router-link v-if="a.materials.length" to="/files" class="btn sm ghost">{{ $t('application.inFiles') }}</router-link></SectionHead>
@@ -414,9 +442,16 @@ onMounted(async () => { await load(); tab.value = firstTab() })
               <Status :tone="m.is_evidence ? 'ok' : ''" :label="m.label" />
               <Trunc class="t-primary mail-subject" :text="m.subject" />
               <span class="t-meta num atomic">{{ fmtTime(m.received_at) }}</span>
-              <Menu :label="$t('application.more')" :items="[{ id: 'unlink', label: $t('application.unlinkOk'), icon: 'x' }]" @pick="unlink(m)" />
+              <Menu :label="$t('application.more')" :items="[
+                ...(m.rejection_correction ? [{ id: 'undo', label: $t('recruitment.review.undo'), icon: 'edit' }] : []),
+                { id: 'unlink', label: $t('application.unlinkOk'), icon: 'x' }
+              ]" @pick="mailAction(m, $event)" />
             </div>
             <div class="t-meta"><Trunc :text="m.sender" /><template v-if="m.linked_by === 'user'"> · {{ $t('application.linkedByYou') }}</template><template v-else-if="m.linked_by === 'site'"> · {{ $t('application.linkedBySite') }}</template></div>
+            <div v-if="m.review" class="mail-summary">
+              <RouterLink :to="reviewLink(a, m.review)">{{ $t('recruitment.review.open') }}</RouterLink>
+              · {{ mailReviewReason(m.review.reason) }} {{ $t('recruitment.review.unchanged') }}
+            </div>
             <div class="mail-summary">{{ m.summary }}</div>
           </div>
         </template>

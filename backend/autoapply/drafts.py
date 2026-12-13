@@ -117,7 +117,8 @@ def _settled(s: Any, d: Draft, seen: dict | None, scope: str, *, saving_rule: bo
     """A continuation and its final answer commit together. Only the first unmodified automatic
     form can continue without another review. A saved rule changes the profile after this transaction."""
     from . import consents, material_plans, tasks
-    if d.unresolved or d.application.status != "needs_input":
+    from . import supplements
+    if supplements.pending(s, d.application_id) or d.unresolved or d.application.status != "needs_input":
         return False
     lifecycle.move(d.application, "draft_ready", source="draft")
     job = d.application.job
@@ -284,6 +285,13 @@ def comment(draft_id: int, text: str, *, seen: dict | None = None) -> int:
             return int(prior.result_ref or 0)
         d = _edit(s, draft_id, seen)
         d.comments.append(DraftComment(comment=str(text)[:4000], result=""))
+        from . import supplements
+        if sheet := supplements.pending(s, d.application_id):
+            _changed(s, d, "revision_requested")
+            if sheet.phase == "queued":
+                supplements.update(sheet, sheet.items, "waiting", "check")
+            supplements.sync_card(s, d, sheet)
+            return review.remember_task(s, scope, seen, 0)
         manifest = _changed(s, d, "revision_requested")
         lifecycle.move(d.application, "revising", source="user")
         job_id = d.application.job_id
@@ -320,6 +328,9 @@ def approve(draft_id: int, *, seen: dict | None = None) -> int:
         d = s.get(Draft, draft_id)
         if not d:
             raise KeyError(draft_id)
+        from . import supplements
+        if supplements.pending(s, d.application_id):
+            raise review.Conflict("material_pending")
         m = review.current(s, d)
         review.check(m, seen)
         if seen is not None and d.review_status != "pending":
@@ -364,6 +375,11 @@ def reject(draft_id: int, *, withdraw: bool = False, seen: dict | None = None) -
             task.status = "cancelled"
         d.review_status = "rejected"
         app = d.application
+        from . import supplements
+
+        if sheet := s.get(supplements.SupplementSheet, app.id):
+            supplements.update(sheet, sheet.items, "returned", "check")
+            supplements.sync_card(s, d, sheet)
         left = [x for x in app.drafts if x.id != d.id and x.review_status in ("pending", "approved")]
         if withdraw:
             lifecycle.move(app, "withdrawn", source="user")
@@ -383,6 +399,9 @@ def reanswer(draft_id: int, *, seen: dict) -> int:
         if prior := review.request(s, scope, seen):
             return int(prior.result_ref or 0)
         d = _edit(s, draft_id, seen)
+        from . import supplements
+        if supplements.pending(s, d.application_id):
+            raise review.Conflict("material_pending")
         m = _changed(s, d, "revision_requested")
         job = d.application.job
         return _again(job.id, tasks.deadline_priority(job.deadline), m, seen, review_only=True, session=s, scope=scope)

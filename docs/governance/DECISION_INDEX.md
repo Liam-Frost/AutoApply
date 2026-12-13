@@ -7,6 +7,24 @@ A derived view of every decision log and ADR. The source column says where the f
 
 | ID | Date | Tier | Status | By | Reviewed | Decision | Source |
 |---|---|---|---|---|---|---|---|
+| D-20261213-application-supplements | 2026-12-13 | C | active | human | true | 申请缺材料时，用户如何选用或生成文件并交给 Agent 继续准备？ | docs/decisions/log.md |
+| D-20261213-interview-cards | 2026-12-13 | B | active | agent | true | 已排期的面试直接显示日程入口 | docs/iterations/2026-12-13-interview-scheduling/decisions.md |
+| D-20261213-interview-contract | 2026-12-13 | D | active | human | true | 确认执行合同 | docs/iterations/2026-12-13-interview-scheduling/decisions.md |
+| D-20261213-interview-evidence | 2026-12-13 | B | active | agent | true | 首次排期要求来信中可核对的时区和最近邀请 | docs/iterations/2026-12-13-interview-scheduling/decisions.md |
+| D-20261213-interview-order | 2026-12-13 | B | active | agent | true | 归入历史与更新当前时间分开 | docs/iterations/2026-12-13-interview-scheduling/decisions.md |
+| D-20261213-interview-review | 2026-12-13 | B | active | agent | true | 复核状态从现有邮件读取 | docs/iterations/2026-12-13-interview-scheduling/decisions.md |
+| D-20261213-interview-scheduling | 2026-12-13 | C | active | human | true | 面试确认自动关联、摘要与待复核信息的验收边界 | docs/iterations/2026-12-13-interview-scheduling/decisions.md |
+| D-20261213-mail-outcomes-contract | 2026-12-13 | D | active | human | true | 确认执行合同与本机更新 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-batch | 2026-12-13 | B | active | agent | false | 先处理同批邮件中的进展 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-boundary | 2026-12-13 | B | active | agent | false | 分类与证据核验共用当前正文 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-chronology | 2026-12-13 | B | active | agent | false | 已投递事实与投递日期分别核验 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-manual | 2026-12-13 | B | active | agent | false | 人工确认与更正保留来源 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-proof | 2026-12-13 | B | active | agent | false | 自动结案要求原文与唯一岗位同时成立 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-replay | 2026-12-13 | B | active | agent | false | 先核对全组选项再逐封提交 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-review | 2026-12-13 | B | active | agent | false | 预演、复核与撤销均检查当前记录 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-revision | 2026-12-13 | B | active | agent | false | 复核令牌保护已显示的决定 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-rejection-scope | 2026-12-13 | C | active | human | true | 如何区分申请被拒、单轮未通过与其他招聘结果 | docs/decisions/log.md |
+| D-20261213-remind-interval | 2026-12-13 | B | active | human | true | 验证恢复的稍后提醒可配置 | docs/decisions/log.md |
 | D-20261213-rr-empty-folder-not-graced | 2026-12-13 | B | active | agent | false | “最近一小时内写入过的不清理”用到没有 index.html 的目录时，空目录除外：空目录仍然立即删除 | docs/iterations/2026-12-13-release-retention/decisions.md |
 | D-20261213-rr-failed-build-removed | 2026-12-13 | B | active | agent | false | 本地构建脚本在复制或装依赖失败（含被中断）时删掉它自己建的版本目录，再原样抛出错误 | docs/iterations/2026-12-13-release-retention/decisions.md |
 | D-20261213-rr-fresh-copy-grace | 2026-12-13 | B | active | agent | true | 版本副本清理：目录在最近一小时内被写入过的可用副本不删，不论名额是否已满 | docs/iterations/2026-12-13-release-retention/decisions.md |
@@ -22,6 +40,9 @@ A derived view of every decision log and ADR. The source column says where the f
 | D-20261213-rr-tie-break-by-name | 2026-12-13 | B | active | agent | false | 两份副本修改时间相同时，按目录名倒序决定去留 | docs/iterations/2026-12-13-release-retention/decisions.md |
 | D-20261213-rr-unreadable-marker | 2026-12-13 | B | active | agent | false | 托盘标记文件存在但读不出来时，这次启动不清理任何版本副本 | docs/iterations/2026-12-13-release-retention/decisions.md |
 | D-20261213-rr-unusable-not-counted | 2026-12-13 | B | active | agent | false | 版本副本清理：没有 frontend/dist/index.html 的目录不占三份的名额，不在用就删；删一份副本时先删这个文件再删目录 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-supplement-preparation | 2026-12-13 | B | active | agent | false | 补件生成与交接如何保留版本？ | docs/iterations/2026-12-13-application-supplements/decisions.md |
+| D-20261213-supplement-sources | 2026-12-13 | B | active | agent | false | 如何限定生成、选件和识别？ | docs/iterations/2026-12-13-application-supplements/decisions.md |
+| D-20261213-supplement-state | 2026-12-13 | B | active | agent | false | 如何判断交接中断和恢复？ | docs/iterations/2026-12-13-application-supplements/decisions.md |
 | D-20261212-application-materials | 2026-12-12 | C | active | human | true | 一份申请如何选取事实、版式和附件，并保留用户批准的版本？ | docs/decisions/log.md |
 | D-20261212-latex-output | 2026-12-12 | C | active | human | true | 哪些申请材料应支持 LaTeX，导入与生成的边界在哪里？ | docs/decisions/log.md |
 | D-20261212-search-fields | 2026-12-12 | C | active | human | true | 多领域求职意向如何参与筛选、评分和向导设置？ | docs/decisions/log.md |
@@ -63,6 +84,7 @@ A derived view of every decision log and ADR. The source column says where the f
 
 | ID | Status | Title | Summary | File |
 |---|---|---|---|---|
+| ADR-0001 | accepted | 邮件结果统一判定 | 申请结果和轮次结果按原文范围分别执行，所有邮件入口遵循同一判定。 | docs/adr/ADR-0001-mail-outcomes.md |
 | ADR-0004 | accepted | 单独确认自动操作与隔离首次预览 | 首次预览不访问雇主。各项自动操作独立确认，升级只暂停缺少明确依据的自动项。 | docs/adr/ADR-0004-application-consent.md |
 | ADR-0005 | accepted | 申请按变更影响复核 | 能证明无关时继续，实质变更或无法确定时只暂停受影响范围，已外发先核实。 | docs/adr/ADR-0005-application-versions.md |
 | ADR-0006 | accepted | Windows 安装包携带独立 Python | Windows 正式安装包随包提供独立、经过校验的 Python。 | docs/adr/ADR-0006-windows-python.md |
@@ -71,3 +93,4 @@ A derived view of every decision log and ADR. The source column says where the f
 | ADR-0009 | accepted | 复用已有资料并按用途确认 | 在原出处确认内容与用途，支持仅本次使用，不要求先手工整理完整 Profile。 | docs/adr/ADR-0009-profile-use.md |
 | ADR-0010 | accepted | 直接导入并编辑 LaTeX 工程 | 接收已有 LaTeX 工程，分别验证导入、本地编译、按岗编辑与最终投递能力。 | docs/adr/ADR-0010-latex-projects.md |
 | ADR-0011 | accepted | 原库增量迁移与统一版本核验 | 保留原编号和可兼容读取，统一核对界面、通知及后台实际使用的内容版本。 | docs/adr/ADR-0011-materials-compatibility.md |
+| ADR-0012 | accepted | 以申请中的具体要求为单位补材料 | 申请内记录缺项和所选版本，草案与材料库均进入同一项。 | docs/adr/ADR-0012-application-supplements.md |

@@ -32,7 +32,7 @@ function questionText(a) {
   if (pdf.missing.length) parts.push(T('record.pdfMissing', { fields: fields(pdf.missing) }))
   return parts.join(' ')
 }
-const props = defineProps({ d: { type: Object, required: true }, inputId: Number })
+const props = defineProps({ applicationId: Number, supplements: Boolean, d: { type: Object, required: true }, inputId: Number })
 const emit = defineEmits(['update', 'reload'])
 const editing = ref(null)
 const editingRecord = ref(null)
@@ -135,15 +135,22 @@ const workAgain = () => run(() => reviewAction(() => api.post(`/drafts/${props.d
 </script>
 
 <template>
-  <div v-if="!d.locked && d.reasons?.length && !d.unresolved.length" class="callout warn rec-block">
+  <div v-if="supplements" class="callout rec-block">
+    <RouterLink class="btn" :to="'/applications/' + applicationId + '#materials'">{{ $t('supplement.title') }}</RouterLink>
+    {{ $t('supplement.noSend') }}
+  </div>
+  <div v-else-if="!d.locked && d.reasons?.length && !d.unresolved.length" class="callout warn rec-block">
     <span>{{ reviewReason(d.reasons[0]) }}</span>
     <button class="sm ghost" @click="$emit('reload')">{{ $t('deliveryReview.reload') }}</button>
   </div>
   <div v-if="d.unresolved.length" class="callout bad rec-block">
-    <div class="t-primary">{{ onlyPdfReview ? $t('record.pdfPendingReview') : $t('record.questionsForYou', { n: d.unresolved.length }, d.unresolved.length) }}</div>
+    <div class="t-primary">{{ onlyPdfReview ? $t('record.pdfPendingReview') : $t('supplement.counts', { questions: d.unresolved.filter(u => !u.pdf).length, pdf: d.unresolved.filter(u => u.pdf).length }) }}</div>
     <div class="t-secondary">{{ $t(onlyPdfReview ? 'record.pdfReviewHow' : 'record.questionsForYouHow') }}</div>
-    <ul><li v-for="u in d.unresolved" :key="u.id">{{ questionText(u) }}</li></ul>
-    <div v-if="editable" class="rec-line"><button @click="workAgain">{{ $t('record.workAgain') }}</button>
+    <ul><li v-for="u in d.unresolved" :key="u.id">{{ questionText(u) }}
+      <RouterLink v-if="applicationId && editable && !u.pdf" class="btn sm ghost"
+        :to="{ path: '/applications/' + applicationId, query: { question: u.id }, hash: '#materials' }">{{ $t('supplement.convert') }}</RouterLink>
+    </li></ul>
+    <div v-if="editable && !supplements" class="rec-line"><button @click="workAgain">{{ $t('record.workAgain') }}</button>
       <span class="t-meta">{{ $t(onlyPdfReview ? 'record.pdfRetryWhen' : 'record.workAgainWhen') }}</span></div>
   </div>
 

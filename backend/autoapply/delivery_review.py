@@ -539,6 +539,8 @@ def _verify(s: Any, m: ApplicationManifest, *, final: bool = False) -> None:
     inp = s.get(MaterialInput, m.input_id) if m.input_id else None
     if app and m.body_json.get("kind", "application") == "application":
         _available(app)
+        from . import supplements
+        supplements.verify(s, app, m)
         if m.outgoing_id:
             from . import stages
 

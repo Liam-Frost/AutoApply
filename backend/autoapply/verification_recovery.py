@@ -218,7 +218,7 @@ def view(s, app):
     data = row.state
     snapshot = signature(app)
     return dict(phase=row.phase, generation=row.generation, due=data.get("due"),
-                message=MESSAGES[row.phase],
+                message=MESSAGES[row.phase], reminder_minutes=db.get_setting("recovery.reminder_minutes"),
                 can_continue=row.phase in ("ready", "paused", "unavailable") and app.status != UNKNOWN
                 and snapshot["review"] != "pending"
                 and not unsafe(app.job, now()) and snapshot == data["snapshot"]
@@ -232,12 +232,13 @@ def action(app_id, generation, command):
         s.execute(text("BEGIN IMMEDIATE"))
         app = s.get(Application, app_id)
         row = s.get(Recovery, app_id)
-        if not app or not row or not view(s, app) or row.generation != generation or app.status == UNKNOWN:
+        state = view(s, app) if app and row else None
+        if not state or row.generation != generation or app.status == UNKNOWN:
             return False
         if command == "pause" and row.phase in ("cooldown", "network", "reminder", "resume"):
             transition(s, app, row, row.state["previous"] if row.phase == "reminder" else "paused")
         elif command == "remind" and row.phase in ("paused", "blocked", "unavailable", "ready"):
-            transition(s, app, row, "reminder", 3600, previous=row.phase)
+            transition(s, app, row, "reminder", state["reminder_minutes"] * 60, previous=row.phase)
         elif command == "continue" and row.phase in ("ready", "paused", "unavailable"):
             snapshot = signature(app)
             if snapshot["review"] == "pending" or snapshot != row.state["snapshot"] or unsafe(app.job, now()):
