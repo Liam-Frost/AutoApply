@@ -6,6 +6,7 @@ from ..say import say as T
 
 import html
 import re
+import time
 from typing import Any, Callable, Iterator
 from urllib.parse import unquote, urlsplit
 
@@ -72,12 +73,11 @@ class Challenged(Refused):
 class Resting(RuntimeError):
     """The service said "too many requests" (HTTP 429) and is left alone - by the program's own requests - for as long as
     it asked, and longer each time it says it again, also across restarts (it is kept in the settings). Its boards are
-    read through their own pages in the browser meanwhile (``workday_in_page``)."""
+    read through the browser only if the page itself has not refused (``workday_in_page``)."""
 
     def __init__(self, who: str, until: float) -> None:
-        import time
-
-        self.who, self.minutes = who, max(1, round((until - time.monotonic()) / 60))
+        self.seconds = max(0.0, until - time.monotonic())
+        self.who, self.minutes = who, max(1, round(self.seconds / 60))
         super().__init__(f"{who} asked for fewer requests (HTTP 429); it is left alone for {self.minutes} min")
 
 
@@ -115,13 +115,15 @@ def service(host: str) -> str:
 RESTING = "sources.resting"
 
 
-def _kept(who: str) -> float:
+def _kept(who: str, *, page: bool = False) -> float:
     """Seconds the service still rests, as kept across restarts (0: it does not)."""
     from datetime import datetime, timezone
 
     from .. import db
 
     got = (db.get_setting(RESTING) or {}).get(who) or {}
+    if page and not got.get("page"):
+        return 0.0
     try:
         left = (datetime.fromisoformat(str(got.get("until"))) - datetime.now(timezone.utc)).total_seconds()
     except (TypeError, ValueError):
@@ -129,7 +131,7 @@ def _kept(who: str) -> float:
     return max(0.0, left)
 
 
-def _rested(who: str, at_least: float) -> float:
+def _rested(who: str, at_least: float, *, page: bool = False) -> float:
     """The service refused once more: it rests at least ``at_least`` seconds, and longer than the last time. Returns how
     many seconds."""
     from datetime import datetime, timedelta, timezone
@@ -138,8 +140,8 @@ def _rested(who: str, at_least: float) -> float:
 
     kept = dict(db.get_setting(RESTING) or {})
     n = int((kept.get(who) or {}).get("strikes") or 0) + 1
-    seconds = max(at_least, min(86400.0, 1800.0 * 2 ** (n - 1)))
-    kept[who] = {"until": (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat(timespec="seconds"), "strikes": n}
+    seconds = max(at_least, _kept(who), min(86400.0, 1800.0 * 2 ** min(n - 1, 6)))
+    kept[who] = {"until": (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat(), "strikes": n, "page": page}
     db.set_setting(RESTING, kept)
     return seconds
 
@@ -159,13 +161,31 @@ def _answered_again(who: str) -> None:
         db.set_setting(RESTING, {k: v for k, v in kept.items() if k != who})
 
 
+def _retry_after(value: str) -> float | None:
+    """Retry-After can be a delay or an HTTP date."""
+    from datetime import datetime, timezone
+    from email.utils import parsedate_to_datetime
+
+    value = value.strip()
+    if re.fullmatch(r"[0-9]+(?:[.][0-9]+)?", value):
+        return min(float(value), 315_360_000.0)  # keep malformed delays within datetime range
+    try:
+        until = parsedate_to_datetime(value)
+        return min(315_360_000.0, max(0.0, (until - datetime.now(timezone.utc)).total_seconds()))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def _asked(r: httpx.Response) -> float | None:
-    """The seconds a "too many requests" or "busy" answer asks to wait (Retry-After, in seconds), if it says."""
-    asked = r.headers.get("Retry-After", "").strip()
-    return float(asked) if asked.replace(".", "", 1).isdigit() else None
+    return _retry_after(r.headers.get("Retry-After", ""))
 
 
-def _send(c: httpx.Client, method: str, url: str, *, gap: float = 0.5, **kw: Any) -> httpx.Response:
+def _page_limit(who: str, header: str) -> Resting:
+    seconds = _rested(who, _retry_after(header) or 0.0, page=True)
+    return Resting(who, time.monotonic() + seconds)
+
+
+def _send(c: httpx.Client, method: str, url: str, *, gap: float = 0.5, board_page: bool = False, **kw: Any) -> httpx.Response:
     """One request, sent the way a site can live with: not sooner than its pace after the previous one to the same
     service (``gap``, or the service's own, slower after it said 429) - also when several sources are fetched side by side.
 
@@ -176,7 +196,6 @@ def _send(c: httpx.Client, method: str, url: str, *, gap: float = 0.5, **kw: Any
     long as it asks, or longer each time, three times at most. A security check in place of an answer raises Refused at
     once, and the service is left alone for six hours."""
     import threading
-    import time
     from urllib.parse import urlparse
 
     who = service(urlparse(url).netloc)
@@ -202,6 +221,10 @@ def _send(c: httpx.Client, method: str, url: str, *, gap: float = 0.5, **kw: Any
             _last[who] = time.monotonic()
             if r.status_code == 429:
                 n = _strikes[who] = _strikes.get(who, 0) + 1
+                # Discovery is already reading the public page. Do not retry it
+                # as a browser fallback or hold a worker for a second probe.
+                if board_page:
+                    raise _page_limit(who, r.headers.get("Retry-After", ""))
                 asked = _asked(r)
                 _rest[who] = _last[who] + (asked if asked is not None else min(1800.0, 60.0 * 2 ** (n - 1)))
                 _pace[who] = min(SLOWEST, max(_pace.get(who, base), base) * 2)
@@ -309,7 +332,7 @@ _ASK = """async ({method, url, body}) => {
   const r = await fetch(url, {method, credentials: 'same-origin', headers: {'Accept': 'application/json', 'Content-Type': 'application/json'},
                               body: body ? JSON.stringify(body) : undefined});
   let json = null; try { json = await r.json() } catch (e) {}
-  return {status: r.status, json};
+  return {status: r.status, json, retryAfter: r.headers.get("Retry-After")};
 }"""
 
 
@@ -376,7 +399,12 @@ def workday_in_page(page: Any, host: str, tenant: str, site: str, *, search: str
 
     base = _workday_base(host, tenant, site)
     who = service(host)
-    page.goto(f"https://{host}/en-US/{site}" + (f"?q={quote(search)}" if search else ""), wait_until="domcontentloaded", timeout=60000)
+    remaining = _kept(who, page=True)
+    if remaining:
+        raise Resting(who, time.monotonic() + remaining)
+    response = page.goto(f"https://{host}/en-US/{site}" + (f"?q={quote(search)}" if search else ""), wait_until="domcontentloaded", timeout=60000)
+    if getattr(response, "status", None) == 429:
+        raise _page_limit(who, response.headers.get("retry-after", ""))
     for _ in range(20):           # (a check that passes by itself is given the time it takes)
         if not challenged(page):
             break
@@ -389,9 +417,7 @@ def workday_in_page(page: Any, host: str, tenant: str, site: str, *, search: str
         got = page.evaluate(_ASK, {"method": method, "url": base + path, "body": body}) or {}
         status = int(got.get("status") or 0)
         if status == 429:
-            import time
-
-            raise Resting(who, time.monotonic() + _rested(who, 1800.0))
+            raise _page_limit(who, got.get("retryAfter") or "")
         if status == 200:
             return got.get("json") or {}
         if method == "POST":

@@ -493,3 +493,89 @@ def test_workday_department_needs_its_own_contact_and_independent_owner(mode):
         staff: "confirm" if mode == "no_owner" else "verified",
         student: "verified" if mode == "matching" else "confirm",
     }
+
+
+def test_discovery_defers_all_boards_on_first_limit_even_after_restart(app_env, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from email.utils import format_datetime
+    from unittest.mock import Mock
+    from autoapply.sources import public
+
+    for attr in ("_last", "_refused", "_strikes", "_pace", "_rest", "_answered"):
+        monkeypatch.setattr(public, attr, {})
+    calls = []
+    until = format_datetime(datetime.now(timezone.utc) + timedelta(hours=2), usegmt=True)
+
+    def limit(client, method, url):
+        calls.append(url)
+        return httpx.Response(429, headers={"Retry-After": until}, request=httpx.Request(method, url))
+
+    monkeypatch.setattr(httpx.Client, "request", limit)
+    for tenant in ("demo", "second"):
+        hit, = inspect_site(f"https://{tenant}.wd3.myworkdayjobs.com/Staff", "Demo")
+        assert hit.reason == "restricted" and 7180 < hit.retry_after <= 7200
+        for attr in ("_last", "_strikes", "_pace", "_rest"):
+            getattr(public, attr).clear()
+    assert len(calls) == 1
+    page = Mock()
+    with pytest.raises(public.Resting):
+        list(public.workday_in_page(page, "second.wd3.myworkdayjobs.com", "second", "Staff"))
+    page.goto.assert_not_called()
+
+
+@pytest.mark.parametrize("landing", [True, False])
+def test_browser_limit_stops_before_any_other_query(app_env, landing):
+    from unittest.mock import Mock
+    from autoapply.sources import public
+
+    page = Mock()
+    page.title.return_value = "Careers"
+    page.inner_text.return_value = "Jobs"
+    page.goto.return_value = Mock(status=429 if landing else 200, headers={"retry-after": "5400"})
+    page.evaluate.return_value = {"status": 429, "retryAfter": "5400"}
+    with pytest.raises(public.Resting):
+        list(public.workday_in_page(page, "demo.wd3.myworkdayjobs.com", "demo", "Staff"))
+    assert page.evaluate.call_count == (0 if landing else 1)
+    assert 5390 < public._kept("myworkdayjobs.com", page=True) <= 5400
+
+
+@pytest.mark.parametrize("resource,first,attempts,ok", [
+    ("font", 200, 0, False), ("image", 200, 0, False), ("script", 429, 1, False),
+    ("script", 302, 1, False), ("script", None, 2, True),
+])
+def test_oracle_skips_decorations_and_retries_only_interrupted_assets(monkeypatch, resource, first, attempts, ok):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from autoapply.sources import careers_readers as readers
+
+    page = Mock()
+    monkeypatch.setattr(readers.browser, "open_page", lambda *a, **kw: nullcontext(page))
+    get = Mock(side_effect=[httpx.Response(first) if first else httpx.ReadTimeout("lost"), httpx.Response(200)])
+    monkeypatch.setattr(httpx, "get", get)
+    with readers.public_page("https://demo.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/DEMO/jobs",
+                             oracle_site=True):
+        route = Mock()
+        ext = {"font": "woff2", "image": "svg"}.get(resource, "js")
+        route.request.url = "https://static.oracle.com/cdn/fa/demo/main." + ext
+        route.request.method = "GET"
+        route.request.resource_type = resource
+        page.context.route.call_args.args[1](route)
+        assert get.call_count == attempts
+        route.fetch.assert_not_called()
+        assert route.fulfill.called == ok and route.abort.called != ok
+
+
+@pytest.mark.parametrize("visible,body", [(False, "No jobs"), (True, "Job search results 25\\nNo jobs")])
+def test_oracle_hidden_or_contradictory_empty_state_is_not_success(monkeypatch, visible, body):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from autoapply.sources import careers_readers as readers
+
+    url = "https://demo.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/DEMO/jobs"
+    page = Mock()
+    monkeypatch.setattr(readers, "public_page", lambda *a, **kw: nullcontext(page))
+    page.get_by_text.return_value.first.is_visible.return_value = visible
+    page.locator.return_value.inner_text.return_value = body
+    page.evaluate.return_value = []
+    with pytest.raises(ValueError, match="No verifiable Oracle listing"):
+        list(readers.oracle({"url": url, **employers.detect(url)}, lambda *_: False))

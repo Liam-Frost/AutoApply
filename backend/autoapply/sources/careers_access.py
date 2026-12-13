@@ -59,6 +59,7 @@ class Candidate:
     url: str
     reason: str
     info: dict | None = None
+    retry_after: float = 0.0
 
 
 class _Links(HTMLParser):
@@ -303,6 +304,7 @@ def inspect_site(url: str, name: str, *, transport: httpx.BaseTransport | None =
     scheduled = set()
     excluded_boards = {_board(link) for link in excluded} - {None}
     result: dict[str, str] = {}
+    delays = {}
     identified = {}
     workday_owners = set()
     corroborate = {}
@@ -320,7 +322,7 @@ def inspect_site(url: str, name: str, *, transport: httpx.BaseTransport | None =
             try:
                 if board and board[0] == "workday" and transport is None:
                     # Board discovery can fan out across many tenants of one service.
-                    response = public._send(client, "GET", current, gap=20.0)
+                    response = public._send(client, "GET", current, gap=20.0, board_page=True)
                 else:
                     response = client.get(current)
                 if response.has_redirect_location:
@@ -342,7 +344,9 @@ def inspect_site(url: str, name: str, *, transport: httpx.BaseTransport | None =
                         result[dest] = "confirm"
                     continue
                 response.raise_for_status()
-            except (public.Resting, public.Refused):
+            except (public.Resting, public.Refused) as exc:
+                if isinstance(exc, public.Resting):
+                    delays[current] = exc.seconds
                 result[current] = "restricted"
                 continue
             except httpx.TimeoutException:
@@ -399,4 +403,4 @@ def inspect_site(url: str, name: str, *, transport: httpx.BaseTransport | None =
     for link, host in corroborate.items():
         if host in workday_owners:
             result[link] = "verified"
-    return [Candidate(link, reason, identified.get(link)) for link, reason in result.items()]
+    return [Candidate(link, reason, identified.get(link), delays.get(link, 0.0)) for link, reason in result.items()]

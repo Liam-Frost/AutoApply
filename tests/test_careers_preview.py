@@ -527,3 +527,52 @@ def test_activity_retry_recovers_only_the_current_interrupted_batch(app_env, mon
     assert careers.execute(tid, attempt=claimed.attempts)["status"] == "succeeded"
     assert calls == [1]
     assert careers.history(e["id"])["items"][0]["results"][0]["outcome"] == "empty"
+
+
+@pytest.mark.parametrize("next_step", ["recover", "cancel", "exhaust", "replace"])
+def test_rate_limited_discovery_keeps_one_cancellable_batch(app_env, monkeypatch, next_step):
+    from autoapply import handlers, tasks
+
+    monkeypatch.setitem(tasks._handlers, "careers", handlers._careers)
+    employers.add("Demo", "https://demo.test/jobs")
+    e = careers.listing()[0]
+    tid = e["rediscover"]["task_id"]
+    url = "https://demo.wd3.myworkdayjobs.com/Staff"
+    calls = []
+
+    def inspect(*args, **kwargs):
+        calls.append(1)
+        if next_step == "recover" and len(calls) == 2:
+            return [Candidate(url, "verified")]
+        return [Candidate(url, "restricted", retry_after=1800)]
+
+    monkeypatch.setattr(careers, "inspect_site", inspect)
+    initial = tasks._claim("background")
+    assert initial.id == tid
+    tasks.run_one(initial)
+    assert tasks._claim("background") is None
+    assert careers.execute(tid)["status"] == "queued" and len(calls) == 1
+    assert careers.listing()[0]["rediscover"]["status"] == "queued"
+    with db.session() as s:
+        task = s.get(Task, tid)
+        assert task.due_at.replace(tzinfo=timezone.utc) > now() + timedelta(minutes=29)
+        assert task.status == "queued" and not task.finished_at
+        assert not s.query(Notification).count()
+        assert s.query(CareerBatch).count() == 1
+    if next_step in ("cancel", "replace"):
+        if next_step == "cancel":
+            employers.update(e["id"], enabled=False)
+        else:
+            careers.submit(e["id"], "rediscover", {"revision": e["revision"], "request_id": "new"})
+        assert careers.execute(tid)["status"] == "superseded" and len(calls) == 1
+        return
+    for _ in range(2 if next_step == "exhaust" else 1):
+        with db.session() as s:
+            s.get(Task, tid).due_at = now() - timedelta(seconds=1)
+        task = tasks._claim("background")
+        assert task.id == tid
+        tasks.run_one(task)
+    row = careers.listing()[0]
+    assert row["rediscover"]["status"] == ("failed" if next_step == "exhaust" else "succeeded")
+    assert len(row["sites"]) == (1 if next_step == "exhaust" else 2)
+    assert row["preview"]["status"] == "queued"

@@ -42,15 +42,26 @@ def public_page(url, clues=None, *, oracle_site=False):
         def route_request(route):
             req = route.request
             target = urlsplit(req.url)
+            # Oracle's search shell downloads many font variants synchronously
+            # through the isolated router. None are needed for text extraction.
+            if oracle_site and req.resource_type in {"font", "image", "media"}:
+                route.abort()
+                return
             if (oracle_site and origin.hostname.endswith(".oraclecloud.com") and req.method == "GET"
                     and _oracle_asset(target, req.resource_type)):
-                try:
-                    asset = httpx.get(req.url, timeout=15, follow_redirects=False)
+                for attempt in range(2):
+                    try:
+                        asset = httpx.get(req.url, timeout=15, follow_redirects=False)
+                    except (httpx.TimeoutException, httpx.ReadError, httpx.RemoteProtocolError):
+                        if attempt == 0:
+                            continue
+                        break
+                    except httpx.HTTPError:
+                        break
                     if asset.status_code == 200:
                         route.fulfill(body=asset.content, content_type=asset.headers.get("content-type", "application/octet-stream"))
                         return
-                except httpx.HTTPError:
-                    pass
+                    break
                 route.abort()
                 return
             if (target.scheme, target.netloc) != (origin.scheme, origin.netloc) or req.method not in ("GET", "HEAD"):
@@ -62,7 +73,7 @@ def public_page(url, clues=None, *, oracle_site=False):
                 # Chromium does not route every hop after a fulfilled redirect.
                 current = req.url
                 for _ in range(6):
-                    response = route.fetch(url=current, max_redirects=0, timeout=15000)
+                    response = route.fetch(url=current, max_redirects=0, timeout=45000 if oracle_site else 15000)
                     if not (300 <= response.status < 400 and response.headers.get("location")):
                         break
                     current = _public_link(current, response.headers["location"])
@@ -187,7 +198,7 @@ def oracle_employer(url, name):
         with public_page(url, oracle_site=True) as page:
             page.goto(url, wait_until="domcontentloaded", timeout=150000)
             selector = 'a[href*="/job/"]'
-            page.locator(selector).first.wait_for(state="attached", timeout=60000)
+            page.locator(selector).first.wait_for(state="attached", timeout=90000)
             listing = _public_link(page.url, page.locator(selector).first.get_attribute("href") or "")
             label = urlsplit(url).hostname.split(".")[0] + " candidate experience page careers"
             if (not listing or _board(listing) != _board(url) or _board(page.url) != _board(url)
@@ -240,7 +251,7 @@ def oracle(e, keep):
         page.goto(url, wait_until="domcontentloaded", timeout=150000)
         anchors = page.locator('a[href*="/job/"]')
         empty = page.get_by_text(re.compile(r"^no (?:matching )?(?:jobs|results|positions)\b", re.I))
-        anchors.or_(empty).first.wait_for(state="attached", timeout=60000)
+        anchors.or_(empty).first.wait_for(state="visible", timeout=90000)
         # Collect list pages first. Opening a preview can reset the infinite scroll observer.
         postings = []
         for _ in range(80):
@@ -264,16 +275,21 @@ def oracle(e, keep):
                 if key not in seen:
                     seen.add(key)
                     fresh.append((key, link))
+            body = page.locator("body").inner_text()
+            total = re.search(r"Job search results\s+([\d,]+)", body, re.I)
+            expected = int(total[1].replace(",", "")) if total else None
             if not fresh:
-                if not seen and not re.search(r"no (?:matching )?(?:jobs|results|positions)", page.locator("body").inner_text(), re.I):
+                if not seen and (expected or not empty.first.is_visible()
+                                 or not re.search(r"(?im)^no (?:matching )?(?:jobs|results|positions)\b", body)):
                     raise ValueError("No verifiable Oracle listing")
                 if seen or links:
                     e["partial"] = True
                 break
             postings.extend(fresh)
             nxt = page.get_by_role("button", name=re.compile(r"^(?:next(?: page)?|load more(?: jobs)?|show more jobs)$", re.I))
-            total = re.search(r"Job search results\s+([\d,]+)", page.locator("body").inner_text(), re.I)
-            if total and len(seen) >= int(total[1].replace(",", "")):
+            if expected is not None and len(seen) >= expected:
+                if len(seen) > expected:
+                    e["partial"] = True
                 break
             if nxt.count() and nxt.first.is_enabled():
                 nxt.first.click()
@@ -284,7 +300,7 @@ def oracle(e, keep):
                 break
             try:
                 page.wait_for_function("""previous => [...document.querySelectorAll('a[href*="/job/"]')]
-                    .some(a => !previous.includes(a.href))""", arg=[a["url"] for a in links], timeout=15000)
+                    .some(a => !previous.includes(a.href))""", arg=[a["url"] for a in links], timeout=45000)
             except Exception:
                 e["partial"] = True
                 break

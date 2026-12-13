@@ -520,6 +520,8 @@ def execute(task_id, *, attempt=0):
         if not b or b.status not in ("queued", "running"):
             return {"status": b.status if b else "superseded"}
         task = s.get(Task, task_id)
+        if not attempt and task and task.status == "queued" and task.due_at and task.due_at.replace(tzinfo=timezone.utc) > now():
+            return {"status": "queued"}
         if not task or task.attempts != attempt or task.status != ("running" if attempt else "queued"):
             return {"status": "superseded"}
         if not attempt and db.get_setting("schedule.paused"):
@@ -578,6 +580,18 @@ def execute(task_id, *, attempt=0):
                 or (op == "preview" and _preferences() != preferences)):
             b.status = "superseded"
             return {"status": b.status}
+        if op == "rediscover" and not any(hit.reason == "verified" for hit in found):
+            delay = max((hit.retry_after for hit in found), default=0)
+            task = s.get(Task, task_id)
+            retries = task.payload.get("_discovery_retries", 0)
+            if delay and retries < 2:
+                # Keep the same cancellable request and revision. The worker
+                # finalizes only running attempts, so no success is reported.
+                task.due_at = now() + timedelta(seconds=delay)
+                task.payload = {**task.payload, "_discovery_retries": retries + 1}
+                task.started_at = None
+                task.status = b.status = "queued"
+                return {"status": b.status}
         b.status = status
         if op == "rediscover":
             if _merge(f, found):
