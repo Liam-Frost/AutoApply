@@ -20,6 +20,36 @@ _ACTION = re.compile(
     r"(?:(?:staff|faculty|student|academic|current|available|external|internal|all|job|open) ){1,3}"
     r"(?:jobs|positions|postings|opportunities|vacancies|openings))"
     r"(?: for .+| directly on (?:Ashby|Greenhouse|Lever))?[.!]?$", re.I)
+# These actions are only unambiguous at a concrete public board root.
+_BOARD_ACTION = re.compile(
+    r"external candidates|new applicant portal|apply externally|explore careers|career opportunities|"
+    r"find your next role|search for a job|search jobs & apply|join our team|"
+    r"(?:(?:search|browse or search) (?:for )?(?:open )?)?"
+    r"(?:staff|faculty|law faculty|administrator and staff|full-time|part-time) "
+    r"(?:jobs|openings|positions|opportunities)(?: [(]external only[)])?", re.I)
+
+
+def _board_action(href, label):
+    try:
+        parsed = urlsplit(href)
+        host = parsed.hostname or ""
+    except ValueError:
+        return False
+    if host.endswith(".oraclecloud.com"):
+        return bool(re.fullmatch(r"/hcmUI/CandidateExperience/[\w-]+/sites/[\w-]+/(?:jobs|requisitions)/?",
+                                 parsed.path) and _BOARD_ACTION.fullmatch(label))
+    if not host.endswith(".myworkdayjobs.com"):
+        return False
+    match = re.fullmatch(r"/(?:[a-z]{2}-[A-Z]{2}/)?([\w-]+)/?", parsed.path)
+    if not match:
+        return False
+    # A department prefix must identify this specific site or its tenant.
+    prefix = label.split(" ", 1)[0].casefold()
+    return bool(_BOARD_ACTION.fullmatch(label)
+                or (prefix == host.split(".")[0] and label.casefold() == prefix + " careers")
+                or (label.casefold() == f"browse or search {match[1].casefold()} staff positions"))
+
+
 _ACCOUNT = re.compile(
     r"/(?:login|sign[-_]?in|register|join|my-profile|userhome|introduceyourself|tc-join|talent[-_]communit(?:y|ies))(?:/|$)", re.I)
 
@@ -41,6 +71,7 @@ class _Links(HTMLParser):
         self.owners: set[str] = set()
         self.og_title = ""
         self.description = ""
+        self.workday_config = False
         self.title = ""
         self.anchor = None
         self.label = ""
@@ -49,8 +80,11 @@ class _Links(HTMLParser):
         a = dict(attrs)
         role = self.stack[-1][1] if self.stack else "link"
         if role != "indirect":
-            if tag in {"footer", "template", "noscript"} or a.get("role") == "contentinfo":
+            if tag in {"footer", "template"} or a.get("role") == "contentinfo":
                 role = "indirect"
+            elif tag == "noscript" or role == "fallback":
+                # Only an explicit board action in the HTML fallback counts.
+                role = "fallback"
             elif tag == "nav":
                 role = "link"
             elif re.search(r"\b(jobs?|careers?|openings|vacancies|positions)\b",
@@ -65,9 +99,9 @@ class _Links(HTMLParser):
         if tag == "a" and a.get("href"):
             self.anchor = len(self.links)
             self.label = ""
-            self.links.append((a["href"], role))
+            self.links.append((a["href"], "indirect" if role == "fallback" else role))
         if tag == "iframe" and a.get("src"):
-            self.links.append((a["src"], "indirect" if role == "indirect" else "embed"))
+            self.links.append((a["src"], "indirect" if role in {"indirect", "fallback"} else "embed"))
         if tag == "script" and a.get("src"):
             self.links.append((a["src"], "indirect"))
         if tag not in {"area", "base", "br", "col", "embed", "hr", "img", "input", "link",
@@ -83,7 +117,10 @@ class _Links(HTMLParser):
     def handle_endtag(self, tag):
         if tag == "a" and self.anchor is not None:
             href, role = self.links[self.anchor]
-            if role == "link" and _ACTION.fullmatch(" ".join(self.label.split())):
+            label = " ".join(self.label.split()).rstrip("!.")
+            fallback = self.stack and self.stack[-1][1] == "fallback"
+            if (role == "link" and _ACTION.fullmatch(label)) or (
+                    (role == "link" or fallback) and _board_action(href, label)):
                 self.links[self.anchor] = (href, "listing")
             self.anchor = None
         for i in range(len(self.stack) - 1, -1, -1):
@@ -105,11 +142,12 @@ class _Links(HTMLParser):
             owners = {s.removesuffix(" jobs") for s in owners}
         if kind == "workday":
             tenant = board[1].split(".")[0]
-            # The public board declares its tenant, site and employer introduction independently.
-            if (re.search(r"""\btenant:\s*["']""" + re.escape(tenant) + r"""["']""", html)
-                    and re.search(r"""\bsiteId:\s*["']""" + re.escape(board[2]) + r"""["']""", html)
-                    and re.match(r"^(?:The )?" + re.escape(name.strip()) + r" (?:is|has|offers|provides)\b",
-                                 self.description, re.I)):
+            tenants = set(re.findall(r"""\btenant:\s*["']([^"']+)["']""", html))
+            sites = set(re.findall(r"""\bsiteId:\s*["']([^"']+)["']""", html))
+            if (tenants and tenants != {tenant}) or (sites and sites != {board[2]}):
+                return False
+            self.workday_config = bool(tenants and sites)
+            if self.workday_config and _workday_intro(name, tenant, self.description):
                 owners.add(name.strip().casefold())
         if kind == "lever" and self.og_title.casefold().endswith(" jobs"):
             owners.add(self.og_title[:-5].strip().casefold())
@@ -126,6 +164,53 @@ class _Links(HTMLParser):
             if match:
                 owners.add(match[1].casefold())
         return bool(name.strip()) and owners == {name.strip().casefold()}
+
+
+def _workday_intro(name, tenant, description):
+    # The employer must be the subject of its own introduction. Limit leading
+    # clauses to common non-employer phrases, not references to other partners.
+    employer = re.escape(name.strip().removeprefix("The "))
+    intro = r"(?:(?:located in|based in|as one of) [^.!?]{1,180}, )?"
+    body = description
+    if description.casefold().startswith(tenant.casefold() + " - "):
+        body = description[len(tenant) + 3:]
+        start = body.casefold().find(" as one of ")
+        if 0 < start <= 90 and not any(c in body[:start] for c in ".,!?"):
+            body = body[start + 1:]
+    return bool(re.match(intro + r"(?:the )?" + employer + r" (?:creates|is|has|offers|provides)\b",
+                         body, re.I))
+
+
+def _workday_contact(page, board, origin):
+    # This is corroboration only. A sibling on this host must independently
+    # establish the employer before a first-person, department-only board counts.
+    tenant = board[1].split(".")[0]
+    if (page.owners or page.title.strip() or page.og_title or not page.workday_config
+            or not re.fullmatch(re.escape(tenant) + r"(?:staff|student|faculty)jobs?", board[2], re.I)
+            or not page.description.casefold().startswith(("we ", "our "))):
+        return False
+    host = urlsplit(origin).hostname or ""
+    if len(tenant) < 3 or tenant not in host.split(".")[:-1]:
+        return False
+    for word in page.description.casefold().split():
+        word = word.strip("(),.<>")
+        if word.startswith("https://"):
+            domain = word[8:].split("/", 1)[0].removeprefix("www.")
+        elif re.fullmatch(r"[a-z0-9._+-]+@[a-z0-9.-]+", word):
+            domain = word.split("@")[1]
+        else:
+            continue
+        if (domain.startswith(tenant + ".") and _public_host(domain)
+                and (host == domain or host.endswith("." + domain))):
+            return True
+    return False
+
+
+def _oracle_portal(page, board):
+    # Oracle's generic portal title identifies the tenant only, not the employer.
+    label = board[1].split(".")[0] + " candidate experience page"
+    return (page.owners == {label} and page.title.strip().casefold() == label
+            and page.og_title.casefold() == label + " careers")
 
 
 def _board(url: str) -> tuple[str, ...] | None:
@@ -219,8 +304,10 @@ def inspect_site(url: str, name: str, *, transport: httpx.BaseTransport | None =
     excluded_boards = {_board(link) for link in excluded} - {None}
     result: dict[str, str] = {}
     identified = {}
+    workday_owners = set()
+    corroborate = {}
     queue = deque([(origin, _board(origin))])
-    with httpx.Client(transport=transport, follow_redirects=False, timeout=15) as client:
+    with httpx.Client(transport=transport, follow_redirects=False, timeout=httpx.Timeout(15, read=30)) as client:
         while queue:
             current, board = queue.popleft()
             if current in visited or current in excluded or board in excluded_boards:
@@ -232,7 +319,8 @@ def inspect_site(url: str, name: str, *, transport: httpx.BaseTransport | None =
             client.cookies.clear()
             try:
                 if board and board[0] == "workday" and transport is None:
-                    response = public._send(client, "GET", current)
+                    # Board discovery can fan out across many tenants of one service.
+                    response = public._send(client, "GET", current, gap=20.0)
                 else:
                     response = client.get(current)
                 if response.has_redirect_location:
@@ -280,6 +368,15 @@ def inspect_site(url: str, name: str, *, transport: httpx.BaseTransport | None =
                 page.links.extend(rendered(current))
             if board:
                 verified = page.verified(board[0], name, board, response.text)
+                if board[0] == "workday":
+                    if verified and page.workday_config and board[2].casefold().startswith(board[1].split(".")[0]):
+                        workday_owners.add(board[1])
+                    elif _workday_contact(page, board, origin):
+                        corroborate[current] = board[1]
+                if (not verified and board[0] == "oracle" and rendered and transport is None
+                        and _oracle_portal(page, board) and urlsplit(current).path.rstrip("/").endswith("/jobs")):
+                    from .careers_readers import oracle_employer
+                    verified = oracle_employer(current, name)
                 result[current] = "verified" if verified else "confirm"
                 continue
             confirmations = {}
@@ -299,4 +396,7 @@ def inspect_site(url: str, name: str, *, transport: httpx.BaseTransport | None =
             for target, dest in confirmations.items():
                 if target not in scheduled:
                     result.setdefault(dest, "confirm")
+    for link, host in corroborate.items():
+        if host in workday_owners:
+            result[link] = "verified"
     return [Candidate(link, reason, identified.get(link)) for link, reason in result.items()]

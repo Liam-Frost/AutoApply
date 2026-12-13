@@ -237,7 +237,8 @@ def enqueue(jid, revision, request_id):
 def schedule_due(limit=20):
     with db.session() as s:
         latest = dict(s.query(Task.ref, func.max(Task.id)).filter_by(kind="career_recheck").group_by(Task.ref).all())
-        pending = s.query(Job).filter_by(career_pending="unavailable", duplicate_of=None).order_by(Job.missed_since, Job.id)
+        pending = s.query(Job).filter(Job.review_reason == "unavailable", Job.duplicate_of.is_(None)).order_by(
+            Job.missed_since, Job.id)
         due = []
         for j in sorted(pending, key=lambda x: latest.get(f"review:{x.id}", 0)):
             if len(due) >= limit:
@@ -304,7 +305,15 @@ def check(url):
     if not detail_key(url):
         return "unknown"
     try:
-        r = httpx.get(url, timeout=12, follow_redirects=False)
+        if employers.detect(url)["kind"] == "workday":
+            from .sources import public
+            with httpx.Client(timeout=12, follow_redirects=False) as client:
+                try:
+                    r = public._send(client, "GET", url)
+                except (public.Refused, public.Resting):
+                    return "unknown"
+        else:
+            r = httpx.get(url, timeout=12, follow_redirects=False)
         if r.status_code != 200:
             return "unknown"
         parser = _VisibleLabels()
@@ -339,7 +348,11 @@ def _permitted(job, allowed):
         if origin and entry.get("site_id") != origin["site"]:
             continue
         kind = entry["kind"]
-        if kind in ("page", "feed", "eightfold"):
+        if kind == "builtin" and target["kind"] == "workday":
+            source = employers.workday_board(entry)
+            if source and employers.workday_board(target)[:3] == source[:3]:
+                return True
+        elif kind in ("page", "feed", "eightfold"):
             host = entry["ref"]["host"] if kind == "eightfold" else urlsplit(entry["url"]).hostname
             if host == urlsplit(url).hostname:
                 return True

@@ -377,3 +377,43 @@ def test_unknown_cannot_be_resolved_by_checking_another_posting(app_env, monkeyp
     assert work.work(jid, page=object())["status"] == UNKNOWN
     with db.session() as s:
         assert s.get(Job, jid).application.status == UNKNOWN
+
+
+def test_automatic_review_includes_inactive_original_but_not_manual_conflicts(app_env):
+    from autoapply import careers_review
+    from autoapply.models import Task
+
+    with db.session() as s:
+        for i, reason in enumerate((None, "conflict", "duplicate", "target", None)):
+            s.add(Job(source="page", source_id=str(i), online=int(i != 4),
+                      career_pending=reason, career_evidence={"inactive_target": True}))
+        s.flush()
+        original = s.query(Job).filter_by(source_id="0").one().id
+    careers_review.schedule_due()
+    with db.session() as s:
+        assert s.query(Task).filter_by(kind="career_recheck").one().ref == f"review:{original}"
+
+
+def test_builtin_review_uses_the_configured_workday_board_and_its_cooldown(app_env, monkeypatch):
+    import time
+    from autoapply import careers_review
+    from autoapply.sources import public
+
+    entry = {"kind": "builtin", "ref": {"key": "intel"}, "site_id": "current"}
+    url = "https://intel.wd1.myworkdayjobs.com/en-US/External/job/Example/Engineer_123"
+    job = Job(source="intel", apply_url=url, career_evidence={"origin": {"site": "current"}})
+    assert careers_review._permitted(job, [entry])
+    assert not careers_review._permitted(job, [{**entry, "site_id": "old"}])
+    assert not careers_review._permitted(job, [{**entry, "ref": {"key": "other"}}])
+    for other in (url.replace("External", "Internal"), url.replace("intel.", "other.")):
+        job.apply_url = other
+        assert not careers_review._permitted(job, [entry])
+    calls = []
+
+    def resting(client, method, link):
+        calls.append(link)
+        raise public.Resting("myworkdayjobs.com", time.monotonic() + 120)
+
+    monkeypatch.setattr(public, "_send", resting)
+    assert careers_review.check(url) == "unknown"
+    assert calls == [url]

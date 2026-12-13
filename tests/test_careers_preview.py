@@ -488,3 +488,42 @@ def test_history_cursor_and_site_filters_do_not_repeat_or_mix_results(app_env, m
     other, = careers.history(e["id"], b)["items"]
     assert other["batch_id"] == first and [r["site_id"] for r in other["results"]] == [b]
     assert not careers.history(e["id"], b, batch_id=ids[0])["items"]
+
+
+@pytest.mark.parametrize("state", ["interrupted", "newer", "disabled", "expired", "written"])
+def test_activity_retry_recovers_only_the_current_interrupted_batch(app_env, monkeypatch, state):
+    from autoapply import tasks
+
+    e = setup_follow()
+    tid = e["preview"]["task_id"]
+    for _ in range(2):
+        assert tasks._claim("background").id == tid
+        tasks.recover()
+    assert careers.history(e["id"])["items"][0]["status"] == "failed"
+    if state == "newer":
+        careers.submit(e["id"], "preview", {"revision": e["revision"], "request_id": "newer"})
+    if state == "disabled":
+        employers.update(e["id"], enabled=False)
+    if state in ("expired", "written"):
+        with db.session() as s:
+            batch = s.get(CareerBatch, e["preview"]["batch_id"])
+            if state == "written":
+                batch.results = [{"outcome": "failed"}]
+            else:
+                batch.created_at = now() - timedelta(days=100)
+    if state != "interrupted":
+        with pytest.raises(tasks.NothingToRetry):
+            tasks.retry(tid)
+        with db.session() as s:
+            assert s.get(Task, tid).status == "failed"
+        return
+    calls = []
+    monkeypatch.setattr(notify, "quiet_now", lambda *a: True)
+    monkeypatch.setattr(employers, "rows_for", lambda *args: calls.append(1) or iter(()))
+    tasks.retry(tid)
+    assert careers.history(e["id"])["items"][0]["status"] == "queued"
+    claimed = tasks._claim("background")
+    assert claimed.id == tid
+    assert careers.execute(tid, attempt=claimed.attempts)["status"] == "succeeded"
+    assert calls == [1]
+    assert careers.history(e["id"])["items"][0]["results"][0]["outcome"] == "empty"

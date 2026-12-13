@@ -663,8 +663,15 @@ def may_retry(s: Any, t: Task) -> None:
 
 def retry(task_id: int) -> None:
     with db.session() as s:
+        s.execute(text("BEGIN IMMEDIATE"))
         t = s.get(Task, task_id)
         may_retry(s, t)
+        if t.kind == "careers":
+            from . import careers
+            try:
+                careers.resume_batch(s, t)
+            except careers.Conflict as exc:
+                raise NothingToRetry(T("server.careers.error409")) from exc
         t.status, t.error = "queued", ""
         asked_again(t)
     _wake.set()

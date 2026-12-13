@@ -219,6 +219,23 @@ def submit(emp, op, body):
         return _status(_queue(s, f, op, request_id, sid))
 
 
+def resume_batch(s, task):
+    """Resume only an interrupted attempt, never replay a committed or superseded result."""
+    _expire(s)
+    batch = s.query(CareerBatch).filter_by(task_id=task.id).first()
+    if task.status != "failed" or not batch or batch.status != "failed" or batch.results:
+        raise Conflict(409)
+    follow = s.query(CareerFollow).filter_by(generation=batch.generation).first()
+    if not follow or follow.revision != batch.revision:
+        raise Conflict(409)
+    newer = _batches(s, follow).filter(CareerBatch.id > batch.id, CareerBatch.operation == batch.operation)
+    if batch.site_id:
+        newer = newer.filter((CareerBatch.site_id == batch.site_id) | CareerBatch.site_id.is_(None))
+    if newer.first():
+        raise Conflict(409)
+    batch.status = "queued"
+
+
 def _sync_tasks(s):
     """Reconcile queue cancellations and interrupted workers before reporting an active batch."""
     active = s.query(CareerBatch, Task).join(Task, Task.id == CareerBatch.task_id).filter(

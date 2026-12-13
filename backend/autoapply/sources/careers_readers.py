@@ -177,13 +177,67 @@ def eightfold(e, terms, keep):
                     break
 
 
+def oracle_employer(url, name):
+    """Corroborate a tenant-only portal with its rendered employer declaration."""
+    from .careers_access import _board, _public_link
+
+    if not name.strip():
+        return False
+    try:
+        with public_page(url, oracle_site=True) as page:
+            page.goto(url, wait_until="domcontentloaded", timeout=150000)
+            selector = 'a[href*="/job/"]'
+            page.locator(selector).first.wait_for(state="attached", timeout=60000)
+            listing = _public_link(page.url, page.locator(selector).first.get_attribute("href") or "")
+            label = urlsplit(url).hostname.split(".")[0] + " candidate experience page careers"
+            if (not listing or _board(listing) != _board(url) or _board(page.url) != _board(url)
+                    or page.title().strip().casefold() != "search jobs - " + label):
+                return False
+            texts = page.locator(".cx-footer.legal:visible").all_inner_texts()
+    except (BrowserError, ValueError):
+        return False
+    if len(texts) != 1:
+        return False
+    lines = [" ".join(line.split()).casefold() for line in texts[0].splitlines()]
+    copyright_lines = [line for line in lines if line.startswith("©")]
+    declarations = [line for line in lines if " is an equal opportunity employer" in line]
+    for suffix in ("", " & co."):
+        owner = name.strip().casefold() + suffix
+        if (len(copyright_lines) == len(declarations) == 1
+                and re.fullmatch(r"© \d{4} " + re.escape(owner) + r" all rights reserved\.", copyright_lines[0])
+                and declarations[0].startswith(owner + " is an equal opportunity employer")):
+            return True
+    return False
+
+
+def _oracle_listing(url):
+    """Resolve the legacy entry before rendering. The app routes from the browser address."""
+    from .careers_access import _board, _public_link
+
+    path = urlsplit(url).path.rstrip("/")
+    if not path.endswith("/requisitions"):
+        return url
+    board = _board(url)
+    if not board or board[0] != "oracle" or not _public_link("", url):
+        raise ValueError("Invalid Oracle entry")
+    response = httpx.get(url, follow_redirects=False, timeout=15)
+    if not response.has_redirect_location:
+        response.raise_for_status()
+        return url
+    dest = _public_link(url, response.headers["location"])
+    if not dest or _board(dest) != board or urlsplit(dest).path.rstrip("/") != path.removesuffix("requisitions") + "jobs":
+        raise ValueError("Unconfirmed Oracle listing redirect")
+    return dest
+
+
 def oracle(e, keep):
     """Read the public candidate experience pages, including paged listings and posting details."""
     host, site = e["ref"]["host"], e["ref"]["site"]
     tenant = host + "/" + site
     seen = set()
-    with public_page(e["url"], oracle_site=True) as page:
-        page.goto(e["url"], wait_until="domcontentloaded", timeout=150000)
+    url = _oracle_listing(e["url"])
+    with public_page(url, oracle_site=True) as page:
+        page.goto(url, wait_until="domcontentloaded", timeout=150000)
         anchors = page.locator('a[href*="/job/"]')
         empty = page.get_by_text(re.compile(r"^no (?:matching )?(?:jobs|results|positions)\b", re.I))
         anchors.or_(empty).first.wait_for(state="attached", timeout=60000)

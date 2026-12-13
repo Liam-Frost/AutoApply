@@ -305,3 +305,191 @@ def test_public_hosts_check_dns_labels_separately():
     for host in ("-demo.test", "demo-.test", "demo..test", "demo.123", "demo.internal",
                  "a" * 64 + ".test", "a." * 126 + "test", "-" * 20000 + ".test"):
         assert _public_link("", "https://" + host + "/careers") is None
+
+
+@pytest.mark.parametrize("label", [
+    "External candidates", "Search Jobs & Apply", "Search for a job", "Explore careers",
+    "Browse or search LAB staff positions", "DEMO Careers", "Apply externally", "FIND YOUR NEXT ROLE",
+    "Law faculty openings", "Search Open Staff Positions (External Only)", "Search administrator and staff jobs",
+    "Career Opportunities", "Full-time positions", "Part-time positions", "Search for staff opportunities",
+])
+def test_public_board_actions_need_target_confirmation(label):
+    url = "https://demo.wd3.myworkdayjobs.com/en-US/LAB"
+    calls = []
+
+    def read(req):
+        calls.append(str(req.url))
+        if str(req.url) == HOME:
+            return httpx.Response(200, text=f'<a href="{url}"><span>{label}</span></a>')
+        return httpx.Response(200, text='<meta property="og:site_name" content="Other">')
+
+    assert inspect_site(HOME, "Demo", transport=httpx.MockTransport(read))[0].reason == "confirm"
+    assert calls == [HOME, url]
+
+
+def test_fallback_links_require_explicit_actions_and_concrete_board_roots():
+    root = "https://demo.wd3.myworkdayjobs.com/"
+    calls = []
+
+    def read(req):
+        calls.append(str(req.url))
+        if str(req.url) == HOME:
+            return httpx.Response(200, text=f"""
+                <noscript><a href="{root}Staff">Search for a job</a>
+                    <a href="{root}Sponsor">Visit sponsor</a>
+                    <iframe src="{root}Frame"></iframe></noscript>
+                <footer><noscript><a href="{root}Partner">Search for a job</a></noscript></footer>
+                <template><a href="{root}Hidden">Apply externally</a></template>
+                <a href="{root}Other/job/42">External candidates</a>
+                <a href="{root}login">New applicant portal</a>
+                <a href="{root}Third">Another Careers</a>
+                <a href="{root}Unknown">Browse or search XYZ staff positions</a>""")
+        return httpx.Response(200, text='<meta property="og:site_name" content="Demo">')
+
+    rows = inspect_site(HOME, "Demo", transport=httpx.MockTransport(read))
+    assert calls == [HOME, root + "Staff"]
+    assert [r.url for r in rows if r.reason == "verified"] == [root + "Staff"]
+
+
+@pytest.mark.parametrize(("intro", "extra", "expected"), [
+    ("As one of the largest colleges, the Demo College creates new opportunities.", "", "verified"),
+    ("Located in a large city, Demo College is a school.", "", "verified"),
+    ("Welcome. The Demo College creates new opportunities. Visit www.demo.edu.evil.test.", "", "confirm"),
+    ("A partner of Demo College. Visit www.demo.edu.", "", "confirm"),
+    ("The Demo College is hiring.", 'siteId: "Other"', "confirm"),
+    ("The Demo College is hiring.", 'tenant: "other"', "confirm"),
+    ("The Demo College is hiring.", '<meta property="og:site_name" content="Other">', "confirm"),
+])
+def test_workday_intro_requires_consistent_ownership(intro, extra, expected):
+    home = "https://hr.demo.edu/jobs"
+    url = "https://demo.wd3.myworkdayjobs.com/Staff"
+
+    def read(req):
+        if str(req.url) == home:
+            return httpx.Response(200, text=f'<a href="{url}">Staff positions</a>')
+        return httpx.Response(200, text=f"""<meta property="og:description" content="{intro}">
+            <script>const cfg = {{tenant: "demo", siteId: "Staff"}}</script>{extra}""")
+
+    assert inspect_site(home, "Demo College", transport=httpx.MockTransport(read))[0].reason == expected
+
+
+@pytest.mark.parametrize(("mode", "verified"), [
+    ("match", True), ("other", False), ("redirect", False), ("job", False), ("missing", False),
+    ("conflict", False), ("title", False), ("timeout", False), ("mixed", False),
+])
+def test_oracle_portal_requires_a_matching_listing_and_employer(monkeypatch, mode, verified):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from autoapply.sources import careers_readers as readers
+
+    home = "https://demo.test/careers"
+    root = "https://ex.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/EXT/"
+    page = Mock()
+    page.url = root + "jobs" if mode != "redirect" else root.replace("EXT", "OTHER") + "jobs"
+    page.title.return_value = "Search Jobs - EX Candidate Experience page Careers" if mode != "title" else "Page not found"
+    page.locator.return_value.first.get_attribute.return_value = root.replace("EXT", "OTHER" if mode == "job" else "EXT") + "job/1"
+    if mode == "timeout":
+        page.locator.return_value.first.wait_for.side_effect = readers.BrowserError("timeout")
+    owner = "Other" if mode == "other" else "Demo"
+    legal = "© 2026 Demo & Co. All rights reserved.\n" + owner + " & Co. is an equal opportunity employer."
+    if mode == "mixed":
+        legal += "\nOther is an equal opportunity employer."
+    page.locator.return_value.all_inner_texts.return_value = [] if mode == "missing" else [legal]
+    monkeypatch.setattr(readers, "public_page", lambda *a, **kw: nullcontext(page))
+
+    def read(url):
+        if url == home:
+            return httpx.Response(200, text=f'<a href="{root}requisitions">Join our team</a>')
+        if url == root + "requisitions":
+            return httpx.Response(302, headers={"location": root + "jobs"})
+        assert url == root + "jobs"
+        name = "Other" if mode == "conflict" else "EX Candidate Experience page"
+        return httpx.Response(200, text=f"""<title>EX Candidate Experience page</title>
+            <meta property="og:site_name" content="{name}">
+            <meta property="og:title" content="EX Candidate Experience page Careers">""")
+
+    def fetch(client, url):
+        response = read(url)
+        response.request = httpx.Request("GET", url)
+        return response
+
+    monkeypatch.setattr(httpx.Client, "get", fetch)
+    hit, = inspect_site(home, "Demo", rendered=lambda _: [])
+    assert hit.reason == ("verified" if verified else "confirm")
+    if mode == "conflict":
+        page.goto.assert_not_called()
+    else:
+        assert hit.url == page.goto.call_args.args[0] == root + "jobs"
+
+
+def test_discovery_respects_short_persisted_cooldown_and_slower_pace(app_env, monkeypatch):
+    from autoapply.sources import public
+
+    service = "myworkdayjobs.com"
+    for attr in ("_last", "_refused", "_strikes", "_pace", "_rest", "_answered"):
+        monkeypatch.setattr(public, attr, {})
+    now = [1000.0]
+    monkeypatch.setattr("time.monotonic", lambda: now[0])
+    monkeypatch.setattr("time.sleep", lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(public, "_kept", lambda who: max(0, 1030 - now[0]))
+    public._pace[service] = 6.0
+    times = []
+
+    def request(client, method, url):
+        times.append(now[0])
+        return httpx.Response(200, text='<meta property="og:site_name" content="Demo">',
+                              request=httpx.Request(method, url))
+
+    monkeypatch.setattr(httpx.Client, "request", request)
+    for tenant in ("demo", "other"):
+        inspect_site(f"https://{tenant}.wd3.myworkdayjobs.com/Staff", "Demo")
+    assert times == [1030, 1050]
+
+
+@pytest.mark.parametrize("change", ["jobs", "tenant", "site", "account", "secret"])
+def test_legacy_oracle_listing_redirects_only_to_its_own_jobs(monkeypatch, change):
+    from autoapply.sources import careers_readers as readers
+
+    root = "https://ex.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/EXT/"
+    dest = {"jobs": "jobs", "site": "../OTHER/jobs", "tenant": root.replace("ex.", "other.") + "jobs",
+            "account": "login", "secret": "jobs?token=private"}[change]
+
+    def get(url, **kwargs):
+        assert url == root + "requisitions" and not kwargs["follow_redirects"]
+        return httpx.Response(302, headers={"location": dest}, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", get)
+    assert readers._oracle_listing(root + "jobs") == root + "jobs"
+    if change == "jobs":
+        assert readers._oracle_listing(root + "requisitions") == root + "jobs"
+    else:
+        with pytest.raises(ValueError):
+            readers._oracle_listing(root + "requisitions")
+
+
+@pytest.mark.parametrize("mode", ["matching", "foreign", "unrelated", "no_owner", "mixed", "different_host", "wrong_site"])
+def test_workday_department_needs_its_own_contact_and_independent_owner(mode):
+    home = "https://hr.demo.edu/careers"
+    root = "https://demo.wd1.myworkdayjobs.com/"
+    student = root + ("Partner" if mode == "unrelated" else "DemoStudentJobs")
+    staff = root.replace("wd1", "wd2" if mode == "different_host" else "wd1") + "DemoStaffJobs"
+
+    def read(req):
+        if str(req.url) == home:
+            return httpx.Response(200, text=f'<a href="{student}">Student postings</a><a href="{staff}">Staff postings</a>')
+        site = req.url.path[1:]
+        if str(req.url) == student:
+            if mode == "wrong_site":
+                site = "Other"
+            desc = "We are hiring. Contact https://demo.edu.evil.test" if mode == "foreign" else "We hire students. Contact https://demo.edu/jobs."
+        else:
+            desc = "Other is hiring." if mode == "no_owner" else "DEMO - Leading school As one of the largest, Demo College is hiring."
+        meta = '<meta property="og:site_name" content="Other">' if mode == "mixed" and str(req.url) == student else ""
+        return httpx.Response(200, text=f"""<meta property="og:description" content="{desc}">{meta}
+            <script>const cfg = {{tenant: "demo", siteId: "{site}"}}</script>""")
+
+    rows = inspect_site(home, "Demo College", transport=httpx.MockTransport(read))
+    assert {row.url: row.reason for row in rows} == {
+        staff: "confirm" if mode == "no_owner" else "verified",
+        student: "verified" if mode == "matching" else "confirm",
+    }

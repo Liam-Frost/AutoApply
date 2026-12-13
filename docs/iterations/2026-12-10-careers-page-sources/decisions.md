@@ -194,3 +194,22 @@
 - why: 只比较相关站点配置，每轮最多安排 20 条复核，详情请求限时 12 秒。网页可见性不确定时保留待核实，明确关闭需无相反证据。疑似重复涵盖窗口内已归档的公开申请。双边已有申请或同岗证据不足时保留两边并阻止发送，单次开放结果不能解除冲突。公开岗位首次发送结果不明即转入核实，目标改变时不允许据新页面判定旧申请未送达。
 - rejected: 无关雇主的编辑不应使结果过期。误判关闭和未发送可能分别导致岗位丢失与重复申请。
 - paths: backend/autoapply/careers_review.py, backend/autoapply/discover.py, backend/autoapply/agent/work.py
+
+
+### D-20261213-careers-board-proof 招聘站归属复查与共享冷却
+- tier: B
+- decided_by: agent
+- reviewed: false
+- status: active
+- why: 同一服务多个站点共用请求额度。重启后即使剩余冷却不足 90 秒也应等待，入口探测至少间隔 20 秒。具体招聘动作只允许核实候选站点，自动接入还需要独立的目标归属证据。只含租户名的 Oracle 门户须从同站搜索结果核对真实岗位链接、雇主声明和版权署名。
+- rejected: 冷却期跳过的站点无法推断识别结果。仅看标题缩写、品牌相似或错误页面的署名都可能误接。
+- paths: backend/autoapply/sources/careers_access.py, backend/autoapply/sources/careers_readers.py, backend/autoapply/sources/public.py
+
+### D-20261213-careers-resume 中断批次的活动页重试
+- tier: B
+- decided_by: agent
+- reviewed: false
+- status: active
+- why: 活动页重试要让同一任务和未写入结果的失败批次在一个事务中重新入队。原关注和版本需有效，已有较新的重叠批次、已写入结果或已到保留期限时应拒绝。自动复核与岗位列表使用同一待核实条件。
+- rejected: 只更新队列状态会导致没有执行读取就报完成。重试旧批次覆盖最新结果会使用户看到过期的站点状态。
+- paths: backend/autoapply/careers.py, backend/autoapply/tasks.py, backend/autoapply/careers_review.py

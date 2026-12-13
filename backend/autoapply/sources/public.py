@@ -192,10 +192,10 @@ def _send(c: httpx.Client, method: str, url: str, *, gap: float = 0.5, **kw: Any
     for attempt in range(4):
         with lock:
             now = time.monotonic()
-            resting = _rest.get(who, 0.0) - now
+            resting = max(_rest.get(who, 0.0) - now, _kept(who))
             if resting > WAIT_IN_SCAN:
                 raise Resting(who, now + max(resting, _kept(who)))
-            wait = max(resting, _last.get(who, 0.0) + _pace.get(who, base) - now)
+            wait = max(resting, _last.get(who, 0.0) + max(base, _pace.get(who, base)) - now)
             if wait > 0:
                 time.sleep(wait)
             r = c.request(method, url, **kw)

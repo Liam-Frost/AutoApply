@@ -8,11 +8,13 @@ A derived view of every decision log and ADR. The source column says where the f
 | ID | Date | Tier | Status | By | Reviewed | Decision | Source |
 |---|---|---|---|---|---|---|---|
 | D-20261213-careers-amazon | 2026-12-13 | C | active | human | true | 相同正文与不同招聘编号 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261213-careers-board-proof | 2026-12-13 | B | active | agent | false | 招聘站归属复查与共享冷却 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-evidence | 2026-12-13 | B | active | agent | false | 复核边界与重复申请保护 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-learn | 2026-12-13 | B | active | agent | false | 普通网页规则及自有域名 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-notify | 2026-12-13 | B | active | agent | false | 试读资格和通知认领 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-oracle-assets | 2026-12-13 | B | active | agent | false | Oracle 公开页面静态资源 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-owner | 2026-12-13 | B | active | agent | false | 平台归属与列表补充证据 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261213-careers-resume | 2026-12-13 | B | active | agent | false | 中断批次的活动页重试 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-retention | 2026-12-13 | B | active | agent | false | 试读翻页与请求重放 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-routing | 2026-12-13 | B | active | agent | false | 读取入口与最后一次完整结果 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-snapshot | 2026-12-13 | B | active | agent | false | 扫描、复核和申请时的身份检查 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
