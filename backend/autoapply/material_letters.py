@@ -117,7 +117,93 @@ def sender() -> dict:
         for line in section["body"].splitlines():
             if (m := CONTACT.match(line.replace("：", ":"))) and not PLACEHOLDER.search(line):
                 contacts.append(m.group(1).replace("**", "").strip())
-    return {"name": name, "source": source, "contact": " · ".join(dict.fromkeys(contacts[:3]))}
+    details = bare(contacts)
+    return {"name": name, "source": source, "contact": contact_line(details), "details": details}
+
+
+# --- the letterhead's contact details --------------------------------------------------------
+#
+# The profile is free text written by the applicant and by agents: a contact line there can carry a note for the agent
+# ("(older letters misspell it - never copy that)", "(Canada)"). The letterhead prints the details themselves. The writer
+# model returns them (it reads the notes as notes); what it returns is kept only when it is literally in the applicant's
+# materials, and when it gives nothing the bare address, number and link are taken from the profile's contact lines.
+
+EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+PHONE = re.compile(r"\+?\(?\d[\d ().-]{6,}\d")
+LINK = re.compile(r"https?://[^\s<>\"'()，。]+|\b(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:/[^\s<>\"'()，。]*)?", re.I)
+DATE = re.compile(r"\b\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\b")
+FIELDS = ("email", "phone", "link")
+
+
+def _digits(value: str) -> str:
+    return re.sub(r"\D", "", value)
+
+
+def _phone(text: str) -> str:
+    for m in PHONE.finditer(DATE.sub(" ", text)):
+        value = m.group(0).strip(" .-")
+        if 9 <= len(_digits(value)) <= 15:
+            return value
+    return ""
+
+
+def _link(text: str) -> str:
+    for m in LINK.finditer(EMAIL.sub(" ", text)):
+        value = m.group(0).rstrip(".,;:/")
+        if value and not re.fullmatch(r"[\d.]+", value):
+            return value
+    return ""
+
+
+def bare(lines) -> dict:
+    """The first e-mail address, phone number and link in these lines, each without the words around it."""
+    out = {key: "" for key in FIELDS}
+    for line in lines:
+        text = str(line or "")
+        if not out["email"] and (m := EMAIL.search(text)):
+            out["email"] = m.group(0)
+        if not out["phone"]:
+            out["phone"] = _phone(EMAIL.sub(" ", text))
+        if not out["link"]:
+            out["link"] = _link(text)
+    return out
+
+
+def contact_line(details: dict) -> str:
+    return " · ".join(dict.fromkeys(v for v in (str(details.get(k) or "").strip() for k in FIELDS) if v))
+
+
+def _in(value: str, materials: str) -> bool:
+    squash = lambda t: re.sub(r"\s+", "", t).casefold()  # noqa: E731
+    return bool(value) and squash(value) in squash(materials)
+
+
+def checked(proposed, materials: str, fallback: dict) -> tuple[dict, list[str]]:
+    """The letterhead's contact details: what the writer returned, each kept only when it is the bare detail (an
+    address, a number, a link - no words around it) and literally in the applicant's materials; the profile's own
+    details when the writer returned none at all. Returns (details, what was not taken, for the record)."""
+    proposed = proposed if isinstance(proposed, dict) else {}
+    given = {k: str(proposed.get(k) or "").strip() for k in FIELDS}
+    if not any(given.values()):
+        return dict(fallback), []
+    out, dropped = {}, []
+    phones = {_digits(m.group(0)) for m in PHONE.finditer(DATE.sub(" ", materials))}
+    for key, value in given.items():
+        if not value:
+            out[key] = ""
+            continue
+        if key == "email":
+            ok = bool(EMAIL.fullmatch(value)) and _in(value, materials)
+        elif key == "phone":
+            ok = bool(re.fullmatch(r"\+?[\d ().-]{7,24}", value)) and 9 <= len(_digits(value)) <= 15 and (
+                _in(value, materials) or any(p.endswith(_digits(value)) or _digits(value).endswith(p) for p in phones if len(p) >= 9))
+        else:
+            core = re.sub(r"^https?://", "", value, flags=re.I).rstrip("/")
+            ok = " " not in value and bool(LINK.fullmatch(value)) and _in(core, materials)
+        out[key] = value if ok else fallback.get(key, "")
+        if not ok:
+            dropped.append(key)
+    return out, dropped
 
 
 def _suggestions(s, settings, template):
@@ -373,7 +459,16 @@ def prepare(template, body):
     if not convert.available()["word"]:
         raise convert.NoConverter("no_word")
     fingerprint = sha256(Path(template).read_bytes()).hexdigest()
-    options = _options(db.all_settings(), fingerprint)
+    settings = db.all_settings()
+    pairs = settings.get("cover_letter.replace")
+    if isinstance(pairs, list):
+        # A correction saved for another template is not this one's. One saved before corrections were tied to a
+        # template (2.2.0: "fix this typo in my letters") is the applicant's for every letter, as it was then - it
+        # must not cost them their own layout.
+        settings = {**settings, "cover_letter.replace": [
+            {**p, "template": fingerprint} if isinstance(p, dict) and not p.get("template") else p
+            for p in pairs if not (isinstance(p, dict) and p.get("template") and p["template"] != fingerprint)]}
+    options = _options(settings, fingerprint)
     fields = {**_source(template), **dict(zip(BODY, body))}
     return {**options, "template": fingerprint, "hits": hits(fields, options)}
 

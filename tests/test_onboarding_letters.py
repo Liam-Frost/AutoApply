@@ -170,7 +170,8 @@ def test_what_the_owner_told_the_agent_wins_then_the_resume_first_line(app_env):
         record = Record(kind="resume_site", name=resume.name, path=str(resume))
         s.add(record)
         material_versions.ensure(s, record)
-    assert material_letters.sender() == {"name": "Robin Vale", "source": "resume", "contact": ""}
+    signed = material_letters.sender()
+    assert (signed["name"], signed["source"], signed["contact"]) == ("Robin Vale", "resume", "")
 
 
 def test_a_letter_that_paraphrases_the_resume_is_kept_and_usable_with_the_checker_note(app_env, monkeypatch):
@@ -337,6 +338,165 @@ def test_a_portfolio_address_without_its_scheme_is_offered_as_https(app_env):
     with db.session() as s:
         links = material_letters._suggestions(s, {}, template)["links"]
     assert [row["value"]["url"] for row in links] == ["https://github.example/robin"]
+
+
+NOTED = ("# Profile\n\n## Identity & contact\n\n- Name on forms: **Robin Vale**\n"
+         "- Email: robin@vale.example  (older letters misspell it \"vael\" - never copy that)\n"
+         "- Phone: +1 555-010-0199 (Canada)\n"
+         "- LinkedIn: https://www.linkedin.example/in/robin-vale\n"
+         "- Portfolio: **https://robin.example/** (resume 2026-11-11; older forms used robinv.example)\n\n"
+         "## Projects\n\n### Tide tables\n\n- Built a tide prediction API in Python serving 40 harbours.\n")
+
+
+def test_contact_lines_with_notes_give_a_letterhead_of_bare_details(app_env, monkeypatch):
+    """Owner-visible: notes written beside the contact lines for the agent never reach the letterhead."""
+    from autoapply import knowledge, material_letters, materials
+
+    knowledge.write("profile", NOTED, source="user")
+    signed = material_letters.sender()
+    assert signed["contact"] == "robin@vale.example · +1 555-010-0199 · https://www.linkedin.example/in/robin-vale"
+    _fake_pdf(monkeypatch)
+    base = {"recipient": "Hiring Team\nHarbour Labs", "re_line": "Re: API Intern", "salutation": "Dear Hiring Team,",
+            "paragraphs": ["My tide work is the kind of API you build."], "closing": "Sincerely,"}
+
+    made_for = []
+
+    def header(contact):
+        _model(monkeypatch, letter={**base, "contact": contact})
+        made_for.append(1)
+        made = materials.make_cover_letter(_job(source_id=f"letter-{len(made_for)}"))
+        return [p.text for p in Document(Path(made["path"]).with_suffix(".docx")).paragraphs][1]
+
+    # what the writer returns, when it is in the materials
+    assert header({"email": "robin@vale.example", "phone": "+1 555-010-0199", "link": "https://robin.example/"}) == \
+        "robin@vale.example · +1 555-010-0199 · https://robin.example/"
+    # the writer copied a note with the detail, or a detail that is not the applicant's: the profile's bare detail
+    assert header({"email": "robin@vale.example (older letters misspell it)", "phone": "+1 555-010-0199 (Canada)",
+                   "link": "https://other.example/x"}) == signed["contact"]
+    # the writer gave nothing: the profile's bare details
+    assert header({"email": "", "phone": "", "link": ""}) == signed["contact"]
+
+
+def _sign_off_letter():
+    return {"recipient": "Hiring Team\nHarbour Labs", "re_line": "Re: API Intern", "salutation": "Dear Hiring Team,",
+            "closing": "Sincerely,", "paragraphs": ["My tide work is the kind of API you build.", "Second point.", "Third point.",
+                                                    "Thank you for your time.\n\nSincerely,\nRobin Vale", "Best regards,\nRobin Vale"]}
+
+
+def test_one_closing_and_one_signature_even_when_the_body_signs_off(app_env, monkeypatch):
+    """Owner-visible: the writer ends the body with 'Sincerely, Robin Vale'; the letter still closes once."""
+    from autoapply import knowledge, materials
+
+    knowledge.write("profile", FORMS, source="user")
+    _model(monkeypatch, letter=_sign_off_letter())
+    _fake_pdf(monkeypatch)
+    made = materials.make_cover_letter(_job())
+    assert made["letter"]["paragraphs"][-1] == "Thank you for your time."
+    lines = [p.text for p in Document(Path(made["path"]).with_suffix(".docx")).paragraphs]
+    assert lines.count("Sincerely,") == 1 and lines.count("Robin Vale") == 2 and lines[-2:] == ["Sincerely,", "Robin Vale"]
+    assert not any("Best regards" in line for line in lines)
+    # a body written on one line keeps its words and loses the sign-off
+    body, close = materials._sign_off(["I would welcome a conversation. Kind regards, Robin Vale"], "Robin Vale")
+    assert body == ["I would welcome a conversation."] and close == "Kind regards,"
+    assert materials._sign_off(["Thank you for your time."], "Robin Vale") == (["Thank you for your time."], "")
+
+
+def test_one_closing_in_the_word_and_latex_layouts_too(app_env, monkeypatch):
+    from autoapply import convert, knowledge, latex_project, materials
+
+    knowledge.write("profile", FORMS, source="user")
+    letter = _sign_off_letter()
+    given = {}
+
+    def word(letter, tpl, paras, out_dir, basename, docx, today):
+        given["word"] = list(paras)
+        docx.parent.mkdir(parents=True, exist_ok=True)
+        Document().save(docx)
+        return {}
+
+    path = app_env / "layout.docx"
+    Document().save(path)
+    monkeypatch.setattr(materials, "_template", lambda: path)
+    monkeypatch.setattr(convert, "available", lambda: {"word": True})
+    monkeypatch.setattr(materials, "_render_word", word)
+    _fake_pdf(monkeypatch)
+    materials.render_letter(letter, app_env / "w", "out")
+    assert given["word"][-1] == "Thank you for your time." and not any("Sincerely" in p or "Robin Vale" in p for p in given["word"])
+
+    tex = app_env / "layout.tex"
+    tex.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(materials, "_template", lambda: tex)
+    monkeypatch.setattr(materials, "_template_doc", lambda *a: type("D", (), {"meta": {"version_id": None, "options": {
+        "entry": "main.tex", "fields": {"body": "r"}}}, "kind": "cl_template"})())
+    drawn = []
+
+    def render(path, target, *, body, identity, **kw):
+        drawn.append(list(body))
+        target.mkdir(parents=True, exist_ok=True)
+        pdf = target / "Letter.pdf"
+        from pypdf import PdfWriter
+
+        w = PdfWriter()
+        w.add_blank_page(612, 792)
+        with pdf.open("wb") as f:
+            w.write(f)
+        (target / "p.zip").write_bytes(b"")
+        return {"pdf": str(pdf), "project": str(target / "p.zip"), "problems": []}
+
+    monkeypatch.setattr(latex_project, "render", render)
+    out = materials.render_letter(letter, app_env / "t", "out")
+    # the template's sign-off was in the replaced part (the PDF shows none): the close and name are added once
+    assert out["layout"] == "latex" and drawn[-1][-2:] == ["Sincerely,", "Robin Vale"]
+    assert sum("Sincerely" in line for line in drawn[-1]) == 1
+
+
+def test_with_only_an_example_letter_its_layout_is_used_and_named(app_env, monkeypatch):
+    """Owner-visible: no template, one example letter in the Word layout -> every letter is in that layout."""
+    from autoapply import config, convert, db, knowledge, material_versions, materials
+    from autoapply.models import Document as Record
+
+    knowledge.write("profile", FORMS, source="user")
+    path = config.FILES / "example.docx"
+    doc = Document()
+    for i in range(1, 22):
+        doc.add_paragraph({1: "Robin Vale", 3: "robin@vale.example", 8: "Re: role", 20: "Sincerely,", 21: "Robin Vale"}.get(i, "text"))
+    doc.save(path)
+    with db.session() as s:
+        row = Record(kind="cl_example", name=path.name, path=str(path))
+        s.add(row)
+        s.flush()
+        material_versions.ensure(s, row)
+    assert materials._template() == Path(materials._docs("cl_example")[0].path)
+    monkeypatch.setattr(convert, "available", lambda: {"word": True})
+    used = []
+
+    def word(letter, tpl, paras, out_dir, basename, docx, today):
+        used.append(tpl)
+        docx.parent.mkdir(parents=True, exist_ok=True)
+        Document().save(docx)
+        return {}
+
+    monkeypatch.setattr(materials, "_render_word", word)
+    _model(monkeypatch)
+    _fake_pdf(monkeypatch)
+    made = materials.make_cover_letter(_job())
+    assert used and made["meta"]["layout"] == "word" and made["meta"]["layout_source"] == "cl_example"
+    assert made["meta"]["fallback"] == ""
+
+
+def test_a_correction_saved_before_corrections_named_a_template_does_not_cost_the_layout(app_env, monkeypatch):
+    from autoapply import convert, db, material_letters
+
+    path = app_env / "layout.docx"
+    doc = Document()
+    for i in range(1, 22):
+        doc.add_paragraph({3: "robin@vael.example"}.get(i, ""))
+    doc.save(path)
+    monkeypatch.setattr(convert, "available", lambda: {"word": True})
+    db.set_setting("cover_letter.replace", [{"find": "vael.example", "with": "vale.example"},
+                                            {"find": "x", "with": "y", "template": "another"}])
+    options = material_letters.prepare(path, ["", "", "", ""])
+    assert [(p["find"], p["with"]) for p in options["replace"]] == [("vael.example", "vale.example")]
 
 
 def test_the_resume_page_target_follows_the_career_stage(app_env):
