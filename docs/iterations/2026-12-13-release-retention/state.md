@@ -1,7 +1,7 @@
 ---
 id: 2026-12-13-release-retention
 title: 版本副本不再无限增长
-phase: reviewing        # brief | scanning | deciding | contracted | executing | reviewing | delivering | done
+phase: done             # brief | scanning | deciding | contracted | executing | reviewing | delivering | done
 updated: 2026-12-13
 executor: claude-code / fable-5.2
 prs: [197]              # 本轮迭代开过的 PR 编号
@@ -26,17 +26,17 @@ prs: [197]              # 本轮迭代开过的 PR 编号
 
 - AC-1 `uv run pytest tests/test_release_retention.py`：通过，24 passed（本机工作区，评审修复之后）。两条新用例在撤掉对应修复时各自失败，已实际验证。
 - AC-2 `uv run pytest tests/test_updates.py tests/test_about_updates.py tests/test_no_downgrade.py tests/test_launcher.py`：通过，34 passed（同上）。
-- AC-3 `uv run pytest`：在提交 95cb1d2 上通过，来源是 CI 的“Tests (Windows)”和评审者在干净 worktree 里的重跑（`1284 passed, 118 skipped`）。执行者本机早先那次是 `1 failed, 1300 passed` 加超时，失败项单独重跑通过。**评审修复之后的提交还没有全量结果**，看 PR 上新一轮 CI。
+- AC-3 `uv run pytest`：在最终提交 3f54b74 和合并后的 `master`（b5e9d27）上由 CI 的“Tests (Windows)”通过；此前在提交 95cb1d2 上通过，来源是 CI 的“Tests (Windows)”和评审者在干净 worktree 里的重跑（`1284 passed, 118 skipped`）。执行者本机早先那次是 `1 failed, 1300 passed` 加超时，失败项单独重跑通过。
 - AC-4 `uv run python scripts/release.py validate`：通过，0 error，0 warning。
 - Q2 的本机验证：用同盘缓存试装两个小包，45 个包文件里 43 个是硬链接。不是一次真实构建。
 
 ## 下一步
 
-- 评审者复审这次修复的 diff。
-- 看 PR 197 新一轮 CI 的全量测试结果。
-- 负责人过目 `decisions.md` 里 `reviewed: false` 的条目，并定 Q2（硬链接检查保留“只提示”还是撤掉）。
-- Contract “必须另行人工核验”的四项由负责人在真实安装上做。核验第二项时注意：一小时内构建过的副本不清理，副本数可能暂时超过三份。
-- 合并时压缩成一个提交（评审 C-6）。
+- 本轮已交付：PR 197 于 2026-12-13 压缩合并进 `master`（b5e9d27），合并后 `master` 上的检查全部通过。
+- 负责人已过目 `decisions.md` 里全部 agent 决定，已标为 `reviewed: true`。
+- 合并时未做、留给负责人的：Contract “必须另行人工核验”的四项（真实本地构建与硬链接结果、下次启动后副本数、回退、清理日志）。核验副本数时注意：一小时内构建过的副本不清理，副本数可能暂时超过三份。
+- Q2（硬链接检查保留“只提示”还是撤掉）未定，现状是只提示。
+- 推到 `2026-12-13-file-management` 的：Q1（本地构建的切换不更新 `previous`），以及评审里只列出的 F-3 至 F-6、C-5、C-6。
 
 ## 阻塞项
 
