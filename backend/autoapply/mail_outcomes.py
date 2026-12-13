@@ -37,8 +37,15 @@ def is_result(mail: MailEvent) -> bool:
 
 
 def can_reassign_to_round(mail: MailEvent) -> bool:
+    if not is_result(mail):
+        return True
     signal = mail.recruitment_signal or {}
-    return not is_result(mail) or (signal.get("scope") == "round" and signal.get("disposition") in {"applied", "associated"})
+    if signal.get("disposition") not in {"applied", "associated"}:
+        return False
+    # Older round results only stored the outcome and its quote. Recover scope without changing history.
+    if not signal.get("scope"):
+        signal = prepare(mail)
+    return signal.get("scope") == "round" and not signal.get("outcome_issue")
 
 
 def result_label(mail: MailEvent):

@@ -146,11 +146,13 @@ _ROUND = re.compile(r"\b(?:interview|assessment|test|screening|round|entretien|�
 # document. Check the entire sentence, keeping every negation outside the selected words too.
 _CONDITIONAL = re.compile(r"\b(?:if|unless|in case|should (?:you|we)|might|(?:may|could|would|can) (?:not |have )?be|"
                           r"may not|not yet|not been decided|not (?:fail|failed)|without|assume|presume|"
+                          r"(?:not|never|doesn't|don't|didn't|isn't) (?:necessarily )?(?:mean|imply|indicate|suggest|signal|"
+                          r"(?:an? )?(?:indication|sign|confirmation|proof) (?:that|of))|ne (?:signifie pas|veut pas dire)|"
                           r"(?:do not|don't) (?:think|believe|conclude)|please consider your application|"
                           r"(?:not|never|haven't|hasn't|wasn't|isn't)(?: been| be)? (?:decided|rejected|declined|unsuccessful)|"
                           r"not (?:to )?(?:reject|decline)|until|pending|yet|si|au cas où|pas encore|pourrait|"
                           r"veuillez considérer|sans réponse)\b|"
-                          r"[?？]|如果|若|尚未|假如|可能|并未拒绝|并非|没有被拒|请勿|如未|视为|没有决定|可以选择")
+                          r"[?？]|如果|若|尚未|假如|可能|并未拒绝|并非|不(?:意味|代表|表示|说明|等于)|没有被拒|请勿|如未|视为|没有决定|可以选择")
 # These signals apply to the whole current message. A correction can be in another sentence or language.
 _CORRECTION = re.compile(
     r"\b(?:(?:previous|earlier) (?:decision|message|email)|(?:in|by) (?:error|mistake)|sent accidentally|correction|"

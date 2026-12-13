@@ -812,3 +812,56 @@ def test_location_in_current_body_is_checked_before_applying_any_result(app_env,
         assert s.query(RecruitmentRound).one().outcome == "unknown"
         assert s.query(Todo).filter_by(ref="keep").one().status == "open"
         assert s.query(MailEvent).one().recruitment_signal["reason"] == "ambiguous_application"
+
+
+@pytest.mark.parametrize("denial", [
+    "This does not mean your application was unsuccessful.",
+    "It doesn't necessarily imply that your application was rejected.",
+    "This is not an indication that your application was unsuccessful.",
+    "Cela ne signifie pas que votre candidature n'a pas été retenue.",
+    "这并不意味着您的申请被拒。",
+])
+def test_denied_application_failure_cannot_override_round_evidence(app_env, denial):
+    quote = "Your assessment was unsuccessful."
+    body = f"{quote} {denial}"
+    with db.session() as s:
+        app = record(s, status="assessment")
+        message = stored(app, quote=quote)
+        message.category = "assessment"
+        s.add(message)
+        s.flush()
+        checked = outcomes.prepare(message, body)
+        assert (checked["scope"], checked["outcome"], checked["evidence"]) == ("round", "failed", quote)
+        assert outcomes.preview(s, message, body)["action"] == "round"
+        assert app.status == "assessment"
+    # The same denial cannot supply a fresh rejection even if the model selected it.
+    signal = mail_recruitment.extract_result(fields(decision={"result": "rejected", "scope": "application", "sentence": 1}), "", denial)
+    assert signal["outcome_issue"] and signal["result"] == "unclear"
+
+
+@pytest.mark.parametrize("disposition", ["applied", "associated"])
+def test_legacy_round_evidence_can_still_be_reassigned(app_env, disposition):
+    from autoapply import recruitment
+
+    with db.session() as s:
+        app = record(s, status="assessment")
+        first, second = [RecruitmentRound(application_id=app.id, type="online_assessment", round_number=i) for i in (1, 2)]
+        s.add_all([first, second])
+        s.flush()
+        app_id, target = app.id, second.id
+        message = stored(app, quote="You passed the assessment.", disposition=disposition)
+        message.category, message.round_id = "assessment", first.id
+        message.recruitment_signal = {**message.recruitment_signal, "outcome": "passed"}
+        s.add(message)
+    assert applications.detail(app_id)["mails"][0]["can_reassign_to_round"]
+    with db.session() as s:
+        recruitment.reassign(s, s.get(RecruitmentRound, target), mail_ids=["example"])
+        assert s.query(MailEvent).one().round_id == target
+        assert s.get(Application, app_id).status == "assessment"
+
+
+@pytest.mark.parametrize("quote", [REJECTION, "", "You passed the assessment. " + "x" * 300])
+def test_legacy_reassignment_still_requires_a_verified_round_result(quote):
+    message = stored(None, quote=quote, disposition="applied")
+    message.recruitment_signal = {**message.recruitment_signal, "outcome": "passed"}
+    assert not outcomes.can_reassign_to_round(message)
