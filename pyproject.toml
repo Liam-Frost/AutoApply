@@ -29,6 +29,7 @@ dependencies = [
   "anthropic>=2.17.0",
   "python-multipart>=0.0.34",
   "pypdf>=7.2.0",
+  "pypdfium2>=5.13,<6",
   "python-docx>=1.1",
   "google-api-python-client>=2.203.0",
   "google-auth-oauthlib>=1.2",
@@ -54,7 +55,7 @@ nodriver = ["nodriver==0.50.99"]
 chatgpt = ["openai-codex>=0.174.0"]  # ChatGPT subscription through the official Codex SDK (ships a ~190 MB runtime)
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "nodriver==0.50.99"]
 
 [project.scripts]
 autoapply = "autoapply.cli:main"

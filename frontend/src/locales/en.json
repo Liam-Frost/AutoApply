@@ -1,4 +1,18 @@
 {
+  "recovery": {
+    "next": "Next check · {time}",
+    "pause": "Cancel wait",
+    "remind": "Remind me in an hour",
+    "continue": "Resume application",
+    "approved": "Draft approved",
+    "unapproved": "No approved draft",
+    "backend": "Browser · {name}",
+    "later": "Next browser · {name}",
+    "unknown": "Deadline or time zone unknown",
+    "help": "Open posting for help",
+    "updated": "Recovery updated",
+    "detail": "View recovery"
+  },
   "time": {
     "today": "Today {time}",
     "yesterday": "Yesterday {time}",
@@ -2527,6 +2541,20 @@
     "noMatch": "No matching contacts"
   },
   "remote": {
+    "phase": {
+      "waiting": "Agent paused. Open the original window.",
+      "show": "Opening the original window…",
+      "shown": "If the window is behind others, select Chrome on the taskbar.",
+      "unavailable": "Could not show the original window. Try again.",
+      "finish": "Returning control and checking the result…"
+    },
+    "takeControl": "Take over verification",
+    "updated": "Handoff status refreshed",
+    "onlyVerify": "Only complete verification. Do not submit or reload the form. Return here to check the result.",
+    "showChrome": "Open native Chrome",
+    "checkResult": "End handoff and check result",
+    "refreshStatus": "Refresh handoff status",
+    "noNative": "Native window unavailable. Refresh checks status without reloading the form.",
     "window": "Window",
     "remoteWindow": "Remote window",
     "back": "Back",
@@ -2877,7 +2905,33 @@
       "coverLetter": "cover letter",
       "handOver": "After approval: the agent stops at the last step and you submit",
       "agentSubmits": "After approval: the agent submits"
-    }
+    },
+    "pdfUpload": "Upload redacted copy",
+    "pdfSkip": "Skip attachment",
+    "pdfOther": "Choose another document",
+    "pdfRedact": "Redact region",
+    "pdfPreview": "Document excerpt for review",
+    "pdfChoose": "Choose an action",
+    "pdfRemember": "Remember for this site, document version and field list",
+    "pdfKeep": "Keep this region visible",
+    "pdfReviewQuestion": "Redact {field} on page {page}?",
+    "pdfUploadQuestion": "Provide {file} with these fields removed: {fields}?",
+    "pdfFormat": "This form requires a searchable or signed document.",
+    "pdfUnchecked": "Pages needing review: {pages}.",
+    "pdfMissing": "Fields not located: {fields}.",
+    "pdfFields": {
+      "student_id": "student ID",
+      "birthdate": "birthdate",
+      "attendance_years": "years of attendance",
+      "graduation_date": "graduation date",
+      "image": "embedded image"
+    },
+    "pdfConfirmAbsent": "I checked the original: the unlocated fields are absent. Prepare the copy.",
+    "pdfCheckOriginal": "Check the original {file} for these unlocated fields: {fields}.",
+    "pdfUnreviewable": "A redacted copy of {file} cannot be prepared yet.",
+    "pdfPendingReview": "PDF attachment review",
+    "pdfReviewHow": "Check the document, then choose an action on its row.",
+    "pdfRetryWhen": "Run the check again after replacing the document."
   },
   "journal": {
     "title": "Agent activity",

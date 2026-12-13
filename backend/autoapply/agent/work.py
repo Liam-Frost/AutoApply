@@ -23,11 +23,14 @@ from ..say import say as T
 
 import json
 import logging
+import re
+from contextvars import ContextVar
+from sqlalchemy import text
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from .. import config, db, lifecycle, messages, notify
+from .. import config, db, lifecycle, messages, notify, verification_recovery as recovery
 from ..models import SENT, UNKNOWN, Application, Draft, Job, now
 from . import brief, run
 
@@ -157,11 +160,15 @@ def policy_from_before() -> str | None:
 
 
 def mode_for(app_status: str, draft: Draft | None, company: str = "") -> str:
-    if app_status == UNKNOWN:
+    if app_status == UNKNOWN or (draft and ((draft.schema or {}).get("submission_authorization") or {}).get("pressed")):
         return "verify"
+    if draft and (draft.schema or {}).get("rebuild_required"):
+        return "prepare"
     if draft is not None and draft.review_status == "approved":
         # their approval is of the record; who presses the last button stays as they set it
         return "hand_over" if policy(company) == "hand_over" else "send"
+    if draft and draft.review_status == "pending" and (draft.schema or {}).get("review_required"):
+        return "prepare"
     return MODE_OF_POLICY[policy(company)]
 
 
@@ -205,11 +212,57 @@ def _shown(v: Any) -> str:
 
 
 # --- one application, once ---------------------------------------------------------------------------------------------
+_initial_draft = ContextVar("initial_draft", default=None)
+
+
+class DraftChanged(Exception):
+    """A running task no longer owns the record it read."""
+
+
+def legacy_permission(question):
+    """Recognize old internal prompts. New form labels come directly from browser controls."""
+    q = " ".join(str(question).casefold().split())
+    return submission_question(q) or bool(re.search(
+        r"(?:审核|审阅|批准|同意|允许|授权).{0,240}(?:简历|草稿|草案|提交申请|申请提交|现在提交)"
+        r"|(?:简历|草稿|草案).{0,160}(?:审核|审阅|批准).{0,80}提交"
+        r"|\b(?:approve|approved|reviewed|authorize|permission to)\b.{0,200}\b(?:resum[eé]|résumé|draft|submit|submission|application)\b",
+        q))
+
+
+def submission_question(question):
+    return re.fullmatch(r"(?:[\w .&-]{1,60}[：:]\s*)?(?:申请表(?:和遮盖版成绩单)?都?已准备好[，,]\s*)?"
+                        r"(?:现在可以提交吗|现在是否可以提交|是否同意现在提交|(?:can|may|should) I submit (?:the application )?now)[?？]?",
+                        question.strip(), re.I) is not None
+
+
+def _draft_token(app):
+    latest = app.drafts[-1] if app.drafts else None
+    return (app.id, latest.id, latest.review_status) if latest else (app.id, None, None)
+
+
 def work(job_id: int, *, task_id: int | None = None, instructions: str = "", page: Any = None) -> dict[str, Any]:
+    token = _initial_draft.set(None)
+    ctx = {}
+    previous = recovery.current.set(ctx)
+    try:
+        return _work(job_id, task_id=task_id, instructions=instructions, page=page)
+    except DraftChanged:
+        return {"skipped": "the applicant changed the draft while the task was running"}
+    finally:
+        try:
+            if ctx.get("phase") in ("running", "handoff"):
+                recovery.remember("unknown" if ctx.get("intent") or ctx.get("exposed") else "paused")
+        finally:
+            _initial_draft.reset(token)
+            recovery.current.reset(previous)
+            recovery.notify_result(ctx)
+
+
+def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> dict[str, Any]:
     """Run the agent on the application for this posting, and settle what came of it. Returns the task's result.
     ``instructions``: what the applicant said when they asked for this application; kept for every run of it."""
-    from sqlalchemy import text
     from .. import browser, careers, careers_review
+    from ..models import Task
 
     with db.session() as s:
         # Reserve the application and mark any possible peers in the same writer transaction.
@@ -241,7 +294,15 @@ def work(job_id: int, *, task_id: int | None = None, instructions: str = "", pag
             # not - not a task that was still in the queue when they decided.
             return {"skipped": "the applicant is not applying for this one"}
         draft = app.drafts[-1] if app.drafts else None
+        task = s.get(Task, task_id) if task_id else None
+        expected = (task.payload or {}).get("approved_draft") if task else None
+        if expected and (not draft or draft.id != expected or draft.review_status != "approved"):
+            return {"skipped": "the approved version is no longer current"}
+        _initial_draft.set(_draft_token(app))
         mode = mode_for(app.status, draft, job.company)
+        if not recovery.claim(s, app, task, mode):
+            return {"skipped": "recovery is not due or has been superseded"}
+        ctx = recovery.current.get()
         email_delivery = job.channel == "email" and mode != "verify"
         if email_delivery:
             instructions = ("This posting is applied to by e-mail: write the mail and hand it over with email_application (see the manual). " + instructions)
@@ -259,6 +320,10 @@ def work(job_id: int, *, task_id: int | None = None, instructions: str = "", pag
                                                              f"Found on {job.source} as posting {job.source_id}" if job.source_id and (job.channel or job.ats) else "",
                                                              f"How it is applied for: {job.channel}" if job.channel else "") if x))
     folder, site = folder_of(app_id), brief.site_key(posting.url)
+    ctx["prior"] = mode == "verify" or recovery.history(folder, ctx.get("settled")) or bool(draft and draft.schema.get("prior_submission"))
+    if ctx["prior"] and ctx.get("pinned"):
+        recovery.remember("unknown")
+        return {"status": UNKNOWN}
     from .. import tasks
 
     heard = run.said_so_far(folder)      # (counted before their words are read for the brief: one said in between is heard twice, never missed)
@@ -273,13 +338,20 @@ def work(job_id: int, *, task_id: int | None = None, instructions: str = "", pag
         return _budget_used(app_id, title, folder)
     applicant = brief.applicant_on_file(channel)
     _own_letter(applicant, job_id)
-    for name, (path, note) in run.made_files(folder).items():      # what earlier runs of this application put together
-        applicant.files.setdefault(name, path)
-        applicant.file_notes.setdefault(name, note)
     if mode != "verify":
         told = _resume(applicant, about_job, base)
+        from . import approval
+        if mode == "auto" and approval.review_required(job_id, base):
+            mode = "prepare"
         if told:
             answers["(the résumé for this application)"] = told
+    for name, (path, note) in run.made_files(folder, applicant.files).items():
+        applicant.files.setdefault(name, path)
+        applicant.file_notes.setdefault(name, note)
+    from .pdf_redaction import restored
+    for name, (path, scope) in restored(folder, applicant.files).items():
+        applicant.files[name] = path
+        applicant.file_notes[name] = f"Verified image PDF for this application. Removed: {scope}."
     checkpoint = None
     if task_id is not None:
         from ..models import Task
@@ -329,18 +401,39 @@ def work(job_id: int, *, task_id: int | None = None, instructions: str = "", pag
 
     # (the window: the applicant's when the last press is theirs; otherwise hidden, or shown while the agent works if they set so)
     # ... or because the last run stopped at something the applicant has to do in the window (a CAPTCHA)
-    wanted = (folder / run.WINDOW).exists()
+    wanted = (folder / run.WINDOW).exists() and not ctx.get("pinned")
     kept = page is not None      # (the window of the run before this one, kept open for the approval: it goes on in it)
     import contextlib
 
-    opened = contextlib.nullcontext(page) if kept else browser.open_page(site, headless=mode != "hand_over" and not wanted and not db.get_setting("agent.show_window"), url=posting.url)
-    with opened as page:
+    # A pinned check runs in a real background Chrome. A manual Playwright run still needs a window.
+    pinned = bool(ctx.get("pinned"))
+    background = (pinned and ctx.get("scheduled")) or (mode != "hand_over" and not wanted and not db.get_setting("agent.show_window"))
+    opened = contextlib.nullcontext(page) if kept else browser.open_page(
+        site, headless=background, url=posting.url, native_profile_only=pinned)
+    from .. import browser_policy
+    from ..errors import SiteDown
+    with contextlib.ExitStack() as stack:
+        if pinned and not kept:
+            stack.enter_context(browser_policy.task_backend("nodriver"))
+        try:
+            page = stack.enter_context(opened)
+        except Exception:
+            if not ctx.get("pinned") or kept:
+                raise
+            ctx["unavailable"] = True
+            return recovery.finish() or {"skipped": "browser unavailable"}
         if not kept:
             (folder / run.WINDOW).unlink(missing_ok=True)
         used = browser.in_use()[0]
-        result = run.apply(page, posting, applicant, folder, mode=mode, answers=answers or None, job_id=job_id, record=record, budget=left, on_hand=handed, heard=heard, on_checkpoint=checkpoint, email_delivery=email_delivery,
-                           card=card, changed_browser=changed, mail_out=mail_out)
-        if changed and result.outcome not in ("other_browser", "cannot", "gone"):
+        ctx["backend"] = used
+        try:
+            result = run.apply(page, posting, applicant, folder, mode=mode, answers=answers or None, job_id=job_id, record=record, budget=left, on_hand=handed, heard=heard, on_checkpoint=checkpoint, email_delivery=email_delivery,
+                               card=card, changed_browser=changed, mail_out=mail_out)
+        except SiteDown:
+            if not ctx.get("network") or mode == "verify":
+                raise
+            return recovery.finish()
+        if changed and not ctx.get("pinned") and not recovery.evidence(ctx.get("diagnostic", {}))[0] and result.outcome not in ("other_browser", "cannot", "gone"):
             # The other browser was refused and this one was not: the site's work moves to this browser - before its
             # sign-in is saved, so that what was signed in to here is kept (and not held back as "the other browser's").
             # Whatever else this run came to: one that was cut off (the model's service failed, its time ran out)
@@ -349,9 +442,14 @@ def work(job_id: int, *, task_id: int | None = None, instructions: str = "", pag
 
             browser_policy.remember(site, used)
         try:      # what the agent signed in to, or registered, is there for the next run on this site
-            browser.save_state(site, page.context)
+            if not ctx.get("pinned"):
+                browser.save_state(site, page.context)
         except Exception as e:  # noqa: BLE001 - the window is gone (the applicant closed it): the run's outcome stands
             log.info("the session of %s was not kept after the run (%s)", site, type(e).__name__)
+        if result.outcome != "submitted" and not _was_sending(folder, began):
+            with db.session() as session:
+                if _draft_token(session.get(Application, app_id)) != _initial_draft.get():
+                    raise DraftChanged
         settled = _after(app_id, job_id, title, site, mode, result, folder, began, changed, used)
         if _same_form(app_id):
             return {"status": "same_posting", "steps": result.steps}
@@ -369,9 +467,20 @@ def _after(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
 
     notify.close_todos("submit", f"application:{app_id}")      # the window is done with: the card that pointed at it has nothing left to point at
     _spent(folder, result)
+    ctx = recovery.current.get()
+    if ctx and result.outcome != "submitted":
+        interrupted = recovery.finish()
+        if interrupted:
+            return interrupted
+        if ctx.get("generation"):
+            if ctx.get("pinned") and (ctx.get("intent") or ctx.get("exposed")):
+                recovery.remember("unknown")
+                return {"status": UNKNOWN}
+            recovery.remember("idle", intent=False)
     for kind in ("code", "confirm"):      # (a card the run was still waiting on when it ended has nothing left to answer)
         notify.close_todos(kind, f"application:{app_id}:{kind}")
-    if result.outcome == "other_browser" and (_legacy_form(job_id) or not _was_sending(folder, began)):
+    if result.outcome == "other_browser" and not _handoff_risk(folder) and (
+            _legacy_form(job_id) or not _was_sending(folder, began)):
         # the agent found this browser refused: the application is taken up again in the other one, now
         to = str(result.record.get("browser") or "")
         tasks.enqueue("apply", ref=f"job:{job_id}", payload={"job_id": job_id, "browser_backend": to, "_changed_browser": True}, priority=20, dedupe=False)
@@ -592,26 +701,38 @@ def rows_of(record: dict[str, Any], files: dict[str, str]) -> tuple[list[dict[st
                for n, a in enumerate(record.get("answers") or [], 1) if str(a.get("question", "")).strip()
                and not (a.get("entered") in ("", None, []) and " ".join(str(a.get("question", "")).split()).lower() in asked)]
     open_ = [row(n, q["question"][:400], "", q.get("why", "")[:400], "low", "unresolved", options=list(q.get("options") or []), type="select" if q.get("options") else "text",
-                 about=q.get("about", "applicant"), suggested=str(q.get("suggest") or "")) for n, q in enumerate(record.get("asked") or [], 1)]
+                 about=q.get("about", "applicant"), suggested=str(q.get("suggest") or ""),
+                 **({"pdf": q["pdf"]} if q.get("pdf") else {})) for n, q in enumerate(record.get("asked") or [], 1)]
     mats = [{"slot": str(f.get("field", ""))[:200], "label": str(f.get("field", ""))[:200], "name": str(f.get("file", "")), "path": files.get(str(f.get("file", "")), ""), "kind": "file"}
             for f in record.get("files") or []]
     return answers + open_, open_, mats
 
 
-def keep_record(app_id: int, record: dict[str, Any], files: dict[str, str], url: str) -> int:
+def keep_record(app_id: int, record: dict[str, Any], files: dict[str, str], url: str, *, status: str = "", reason: str = "") -> int:
     """The agent's record as a new pending draft of this application. Every version before it is superseded - the
     approved ones too: an application has one record that stands, the latest. (Only the pending ones were, so an
     application approved three times over stood in the list of records three times, each "approved, queued".)"""
+    files = dict(files)
+    snapshots = folder_of(app_id) / run.UPLOADS
+    for item in record.get("material_snapshots") or []:
+        relative = item.get("upload")
+        if relative:
+            local = (snapshots / relative).resolve()
+            if local.is_relative_to(snapshots.resolve()) and local.is_file():
+                files[item["name"]] = str(local)
     answers, open_, mats = rows_of(record, files)
     notes = [str(record.get("summary", ""))[:3000]] + [str(x)[:600] for x in record.get("open") or []]      # the agent's own words: how it ended, and what it left open
     with db.session() as s:
         from ..models import Document
 
+        s.execute(text("BEGIN IMMEDIATE"))
+        app = s.get(Application, app_id)
+        if _initial_draft.get() is not None and _draft_token(app) != _initial_draft.get():
+            raise DraftChanged
         for m in mats:      # the file as a document of the library, where it is one: the record's page links to it
             doc = s.query(Document).filter_by(path=m["path"]).order_by(Document.id.desc()).first() if m.get("path") else None
             if doc is not None:
                 m["document_id"] = doc.id
-        app = s.get(Application, app_id)
         version, kept = 1, {}
         for old in app.drafts:
             version = max(version, old.version + 1)
@@ -621,7 +742,13 @@ def keep_record(app_id: int, record: dict[str, Any], files: dict[str, str], url:
                 old.review_status = "superseded"
         d = Draft(application_id=app_id, version=version, review_status="pending", answers=answers, unresolved=open_, materials=mats, notes=[n for n in notes if n.strip()], plan=[],
                   schema={"ats": "agent", "tenant": urlparse(url).netloc.lower(), "url": url, "source": "agent", "pages": [], "questions": [], "extra": {"agent": True, **kept}})
+        if record.get("mode") in ("prepare", "send") or (app.drafts and (
+                app.drafts[-1].schema.get("review_required") or app.drafts[-1].schema.get("submission_authorization"))):
+            d.schema = {**d.schema, "review_required": True}
         s.add(d)
+        if status:
+            lifecycle.move(app, status, source="run")
+            app.last_event = reason
         s.flush()
         return d.id
 
@@ -640,8 +767,15 @@ def settle(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
         pass
     if result.outcome == "submitted":
         conf = rec.get("confirmation") or {}
+        ctx = recovery.current.get()
+        if ctx and ctx.get("generation") and not recovery.matches(conf, rec.get("url"), job_id):
+            recovery.remember("unknown")
+            return {"status": UNKNOWN}
         with db.session() as s:
+            s.execute(text("BEGIN IMMEDIATE"))
             app = s.get(Application, app_id)
+            if app.status in SENT:
+                return {"already_applied": True}
             lifecycle.move(app, "submitted", source="run", at=now(), evidence={"url": conf.get("url", ""), "text": str(conf.get("words", ""))[:600], "ties_to_posting": str(conf.get("ties_to_posting", ""))[:300],
                                                                     "read_by": "agent", "folder": str(folder),
                                                                     **({"material_snapshots": rec["material_snapshots"]} if "material_snapshots" in rec else {}),
@@ -656,7 +790,7 @@ def settle(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
         # the run said it was about to send, and did not say what came of it: the application may be out
         from .. import tasks
 
-        if mode != "verify" and _legacy_form(job_id) and _unanswered(folder) < PRESSES:
+        if mode not in ("verify", "send") and not _handoff_risk(folder) and _legacy_form(job_id) and _unanswered(folder) < PRESSES:
             # A form. A press that brought no answer is far more often a press the site did not take (a browser it does
             # not trust, a session that ran out) than an application that went out unseen - and a site says so when
             # the same account applies twice. It is taken up again: the next run looks, and sends it again when
@@ -689,6 +823,20 @@ def settle(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
         raise NeedsHuman(why, kind="mailbox", waits_for="config:gmail")
     if result.outcome == "material_pending":
         return {"status": "waiting_material", "material_task": int(rec["material_task"])}
+    if mode == "send" and result.outcome in ("ready", "needs_you") and not rec.get("asked") and not result.need:
+        # A model stopping for permission cannot mint a new draft from an already approved one.
+        with db.session() as session:
+            session.execute(text("BEGIN IMMEDIATE"))
+            app = session.get(Application, app_id)
+            if _initial_draft.get() and _draft_token(app) != _initial_draft.get():
+                raise DraftChanged
+            if app.drafts and app.drafts[-1].review_status == "approved" and (app.drafts[-1].schema or {}).get("submission_authorization"):
+                latest = app.drafts[-1]
+                if rec.get("review_change"):
+                    latest.schema = {**latest.schema, "rebuild_required": True}
+                lifecycle.move(app, "drifted" if rec.get("review_change") else "approved", source="run")
+                app.last_event = str(rec.get("summary") or "")[:500]
+                return {"status": app.status, "draft_id": latest.id}
     if result.outcome == "needs_you" and result.need.get("kind") == "window":
         (folder / run.WINDOW).write_text("1", encoding="utf-8")      # the next run of this application opens where the applicant can see it
     if result.outcome == "needs_you" and result.need and not rec.get("asked"):
@@ -709,20 +857,12 @@ def settle(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
             (email_delivery and urlparse(_last_url(folder)).hostname in ("mail.google.com", "accounts.google.com"))):
         why = (T("server.agent.work.thisPostingIsApplied") if email_delivery
                else str(rec.get("summary") or T("server.agent.work.pleaseCheckTheCurrent")))
-        draft_id = keep_record(app_id, rec, files, rec.get("url") or "")
-        with db.session() as session:
-            app = session.get(Application, app_id)
-            lifecycle.move(app, "needs_input", source="run")
-            app.last_event = why
+        draft_id = keep_record(app_id, rec, files, rec.get("url") or "", status="needs_input", reason=why)
         notify.add_todo("answer", title, body=why, ref=f"draft:{draft_id}", payload={"draft_id": draft_id, "review": True})
         return {"status": "needs_input", "draft_id": draft_id}
     if result.outcome == "ready" or (result.outcome == "needs_you" and rec.get("asked")):
-        draft_id = keep_record(app_id, rec, files, rec.get("url") or "")
         open_n = len(rec.get("asked") or [])
-        with db.session() as s:
-            app = s.get(Application, app_id)
-            lifecycle.move(app, "needs_input" if open_n else "draft_ready", source="run")
-            app.last_event = ""
+        draft_id = keep_record(app_id, rec, files, rec.get("url") or "", status="needs_input" if open_n else "draft_ready")
         notify.close_todos("answer", f"draft:{draft_id}")
         if open_n:
             qs = "\n".join("· " + str(q["question"])[:120] for q in (rec.get("asked") or [])[:6])
@@ -919,6 +1059,24 @@ def _unanswered(folder: Path, add: int = 0) -> int:
     return n
 
 
+def _handoff_risk(folder: Path, *, through_checks: bool = False) -> bool:
+    journal = folder / "journal.jsonl"
+    if not journal.exists():
+        return False
+    for line in reversed(journal.read_text(encoding="utf-8").splitlines()):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if event.get("kind") == "run":
+            if through_checks and event.get("mode") in ("verify", "status"):
+                continue
+            break
+        if event.get("kind") == "verification_handoff" and (event.get("pressed") or event.get("state") == "native_control"):
+            return True
+    return False
+
+
 def _was_sending(folder: Path, began: Any, *, recovering: bool = False) -> bool:
     """Did this run write that it was about to send the application, and nothing after it that settles whether it
     went out? A report settles it when it brings the confirmation, or says what shows that nothing was sent
@@ -939,7 +1097,7 @@ def _was_sending(folder: Path, began: Any, *, recovering: bool = False) -> bool:
             sending = True
         elif e.get("kind") == "report" and ((e.get("outcome") == "submitted" and not recovering) or str(e.get("not_sent") or "").strip()):
             sending = False
-    return sending
+    return sending or _handoff_risk(folder)
 
 
 def _last_url(folder: Path) -> str:
@@ -958,8 +1116,13 @@ def _last_url(folder: Path) -> str:
 def _verified(app_id: int, job_id: int, title: str, result: run.Result) -> dict[str, Any]:
     """A run that only looked whether the application had gone out."""
     if result.outcome == "ready":      # it is not out: the site shows it as not sent. It may be worked again.
+        if _handoff_risk(folder_of(app_id), through_checks=True):
+            return {"status": UNKNOWN, "note": str(result.record.get("summary") or result.stopped)[:400]}
         with db.session() as s:
             app = s.get(Application, app_id)
+            if app.drafts and (app.drafts[-1].schema.get("prior_submission") or
+                               app.drafts[-1].schema.get("submission_authorization", {}).get("pressed")):
+                return {"status": UNKNOWN, "note": str(result.record.get("summary") or result.stopped)[:400]}
             lifecycle.move(app, "approved" if any(d.review_status == "approved" for d in app.drafts) else "draft_ready", source="run", not_sent=True, note=T("server.agent.work.theSiteShowsThis"))
         notify.close_todos("failed", f"application:{app_id}")
         from .. import tasks

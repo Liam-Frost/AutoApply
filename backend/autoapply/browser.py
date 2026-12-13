@@ -364,7 +364,7 @@ def _out_of_the_way(for_person: bool, place: _Place) -> bool:
     return not for_person and not place.headless and not place.env and not place.pictures and not os.environ.get("AUTOAPPLY_WINDOWS_IN_FRONT")
 
 
-def _window(page: Any, state: str | None) -> None:
+def _window(page: Any, state: str | None) -> bool:
     """A window of the automated browser: put away ("minimized") or in front of the person ("shown"); every page of a
     window that is put away is told it is the focused one, so that it goes on drawing (see nodriver_backend.AWAKE_ARGS).
     ``state`` None: only that."""
@@ -379,20 +379,24 @@ def _window(page: Any, state: str | None) -> None:
             cdp.send("Browser.setWindowBounds", {"windowId": window, "bounds": {"windowState": "minimized" if state == "minimized" else "maximized"}})
             if state == "shown":
                 page.bring_to_front()
+        return True
     except Exception as e:  # noqa: BLE001 - where the window stands never fails the work in it
         logging.getLogger("autoapply.browser").info("the window could not be %s (%s)", state or "kept awake", type(e).__name__)
+        return False
 
 
-def show_window(page: Any) -> None:
+def show_window(page: Any) -> bool:
     """Put the window in front of the person: something in it is theirs to do (a check to pass, the last press). A
     window that was opened out of the way would otherwise stay minimized while they are asked to use it."""
     if hasattr(page, "set_window"):          # the ordinary browser
         try:
             page.set_window("shown")
+            return True
         except Exception as e:  # noqa: BLE001
             logging.getLogger("autoapply.browser").info("the window could not be shown (%s)", type(e).__name__)
+            return False
     else:
-        _window(page, "shown")
+        return _window(page, "shown")
 
 
 _env_lock = threading.RLock()
@@ -460,7 +464,8 @@ def idle(page: Any, seconds: float) -> None:
 
 @contextmanager
 def open_page(tenant_key: str | None = None, *, headless: bool = True, downloads: Path | None = None,
-              url: str = "", operation: str = "apply", backend: str | None = None, public_only: bool = False,
+              url: str = "", operation: str = "apply", backend: str | None = None, native_profile_only: bool = False,
+              public_only: bool = False,
               _public_routes: Callable[[BrowserContext], None] | None = None) -> Iterator[Page]:
     """Yield a page in a fresh context, restoring the tenant's saved session if any.
 
@@ -500,7 +505,9 @@ def open_page(tenant_key: str | None = None, *, headless: bool = True, downloads
             raise RuntimeError("Authenticated proxy support is not yet available for nodriver")
         profile = _native_profile(tenant_key) if tenant_key else None
         with nodriver_backend.profile_lock(profile):
-            state = with_identities(load_state(tenant_key) if tenant_key else None, tenant_key, "nodriver")
+            # A verification recovery must not import storage from the browser that was challenged.
+            state = None if native_profile_only else with_identities(
+                load_state(tenant_key) if tenant_key else None, tenant_key, "nodriver")
             with _window_place(for_person, headless, tenant_key, url, operation, needs_window=not headless) as place:
                 if place.pictures:
                     raise RuntimeError(T("server.browser.thisSiteHasTo"))
@@ -568,6 +575,8 @@ def open_page(tenant_key: str | None = None, *, headless: bool = True, downloads
                 remote.announce(window)
             before, _now.backend = getattr(_now, "backend", None), "playwright"
             seen, _now.visible = getattr(_now, "visible", False), not headless or bool(shown_remotely)
+            ctx._native_handoff = os.name == "nt" and on_this_screen
+            ctx._native_shown = ctx._native_handoff and not away
             try:
                 yield page
             finally:

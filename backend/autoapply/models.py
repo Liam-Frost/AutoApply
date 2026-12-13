@@ -167,6 +167,15 @@ class Application(Base):
     drafts: Mapped[list["Draft"]] = relationship(back_populates="application", order_by="Draft.version")
 
 
+class VerificationRecovery(Base):
+    __tablename__ = "verification_recovery"
+
+    application_id: Mapped[int] = mapped_column(ForeignKey("applications.id"), primary_key=True)
+    generation: Mapped[int] = mapped_column(Integer, default=0)
+    phase: Mapped[str] = mapped_column(String)
+    state: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+
 class RecruitmentRound(Base):
     """A confirmed or historically evidenced hiring activity with a stable identity."""
     __tablename__ = "recruitment_rounds"

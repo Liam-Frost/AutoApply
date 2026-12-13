@@ -170,7 +170,7 @@ def test_guard_rechecks_each_action_and_email_when_state_changes_after_checkpoin
         s.add(j)
         s.flush()
         jid = j.id
-    desk = Desk(tmp_path, SimpleNamespace(files={}), site="demo", mode="auto", job_id=jid)
+    desk = Desk(tmp_path, SimpleNamespace(files={}, page=SimpleNamespace()), site="demo", mode="auto", job_id=jid)
     desk.target = url
     actions_done = []
 
