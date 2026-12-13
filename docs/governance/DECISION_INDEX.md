@@ -25,6 +25,21 @@ A derived view of every decision log and ADR. The source column says where the f
 | D-20261213-outcome-revision | 2026-12-13 | B | active | agent | false | 复核令牌保护已显示的决定 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
 | D-20261213-rejection-scope | 2026-12-13 | C | active | human | true | 如何区分申请被拒、单轮未通过与其他招聘结果 | docs/decisions/log.md |
 | D-20261213-remind-interval | 2026-12-13 | B | active | human | true | 验证恢复的稍后提醒可配置 | docs/decisions/log.md |
+| D-20261213-rr-empty-folder-not-graced | 2026-12-13 | B | active | agent | false | “最近一小时内写入过的不清理”用到没有 index.html 的目录时，空目录除外：空目录仍然立即删除 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-rr-failed-build-removed | 2026-12-13 | B | active | agent | false | 本地构建脚本在复制或装依赖失败（含被中断）时删掉它自己建的版本目录，再原样抛出错误 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-rr-fresh-copy-grace | 2026-12-13 | B | active | agent | true | 版本副本清理：目录在最近一小时内被写入过的可用副本不删，不论名额是否已满 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-rr-grace-accepted | 2026-12-13 | C | active | human | true | 认可“最近一小时内写入过的副本不清理”作为对 Contract 范围第 3 条“最多留三份”的例外，并把它同样用到没有 frontend/dist/index.html 的目录上 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-rr-hardlink-check | 2026-12-13 | B | active | agent | false | 硬链接检查的口径：看 site-packages 里前 2000 个文件（不含 .dist-info），九成以上链接数大于 1 算生效；脚本无条件设置 UV_CACHE_DIR 和 UV_LINK_MODE | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-rr-in-use-kept-without-ui | 2026-12-13 | B | active | agent | false | 在用的副本即使没有 frontend/dist/index.html 也保留，并计入三份 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-rr-in-use-snapshot | 2026-12-13 | B | active | agent | false | “在用”的集合在 after_start 开头取，早于结清切换状态 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-rr-own-decision-log | 2026-12-13 | C | active | human | true | 本轮的决定记在本文件并随 PR 提交；执行期原先记在 2026-12-13-file-management/decisions.md 的十条已移到这里 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-rr-q1-deferred | 2026-12-13 | C | active | human | true | Contract 的未决问题 Q1：本轮不改启动器，让本地构建的切换更新 previous 这件事推到 2026-12-13-file-management 那一轮；在此之前，本地构建场景下“回退一步”不作保证 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-rr-q1-not-raised | 2026-12-13 | B | active | agent | false | 在用的副本达到三份、上一个本地构建因此被删时，按“不改启动器”处理，没有就 Contract 的未决问题 Q1 停下来问 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-rr-stage-dist-first | 2026-12-13 | B | active | agent | false | 本地构建脚本先复制 frontend/dist，再复制其余目录 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-rr-sweep-errors-logged | 2026-12-13 | B | active | agent | false | 清理中任何未预料的异常都吞掉，只记日志，不影响启动 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-rr-tie-break-by-name | 2026-12-13 | B | active | agent | false | 两份副本修改时间相同时，按目录名倒序决定去留 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-rr-unreadable-marker | 2026-12-13 | B | active | agent | false | 托盘标记文件存在但读不出来时，这次启动不清理任何版本副本 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-rr-unusable-not-counted | 2026-12-13 | B | active | agent | false | 版本副本清理：没有 frontend/dist/index.html 的目录不占三份的名额，不在用就删；删一份副本时先删这个文件再删目录 | docs/iterations/2026-12-13-release-retention/decisions.md |
 | D-20261213-supplement-preparation | 2026-12-13 | B | active | agent | false | 补件生成与交接如何保留版本？ | docs/iterations/2026-12-13-application-supplements/decisions.md |
 | D-20261213-supplement-sources | 2026-12-13 | B | active | agent | false | 如何限定生成、选件和识别？ | docs/iterations/2026-12-13-application-supplements/decisions.md |
 | D-20261213-supplement-state | 2026-12-13 | B | active | agent | false | 如何判断交接中断和恢复？ | docs/iterations/2026-12-13-application-supplements/decisions.md |
