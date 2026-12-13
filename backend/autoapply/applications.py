@@ -20,6 +20,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import func, text
+
 from . import db, humanize, i18n, lifecycle, messages, recruitment
 from .discover import company_name
 from .models import SENT, UNKNOWN, Application, ApplicationEvent, Draft, Job, MailEvent, Run, Task, Todo, now
@@ -236,7 +238,13 @@ def context(s: Any, *, dates: bool = True) -> dict[str, Any]:
             nxt = {}
     from . import clock
 
-    return {"cards": cards, "work": work, "drafts": drafts, "next": nxt, "recruitment": recruitment.context(s), "at": clock.now(), "zone": clock.zone_name()}
+    from .models import SupplementSheet
+    supplements = dict(s.query(SupplementSheet.application_id, SupplementSheet.phase).filter(SupplementSheet.phase != "returned").all())
+    reviews = dict(s.query(MailEvent.application_id, func.count(MailEvent.id)).filter(
+        MailEvent.application_id.isnot(None), MailEvent.recruitment_signal["disposition"].as_string() == "review",
+    ).group_by(MailEvent.application_id).all())
+    return {"supplements": supplements, "cards": cards, "work": work, "drafts": drafts, "next": nxt, "recruitment": recruitment.context(s),
+            "reviews": reviews, "at": clock.now(), "zone": clock.zone_name()}
 
 
 def _iso(d: datetime | None) -> str | None:
@@ -269,11 +277,15 @@ def _row(a: Application, ctx: dict[str, Any] | None = None) -> dict[str, Any]:
     # (the company as it is shown everywhere else: without the fields of the posting some sources glue to it)
     from . import material_plans
 
-    return {"id": a.id, "job_id": j.id, "material_revision": material_plans.job_revision(j), "company": company_name(j.company), "title": j.title, "location": j.location, "apply_url": j.apply_url,
+    phase = ctx.get("supplements", {}).get(a.id, "")
+    if phase == "waiting" and a.status == "needs_input":
+        st = {**st, "stage_label": T("server.supplements.title")}
+        todo, why = "", ""
+    return {"supplements": phase, "id": a.id, "job_id": j.id, "material_revision": material_plans.job_revision(j), "company": company_name(j.company), "title": j.title, "location": j.location, "apply_url": j.apply_url,
             "status": a.status, "status_label": humanize.APP_STATUS.get(a.status, a.status), **st,
             "lifecycle": lifecycle_status, "lifecycle_reason": a.recruitment_end_reason,
             "automation_status": None if a.status in SENT or a.status in ENDED else a.status,
-            "recruitment": rounds,
+            "recruitment": rounds, "pending_recruitment_count": ctx.get("reviews", {}).get(a.id, 0),
             "submitted_at": _iso(a.submitted_at), "created_at": _iso(a.created_at), "updated_at": _iso(a.updated_at),
             "last_event": explained(a.last_event)["message"] if a.last_event else "", "latest": latest(a.last_event) if a.last_event else "",
             "sent": a.status in SENT, "unknown": a.status == UNKNOWN,
@@ -455,6 +467,7 @@ def submitted_material(app: Application, index: int) -> Path | None:
 
 
 def detail(application_id: int) -> dict[str, Any] | None:
+    from . import mail_outcomes
     with db.session() as s:
         a = s.get(Application, application_id)
         if a is None:
@@ -506,9 +519,22 @@ def detail(application_id: int) -> dict[str, Any] | None:
             ]
         out["materials_from_draft"] = used.id if used is not None and not outgoing and "material_snapshots" not in ev else None
         mails = s.query(MailEvent).filter_by(application_id=a.id).order_by(MailEvent.received_at.desc().nullslast(), MailEvent.id.desc()).all()
+
+        def review(m):
+            signal = m.recruitment_signal or {}
+            if signal.get("disposition") != "review":
+                return None
+            if mail_outcomes.is_result(m):
+                fields = mail_outcomes.review_fields(s, a, m)
+                return {"id": m.id, "reason": fields["reason"], "revision": fields["revision"]}
+            return {"id": m.id, "reason": signal.get("reason")}
+
         out["mails"] = [{"message_id": m.message_id, "received_at": _iso(m.received_at), "sender": m.sender, "subject": m.subject, "category": m.category,
-                         "event": m.event or "new", "label": messages.mail_label(m.category, m.event or "new")[1], "summary": m.summary,
-                         "round_id": m.round_id, "linked_by": m.linked_by or "", "is_evidence": m.message_id in out["evidence"]["mail_ids"]} for m in mails]
+                         "event": m.event or "new", "label": mail_outcomes.result_label(m) or messages.mail_label(m.category, m.event or "new")[1], "summary": m.summary,
+                         "round_id": m.round_id, "linked_by": m.linked_by or "", "is_evidence": m.message_id in out["evidence"]["mail_ids"],
+                         "rejection_correction": mail_outcomes.correction(s, a, m),
+                         "can_reassign_to_round": mail_outcomes.can_reassign_to_round(m),
+                         "review": review(m)} for m in mails]
         # the story of it: every change of where it stands, every time the form was worked on, every mail
         line: list[dict[str, Any]] = []
         for e in s.query(ApplicationEvent).filter_by(application_id=a.id):
@@ -551,8 +577,12 @@ def detail(application_id: int) -> dict[str, Any] | None:
         for m in mails:
             if m.message_id in round_mail_ids:
                 continue
-            line.append({"at": _iso(m.received_at), "kind": "mail", "label": messages.mail_label(m.category, m.event or "new")[1], "subject": m.subject, "message_id": m.message_id,
+            line.append({"at": _iso(m.received_at), "kind": "mail", "label": mail_outcomes.result_label(m) or messages.mail_label(m.category, m.event or "new")[1], "subject": m.subject, "message_id": m.message_id,
                          "category": m.category or "other", "event": m.event or "new", "summary": m.summary or "", "sender": m.sender or ""})
+        from .models import SupplementSheet
+        if sheet := s.get(SupplementSheet, a.id):
+            for event in sheet.events:
+                line.append({"at": event["at"], "kind": "supplement", "what": T(f"server.supplements.{event['action']}")})
         out["timeline"] = sorted(line, key=lambda x: x["at"] or "", reverse=True)
         refs = {f"application:{a.id}", f"job:{j.id}", *(f"draft:{d.id}" for d in drafts)}
         draft_ids = {d.id for d in drafts}
@@ -601,14 +631,19 @@ def _correct_record(s, a, *, status="", submitted_at=None, note=""):
         s.add(ApplicationEvent(application_id=a.id, old=was, new=was, source="user", note=note))
 
 
-def unlink_mail(application_id: int, message_id: str) -> bool:
+def unlink_mail(application_id: int, message_id: str, *, revision: str | None = None) -> bool:
     """This mail is not about this application (the applicant says). The mail goes back to "which application is this
     about?"; where the application stands is not guessed back - the applicant corrects that themselves if it was wrong."""
+    from . import mail_cases, mail_outcomes
+
     with db.session() as s:
+        s.execute(text("BEGIN IMMEDIATE"))
         m = s.query(MailEvent).filter_by(message_id=message_id, application_id=application_id).first()
         if m is None:
             return False
-        from . import mail_cases
+        a = s.get(Application, application_id)
+        if revision is not None and revision != mail_outcomes.revision(s, a, m):
+            raise NotAllowed(T("server.recruitment.reviewChanged"))
 
         # (what it taught the application's file is taken back in this same write, and its address marked as not this
         # application's - unless another of its mails came from there)
@@ -618,8 +653,8 @@ def unlink_mail(application_id: int, message_id: str) -> bool:
             signal = dict(m.recruitment_signal)
             signal.pop("reason", None)
             m.recruitment_signal = {**signal, "disposition": "unplaced"}
-        back = (m.message_id, m.subject or "", m.category, m.event or "new", m.summary or "") if m.category != "other" else None
-        a = s.get(Application, application_id)
+        placeable = m.category != "other" or mail_outcomes.is_result(m)
+        back = (m.message_id, m.subject or "", m.category, m.event or "new", m.summary or "") if placeable else None
         ev = dict(a.evidence or {})
         if message_id in (ev.get("mail_ids") or []) or ev.get("mail_id") == message_id:
             ids = [x for x in (ev.get("mail_ids") or []) if x != message_id]

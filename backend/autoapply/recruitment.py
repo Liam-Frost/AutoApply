@@ -394,6 +394,7 @@ def overview(application, data, *, at=None, applicant_zone=None):
 
 def reassign(s, row, *, event_ids=(), mail_ids=(), preparation_id=None):
     """Move selected evidence inside one application while preserving its row IDs and history."""
+    from . import mail_outcomes
     from .reminders import category_for
 
     preparation = {}
@@ -419,7 +420,7 @@ def reassign(s, row, *, event_ids=(), mail_ids=(), preparation_id=None):
         audit(s, row, "linked", source="user", before={"round_id": old_id}, after={"round_id": row.id, "event_id": item.id})
     for message_id in mail_ids:
         mail = s.query(MailEvent).filter_by(application_id=row.application_id, message_id=message_id).one_or_none()
-        if mail is None:
+        if mail is None or not mail_outcomes.can_reassign_to_round(mail):
             raise ValueError("invalid mail reference")
         old_id = mail.round_id
         if old_id != row.id:

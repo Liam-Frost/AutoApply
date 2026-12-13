@@ -156,7 +156,15 @@ def compose(application_id: int | None, *, kind: str, to: Any, subject: str, bod
         s.flush()
         oid = o.id
         review.ensure_idle(s, o)
-        review.record(s, o)
+        manifest = review.record(s, o)
+        if kind == "application" and application_id:
+            from . import supplements
+            if sheet := supplements.pending(s, application_id):
+                if sheet.phase != "queued":
+                    raise review.Conflict("material_pending")
+                items = [{**i, "evidence": "mail"} if i.get("choice") else i for i in sheet.items]
+                supplements.update(sheet, items, "prepared", "mail")
+                supplements.verify(s, s.get(Application, application_id), manifest)
         if todo_id:      # the card that asked for the reply now has one to show
             t = s.get(Todo, todo_id)
             if t is not None:

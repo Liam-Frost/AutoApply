@@ -325,3 +325,10 @@ def resume_waiting(*handled: str) -> int:
 
 
 __all__ = ["enqueue", "resume_waiting"]
+
+
+@handler("supplement")
+def _supplement(t: Task) -> dict[str, Any]:
+    from . import supplement_build
+
+    return supplement_build.generate(t)

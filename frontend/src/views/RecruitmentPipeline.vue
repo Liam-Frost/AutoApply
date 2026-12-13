@@ -2,11 +2,10 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
-import { at, dayKey } from '../calendar'
-import { asDate, clockOf, dateOf, dateTimeOf } from '../i18n/format'
+import { asDate, dateOf, dateTimeOf } from '../i18n/format'
 import { t as T } from '../i18n/catalog'
 import { ask, formErrors, run } from '../ui'
-import { actionName, eventInputs, ROUND_OUTCOMES, ROUND_STATES, ROUND_TYPES, roundName, roundState } from '../recruitment'
+import { actionName, calendarLink, eventDate, eventInputs, reviewReason, ROUND_OUTCOMES, ROUND_STATES, ROUND_TYPES, roundName, roundState } from '../recruitment'
 import FormError from '../components/FormError.vue'
 import Icon from '../components/Icon.vue'
 import Menu from '../components/Menu.vue'
@@ -17,7 +16,7 @@ import TimeZonePicker from '../components/TimeZonePicker.vue'
 import Trunc from '../components/Trunc.vue'
 
 const props = defineProps({ application: { type: Object, required: true } })
-const emit = defineEmits(['changed', 'open-mail'])
+const emit = defineEmits(['changed', 'open-mail', 'unlink-mail'])
 const router = useRouter()
 const route = useRoute()
 const rounds = computed(() => props.application.recruitment?.rounds || [])
@@ -50,11 +49,17 @@ const groups = computed(() => [
   { type: 'other', label: 'recruitment.process.other', rows: inactiveRounds.value },
 ].filter((group) => group.submission || group.rows.length))
 const terminal = computed(() => ['accepted', 'closed', 'rejected', 'withdrawn'].includes(props.application.lifecycle))
+const closedBooking = mail => terminal.value && mail.category === 'interview'
+  && ['schedule_confirmation', 'reschedule'].includes(mail.signal.kind)
+const showRound = mail => !closedBooking(mail) && (!mail.signal.scope || (mail.signal.scope === 'round' && mail.signal.outcome))
+const sourceMail = signal => props.application.mails?.find(m => m.review?.id === signal.id)
 const path = computed(() => '/applications/' + props.application.id)
 const form = ref(null)
 const closure = ref(null)
 const links = ref(null)
 const signals = ref([])
+const reviewSummaries = computed(() => new Map((props.application.mails || [])
+  .filter(m => m.review).map(m => [m.review.id, m.summary])))
 const signalError = ref(false)
 const decisions = ref({})
 const opened = ref({})
@@ -79,6 +84,15 @@ watch(path, () => {
   opened.value = {}
   loadSignals()
 }, { immediate: true })
+watch(() => props.application.mails?.map(m => m.review?.id).filter(Boolean).join(','), loadSignals)
+watch([() => route.query.review, signals], async ([target, rows]) => {
+  if (!target || !rows.length) return
+  const selected = rows.find(row => String(row.id) === target) || rows[0]
+  await nextTick()
+  const panel = document.getElementById('review-mail-' + selected.id)
+  panel?.focus({ preventScroll: true })
+  panel?.scrollIntoView({ block: 'center' })
+})
 watch(() => route.query.round, async (id) => {
   const row = roundsById.value.get(Number(id))
   if (!row) return
@@ -160,7 +174,8 @@ async function pickEvent(row, event, id) {
 
 const otherRounds = computed(() => rounds.value.filter((row) => row.id !== links.value?.row.id))
 const otherEvents = computed(() => otherRounds.value.flatMap((row) => row.events.map((event) => ({ row, event }))))
-const otherMails = computed(() => (props.application.mails || []).filter((mail) => mail.round_id !== links.value?.row.id))
+const otherMails = computed(() => (props.application.mails || []).filter((mail) =>
+  mail.can_reassign_to_round !== false && mail.round_id !== links.value?.row.id))
 const otherPreparations = computed(() => links.value?.row.preparation ? [] : otherRounds.value.filter((row) => row.preparation))
 const canMoveLinks = computed(() => otherMails.value.length || otherEvents.value.length || otherPreparations.value.length)
 const hasLinkSelection = computed(() => !!(links.value?.mailIds.length || links.value?.eventIds.length || links.value?.prepId))
@@ -225,11 +240,16 @@ function changeDecision(signal, key, value) {
 async function resolve(signal, decision) {
   const saved = suggest(signal)
   const body = { decision }
+  if (signal.signal.revision) body.revision = signal.signal.revision
+  if (decision === 'reject' && !await ask(T('recruitment.review.rejectAsk'), {
+    ok: T('recruitment.review.reject'), danger: true,
+  })) return
   if (decision === 'link') body.round_id = nullable(saved.round_id)
   if (decision === 'create') Object.assign(body, { round_number: nullable(saved.round_number), round_type: saved.round_type, round_name: saved.round_name })
   const response = await run(() => api.post(path.value + '/recruitment-signals/' + signal.id + '/resolve', body),
-    T('recruitment.saved'), null, { name: 'recruitment-signal-' + signal.id, form: 'recruitment-signal' })
-  if (response) { await loadSignals(); emit('changed') }
+    result => T(result.signal.disposition === 'associated' ? 'recruitment.review.history' : 'recruitment.saved'),
+    null, { name: 'recruitment-signal-' + signal.id, form: 'recruitment-signal' })
+  if (response || signal.signal.revision) { await loadSignals(); emit('changed') }
 }
 
 async function endRecruitment() {
@@ -237,16 +257,6 @@ async function endRecruitment() {
   if (response) { closure.value = null; emit('changed') }
 }
 
-function eventDate(event) {
-  const start = at({ start: event.start_at || event.due_at })
-  if (!Number.isFinite(start.getTime())) return ''
-  if (event.all_day) return T('calendar.allDayOn', { day: dateOf(start) })
-  const end = at({ start: event.end_at })
-  return end > start && end.toDateString() === start.toDateString()
-    ? T('time.dayAt', { day: dateOf(start), time: T('calendar.clockRange', { from: clockOf(start), to: clockOf(end) }) })
-    : dateTimeOf(start)
-}
-const calendarLink = (event) => ({ path: '/calendar', query: { date: dayKey({ start: event.start_at || event.due_at }), item: 'todo:' + event.id } })
 const visibleEvent = (row) => row.events.find((event) => !eventEnded(event) && event.status !== 'expired')
 const relatedMail = (row) => (props.application.mails || []).filter((mail) => row.mail_ids.includes(mail.message_id))
 const prepProgress = (row) => row.preparation?.progress?.total ? T('prep.hub.planDone', row.preparation.progress) : ''
@@ -450,11 +460,15 @@ function nodeIcon(row, type) {
     <p v-if="signalError" class="hint">{{ $t('recruitment.signalUnavailable') }}</p>
     <section v-if="signals.length">
       <SectionHead :title="$t('recruitment.confirmSignals')" />
-      <div v-for="signal in signals" :key="signal.id" class="recruitment-node">
+      <div v-for="signal in signals" :key="signal.id" :id="'review-mail-' + signal.id" class="recruitment-node" tabindex="-1">
+        <p>{{ reviewReason(closedBooking(signal) ? 'closed_round' : signal.signal.reason) }} {{ $t('recruitment.review.unchanged') }}</p>
         <Trunc :text="signal.subject" />
+        <p v-if="reviewSummaries.get(signal.id)" class="mail-summary">{{ reviewSummaries.get(signal.id) }}</p>
         <span v-if="signal.received_at" class="t-secondary atomic"> · {{ dateTimeOf(asDate(signal.received_at)) }}</span>
-        <Trunc v-if="signal.signal.evidence" as="p" class="t-secondary" :text="signal.signal.evidence" :lines="2" />
-        <div class="fields">
+        <p v-if="signal.signal.scope && signal.signal.evidence" class="mail-summary">{{ $t('recruitment.review.excerpt') }} · {{ signal.signal.evidence }}</p>
+        <Trunc v-else-if="signal.signal.evidence" as="p" class="t-secondary" :text="signal.signal.evidence" :lines="2" />
+        <p v-if="signal.signal.scope === 'round' && showRound(signal)" class="hint">{{ $t('recruitment.review.roundOnly') }}</p>
+        <div v-if="showRound(signal)" class="fields">
           <label class="f">{{ $t('recruitment.linkRound') }}
             <AaSelect :model-value="suggest(signal).round_id" @update:model-value="changeDecision(signal, 'round_id', $event)">
               <option value="">{{ $t('recruitment.chooseRound') }}</option>
@@ -470,8 +484,10 @@ function nodeIcon(row, type) {
           <label class="f">{{ $t('recruitment.roundName') }}<input maxlength="180" :value="suggest(signal).round_name" @input="changeDecision(signal, 'round_name', $event.target.value)" /></label>
         </div>
         <div class="recruitment-node-links">
-          <button class="sm ghost" :disabled="!suggest(signal).round_id" @click="resolve(signal, 'link')">{{ $t('recruitment.linkRound') }}</button>
-          <button class="sm ghost" @click="resolve(signal, 'create')">{{ $t('recruitment.add') }}</button>
+          <button v-if="signal.signal.can_reject" class="sm" @click="resolve(signal, 'reject')">{{ $t('recruitment.review.reject') }}</button>
+          <button v-if="showRound(signal)" class="sm ghost" :disabled="!suggest(signal).round_id" @click="resolve(signal, 'link')">{{ $t('recruitment.linkRound') }}</button>
+          <button v-if="showRound(signal)" class="sm ghost" @click="resolve(signal, 'create')">{{ $t('recruitment.add') }}</button>
+          <button v-if="signal.signal.scope && sourceMail(signal)" class="sm ghost" @click="emit('unlink-mail', sourceMail(signal))">{{ $t('application.unlinkOk') }}</button>
           <button class="sm ghost" @click="resolve(signal, 'ignore')">{{ $t('recruitment.ignore') }}</button>
         </div>
       </div>

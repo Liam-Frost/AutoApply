@@ -7,6 +7,7 @@ A derived view of every decision log and ADR. The source column says where the f
 
 | ID | Date | Tier | Status | By | Reviewed | Decision | Source |
 |---|---|---|---|---|---|---|---|
+| D-20261213-application-supplements | 2026-12-13 | C | active | human | true | 申请缺材料时，用户如何选用或生成文件并交给 Agent 继续准备？ | docs/decisions/log.md |
 | D-20261213-careers-amazon | 2026-12-13 | C | active | human | true | 相同正文与不同招聘编号 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-board-proof | 2026-12-13 | B | active | agent | false | 招聘站归属复查与共享冷却 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-cooldown | 2026-12-13 | B | active | agent | false | 站点限流后的识别任务与公开页面读取 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
@@ -22,6 +23,26 @@ A derived view of every decision log and ADR. The source column says where the f
 | D-20261213-careers-routing | 2026-12-13 | B | active | agent | false | 读取入口与最后一次完整结果 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-scroll | 2026-12-13 | B | active | agent | false | Oracle 列表加载与读取预算 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-snapshot | 2026-12-13 | B | active | agent | false | 扫描、复核和申请时的身份检查 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261213-interview-cards | 2026-12-13 | B | active | agent | true | 已排期的面试直接显示日程入口 | docs/iterations/2026-12-13-interview-scheduling/decisions.md |
+| D-20261213-interview-contract | 2026-12-13 | D | active | human | true | 确认执行合同 | docs/iterations/2026-12-13-interview-scheduling/decisions.md |
+| D-20261213-interview-evidence | 2026-12-13 | B | active | agent | true | 首次排期要求来信中可核对的时区和最近邀请 | docs/iterations/2026-12-13-interview-scheduling/decisions.md |
+| D-20261213-interview-order | 2026-12-13 | B | active | agent | true | 归入历史与更新当前时间分开 | docs/iterations/2026-12-13-interview-scheduling/decisions.md |
+| D-20261213-interview-review | 2026-12-13 | B | active | agent | true | 复核状态从现有邮件读取 | docs/iterations/2026-12-13-interview-scheduling/decisions.md |
+| D-20261213-interview-scheduling | 2026-12-13 | C | active | human | true | 面试确认自动关联、摘要与待复核信息的验收边界 | docs/iterations/2026-12-13-interview-scheduling/decisions.md |
+| D-20261213-mail-outcomes-contract | 2026-12-13 | D | active | human | true | 确认执行合同与本机更新 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-batch | 2026-12-13 | B | active | agent | false | 先处理同批邮件中的进展 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-boundary | 2026-12-13 | B | active | agent | false | 分类与证据核验共用当前正文 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-chronology | 2026-12-13 | B | active | agent | false | 已投递事实与投递日期分别核验 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-manual | 2026-12-13 | B | active | agent | false | 人工确认与更正保留来源 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-proof | 2026-12-13 | B | active | agent | false | 自动结案要求原文与唯一岗位同时成立 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-replay | 2026-12-13 | B | active | agent | false | 先核对全组选项再逐封提交 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-review | 2026-12-13 | B | active | agent | false | 预演、复核与撤销均检查当前记录 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-revision | 2026-12-13 | B | active | agent | false | 复核令牌保护已显示的决定 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-rejection-scope | 2026-12-13 | C | active | human | true | 如何区分申请被拒、单轮未通过与其他招聘结果 | docs/decisions/log.md |
+| D-20261213-remind-interval | 2026-12-13 | B | active | human | true | 验证恢复的稍后提醒可配置 | docs/decisions/log.md |
+| D-20261213-supplement-preparation | 2026-12-13 | B | active | agent | false | 补件生成与交接如何保留版本？ | docs/iterations/2026-12-13-application-supplements/decisions.md |
+| D-20261213-supplement-sources | 2026-12-13 | B | active | agent | false | 如何限定生成、选件和识别？ | docs/iterations/2026-12-13-application-supplements/decisions.md |
+| D-20261213-supplement-state | 2026-12-13 | B | active | agent | false | 如何判断交接中断和恢复？ | docs/iterations/2026-12-13-application-supplements/decisions.md |
 | D-20261212-application-materials | 2026-12-12 | C | active | human | true | 一份申请如何选取事实、版式和附件，并保留用户批准的版本？ | docs/decisions/log.md |
 | D-20261212-careers-acceptance | 2026-12-12 | C | active | human | true | 90% 识别率的分母和多系统成功条件是什么？如何判定规则复用、改版恢复和两家旧来源迁移达到验收要求？ | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261212-careers-access | 2026-12-12 | C | active | human | true | 官网跳到第三方时，哪些证据足以确认雇主归属并允许自动访问？Oracle 缺少公开接口时，公开页面读取能否计为达标？ | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
@@ -74,6 +95,7 @@ A derived view of every decision log and ADR. The source column says where the f
 | ID | Status | Title | Summary | File |
 |---|---|---|---|---|
 | ADR-0001 | accepted | 关注雇主的站点、岗位与试读记录 | 分站管理已核实的公开入口，按岗位证据聚合状态，试读记录与正式岗位隔离。 | docs/adr/ADR-0001-careers-sources.md |
+| ADR-0001 | accepted | 邮件结果统一判定 | 申请结果和轮次结果按原文范围分别执行，所有邮件入口遵循同一判定。 | docs/adr/ADR-0001-mail-outcomes.md |
 | ADR-0002 | accepted | 关注雇主的站点修改与后台任务接口 | 保留已有雇主接口，独立处理站点修改、重新识别、试读与历史查询。 | docs/adr/ADR-0002-careers-api.md |
 | ADR-0003 | accepted | 分开处理岗位核实与人工重复判定 | 保留岗位编辑，另行处理证据复核和重复判定。 | docs/adr/ADR-0003-careers-review.md |
 | ADR-0004 | accepted | 单独确认自动操作与隔离首次预览 | 首次预览不访问雇主。各项自动操作独立确认，升级只暂停缺少明确依据的自动项。 | docs/adr/ADR-0004-application-consent.md |
@@ -84,3 +106,4 @@ A derived view of every decision log and ADR. The source column says where the f
 | ADR-0009 | accepted | 复用已有资料并按用途确认 | 在原出处确认内容与用途，支持仅本次使用，不要求先手工整理完整 Profile。 | docs/adr/ADR-0009-profile-use.md |
 | ADR-0010 | accepted | 直接导入并编辑 LaTeX 工程 | 接收已有 LaTeX 工程，分别验证导入、本地编译、按岗编辑与最终投递能力。 | docs/adr/ADR-0010-latex-projects.md |
 | ADR-0011 | accepted | 原库增量迁移与统一版本核验 | 保留原编号和可兼容读取，统一核对界面、通知及后台实际使用的内容版本。 | docs/adr/ADR-0011-materials-compatibility.md |
+| ADR-0012 | accepted | 以申请中的具体要求为单位补材料 | 申请内记录缺项和所选版本，草案与材料库均进入同一项。 | docs/adr/ADR-0012-application-supplements.md |

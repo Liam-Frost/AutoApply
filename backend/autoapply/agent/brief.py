@@ -132,6 +132,11 @@ def goal(posting: Posting, applicant: Applicant, *, mode: str, site_notes: str =
         parts.append("Files you may upload (by these names):\n" + "\n".join(f"- {name!r}: {applicant.file_notes.get(name, '')}".rstrip(": ") for name in applicant.files))
     else:
         parts.append("There are no files of the applicant to upload.")
+    parts.append("For missing attachments call request_document on the visible file input or requirement row, "
+                 "including when there are no candidates. Never ask for a filename as a text answer. "
+                 "For a selected document use only the named version in its own slot, then call verify_attachment. "
+                 "A portal library upload alone is insufficient: verify the selected row using package_selector "
+                 "on the application package showing this posting ID. Never overwrite an occupied slot.")
     if applicant.login:
         parts.append(f"The e-mail address accounts are made and signed in with: {applicant.login}")
     parts += ["# This site", account or "The program has no account on record for this site."]

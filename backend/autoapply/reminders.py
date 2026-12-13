@@ -560,12 +560,16 @@ def resume_round(s: Any, round_id: int) -> None:
         item.status, item.done_at, item.payload = "open", None, p
 
 
+def recruitment_actions(s: Any, application_id: int) -> list[Todo]:
+    """The same recruitment actions for preview and settlement."""
+    ids = {rid for (rid,) in s.query(RecruitmentRound.id).filter_by(application_id=application_id)}
+    return [t for t in s.query(Todo).filter(Todo.status == "open", Todo.kind.in_((KIND, "checkin", "note")))
+            if t.round_id in ids or (t.kind != "note" and str((t.payload or {}).get("application_id") or "") == str(application_id))]
+
+
 def stop_recruitment(s: Any, application_id: int) -> None:
     """Make pending recruitment actions inactive when an application ends."""
-    ids = {rid for (rid,) in s.query(RecruitmentRound.id).filter_by(application_id=application_id)}
-    items = [t for t in s.query(Todo).filter(Todo.status == "open", Todo.kind.in_((KIND, "checkin", "note")))
-             if t.round_id in ids or (t.kind != "note" and str((t.payload or {}).get("application_id") or "") == str(application_id))]
-    _stop_actions(s, items)
+    _stop_actions(s, recruitment_actions(s, application_id))
     _stop_auto_preparation(s, {row.id: row for row in s.query(PrepSession).filter(PrepSession.application_id == application_id)})
 
 
