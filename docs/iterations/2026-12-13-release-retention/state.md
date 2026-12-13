@@ -23,13 +23,18 @@ prs: [197]                # 本轮迭代开过的 PR 编号
 
 ## 验证
 
-- AC-1：`uv run pytest tests/test_release_retention.py`，21 passed。
-- AC-4：`uv run python scripts/release.py validate`，184 fragments，0 error，0 warning。
-- AC-2、AC-3：`node scripts/workflow/verify.mjs --iteration 2026-12-13-release-retention` 在跑，写这一段时还没有结果。没有结果之前不算通过。
+`node scripts/workflow/verify.mjs --iteration 2026-12-13-release-retention`，在工作区上跑（当时工作区等于 `origin/master` 加本轮改动，另有别的迭代的未提交文件）：
+
+- AC-1：通过，21 passed。
+- AC-2：通过，34 passed。
+- AC-3：**未通过**。`1 failed, 1300 passed, 3 skipped in 895.21s`，随后撞上 `verify.mjs` 每条 15 分钟的上限（`ETIMEDOUT`）。失败的是 `tests/test_browser_contract.py::test_a_file_is_given_to_a_field_and_through_the_window_that_asks_for_one[nodriver]`，它不涉及 `updates.py`；单独重跑这一条两个参数都通过（2 passed）。全量运行期间本机同时在跑另一组测试。这次没有卡在 `socketpair`。没有完整通过的全量运行之前，这一条不算通过。
+- AC-4：通过，0 error，0 warning。
+
+另在导出的提交快照（6221bae）上跑过 AC-1 加 AC-2 共 55 项，通过；`lint-docs.mjs` 在 3778636 上 0 error。
 
 ## 下一步
 
-- 等 `verify.mjs` 跑完，把四条的结果写到这里。
+- AC-3 需要一次完整通过的全量运行：看 PR 197 上 CI 的“Tests (Windows)”，或在本机空闲时重跑 `uv run pytest`。
 - 负责人 2026-12-13 指示先提交、推送并开 PR，没有等验证结束，也还没有做 `/wf-review`。PR 197（分支 `fix/release-retention`，基于 `origin/master`）已开，仍需 `/wf-review`。
 - 提交是用临时索引做的，没有切换分支：本地 `master` 和工作区里看不到这两个提交，本轮的文件在工作区里仍显示为未提交。
 - Contract “必须另行人工核验”一节的四项由负责人在真实安装上做。
