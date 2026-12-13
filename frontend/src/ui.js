@@ -34,12 +34,14 @@ const going = reactive(new Set())
 const marked = typeof WeakSet === 'function' ? new WeakSet() : null
 export const busy = (name) => going.has(name)
 export const formErrors = reactive({})
-// What the server refused, in words: it names some refusals by a code ("unsafe_link") that the interface has a
-// sentence for; anything else is said as it came.
+// What the server refused, in words. The server names a refusal by a code ("consent_changed"); the one table of
+// sentences for those codes is `refusal.*` (every code the API raises has one: tests/test_refusal_sentences.py).
+// A code without a sentence ("some_code") is never shown as it is: it is said as a general failure. Anything else - a
+// sentence, a single word - is said as it came.
 export function refusal(message) {
-  if (!/^[a-z][a-z_]{2,40}$/.test(message || '')) return message
-  const key = 'materialPlan.reason.' + message
-  return i18n.global.te(key) ? T(key) : message
+  if (!/^[a-z][a-z0-9_]{2,60}$/.test(message || '')) return message
+  for (const key of ['refusal.' + message, 'materialPlan.reason.' + message]) if (i18n.global.te(key, 'en')) return T(key)
+  return message.includes('_') ? T('common.failed') : message
 }
 
 // the button this call comes out of, when it comes out of a click (window.event is the event being handled)

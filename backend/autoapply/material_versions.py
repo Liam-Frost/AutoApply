@@ -136,18 +136,21 @@ def sendable(s, version_id: int) -> bool:
     doc = s.get(Document, v.document_id)
     if doc.kind in ("cl_example", "cl_template", "source") or v.format in ("zip", "tex"):
         return False
-    if (doc.meta or {}).get("problems") or ((doc.meta or {}).get("tailor") or {}).get("problems"):
+    # A letter carries the check's objections as notes and stays usable; a tailored résumé that missed its page
+    # target or failed is not the one in use.
+    if doc.kind != "cover_letter" and ((doc.meta or {}).get("problems") or ((doc.meta or {}).get("tailor") or {}).get("problems")):
         return False
     role = perm.roles_json[0]
     caps = v.capabilities_json
     if caps.get("role") != role:
         caps = material_selection.inspect_file(Path(v.storage_key), doc.kind, role)
-    if role == "reviewed":
-        if not perm.allowed_for_json.get("reviewed"):
-            return False
-        if caps.get("reasons") == ["image_only"]:
-            return True
-    return bool(caps.get("can_send")) and role in ("finished", "reviewed")
+    library = doc.job_id is None and doc.kind not in ("made", "cover_letter", "tailored_resume")
+    if library and caps.get("reasons") == ["image_only"] and role in ("scan", "reviewed", "finished"):
+        return True      # a scan the applicant keeps active in the library is theirs to send as it is
+    if library and doc.kind in material_selection.RESUMES and role == "source" and v.format in ("pdf", "docx"):
+        # A Word résumé the applicant keeps active in the library is theirs to send as it is.
+        caps = material_selection.inspect_file(Path(v.storage_key), doc.kind, "finished")
+    return bool(caps.get("can_send")) and role in ("finished", "reviewed", "source")
 
 
 def describe(s, doc: Document) -> dict:

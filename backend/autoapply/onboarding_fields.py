@@ -246,8 +246,10 @@ def save(body, *, finish):
                     allowed["employers.migrated"] = True
         if finish:
             allowed["onboarding.done"] = True
-        if p.get("portal") != "ubc" or old.get("portal") != "ubc":
+        if p.get("portal") != "ubc":
             allowed["sources.pdportal"] = False
+        elif old.get("portal") != "ubc":
+            allowed["sources.pdportal"] = True      # choosing the school again resumes its scanning: nothing else to switch on
         st.update(allowed, persona=p)
         for key, value in {**allowed, "persona": p}.items():
             _write(s, key, value)

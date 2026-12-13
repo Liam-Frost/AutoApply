@@ -4,19 +4,21 @@ import { api } from '../api'
 import { requestId } from '../onboarding'
 import { listed } from '../i18n/format'
 import { t } from '../i18n/catalog'
-import { toast } from '../ui'
+import { refusal, toast } from '../ui'
 
+// The automation the program has (server: consents.py). The defaults are the automatic ones and are shown as already
+// chosen; a click on another choice saves it at once - there is nothing to confirm. In the wizard the one-time scan
+// is the only choice kept for the end: finishing starts it when it is chosen (the scheduled scan runs anyway).
 const props = defineProps({ wizard: Boolean, disabled: Boolean })
 const actions = computed(() => ({
   ...(props.wizard ? { scan: ['off', 'once'] } : {}),
-  schedule: ['off', 'on'], prepare: ['off', 'on'], web: ['approve', 'auto', 'hand_over'], mail: ['review', 'auto'],
+  schedule: ['on', 'off'], prepare: ['on', 'off'], web: ['auto', 'approve', 'hand_over'], mail: ['review', 'auto'],
 }))
 const current = ref(null)
-const pending = ref({})
+const scan = ref('off')
 const companies = ref([])
 const failed = ref(false)
-const saving = ref(false)
-const scanRevision = ref(null)
+const saving = ref('')
 const label = (k, value) => t('onboarding.choice.' + (value === 'auto' ? k + 'Auto' : value))
 async function load() {
   failed.value = false
@@ -24,33 +26,31 @@ async function load() {
     const [d, settings] = await Promise.all([api.get('/consents'), api.get('/settings')])
     current.value = d.actions
     companies.value = settings.settings['policy.manual_companies'] || []
-    pending.value = {}
-    scanRevision.value = null
   } catch { failed.value = true }
 }
-function pick(k, value) {
-  pending.value[k] = { choice: value, expected_revision: current.value[k].revision, request_id: requestId() }
-  if (k === 'scan') scanRevision.value = null
+async function put(k, choice) {
+  const updated = await api.put('/consents/' + k, { choice, expected_revision: current.value[k].revision, request_id: requestId() })
+  current.value = updated.actions
+  return updated.actions[k]
 }
-async function save(only) {
-  if (!current.value || failed.value) throw new Error(t('onboarding.refresh'))
-  saving.value = true
+// one click, saved at once
+async function pick(k, value) {
+  if (k === 'scan') { scan.value = value; return }
+  if (!current.value || current.value[k].choice === value) return
+  saving.value = k
   try {
-    for (const k of (only ? [only] : Object.keys(actions.value))) {
-      const choice = pending.value[k]
-      if (!choice) continue
-      const updated = await api.put('/consents/' + k, choice)
-      current.value[k] = updated.actions[k]
-      if (k === 'scan' && choice.choice === 'once') scanRevision.value = updated.actions.scan.revision
-      delete pending.value[k]
-    }
-    if (only) toast(t('welcome.settingsSaved'))
-    return scanRevision.value
+    await put(k, value)
+    toast(t('welcome.settingsSaved'))
   } catch (error) {
-    if (error.status === 409) failed.value = true
-    if (!only) throw error
-    toast(t('onboarding.refresh'), 'bad')
-  } finally { saving.value = false }
+    toast(refusal(error.message) || t('onboarding.refresh'), 'bad')
+    await load()
+  } finally { saving.value = '' }
+}
+// The wizard's end: the one-time scan, when it is chosen. Returns its revision (null: no scan).
+async function save() {
+  if (!props.wizard || scan.value !== 'once') return null
+  if (!current.value) throw new Error(t('onboarding.refresh'))
+  return (await put('scan', 'once')).revision
 }
 defineExpose({ save })
 onMounted(load)
@@ -69,15 +69,10 @@ onMounted(load)
         <p v-if="key === 'mail'" class="hint">{{ $t('onboarding.mailRisk') }}</p>
         <div class="row">
           <label v-for="value in options" :key="value">
-            <input type="radio" :name="'onboarding-' + key" :value="value" :disabled="failed || saving || disabled"
-              :checked="(pending[key]?.choice ?? (key === 'scan' ? 'off' : current[key].choice)) === value"
+            <input type="radio" :name="'onboarding-' + key" :value="value" :disabled="failed || !!saving || disabled"
+              :checked="(key === 'scan' ? scan : current[key].choice) === value"
               @change="pick(key, value)" /> {{ label(key, value) }}
           </label>
-          <button v-if="!wizard && pending[key]" class="sm" :disabled="saving || failed" @click="save(key)">{{ $t('onboarding.confirm') }}</button>
-        </div>
-        <div v-if="key !== 'scan'" class="hint">
-          {{ $t('onboarding.current', { choice: label(key, current[key].choice), origin: $t('onboarding.origin.' + current[key].origin) }) }}
-          <span v-if="current[key].paused">{{ $t('onboarding.paused') }}</span>
         </div>
       </div>
     </template>

@@ -8,8 +8,8 @@ from threading import Event
 import pytest
 from docx import Document as Word
 
-from autoapply import consents, db, delivery_review as review, drafts, lifecycle, mail, material_versions, outbox
-from autoapply.agent import run, work
+from autoapply import consents, db, delivery_review as review, drafts, knowledge, lifecycle, mail, material_versions, outbox
+from autoapply.agent import approval, run, work
 from autoapply.models import UNKNOWN, Application, DeliveryAttempt, Document, Draft, Job, Outgoing, RequestReceipt
 
 
@@ -43,8 +43,8 @@ def _record(aid, path=None):
         return review.require_approved(s, s.get(Draft, did)).id
 
 
-def _email(aid, path=None):
-    return outbox.compose(aid, kind="application", to="intake@example.invalid", subject="Application", body="Attached.",
+def _email(aid, path=None, body="Attached."):
+    return outbox.compose(aid, kind="application", to="intake@example.invalid", subject="Application", body=body,
                           attachments=[{"name": path.name, "path": str(path)}] if path else [])
 
 
@@ -296,8 +296,9 @@ def test_same_name_after_approval_uses_first_bytes_and_checks_actual_upload(app_
         assert manifest.items_json[0]["version_id"] == vid
     snapshot = run.snapshot_upload(tmp_path / "browser", files[original.name])
     assert Path(review.upload(mid, original.name, snapshot)).read_bytes() == saved
-    with pytest.raises(review.Conflict, match="unverified_attachment"):
-        review.start_web(aid, mid, uploaded={})
+    with db.session() as s:      # an approved file the form did not take is a note, not a stop
+        assert review.check_uploads(s, s.get(review.ApplicationManifest, mid), {}) == [
+            f"The approved file {original.name!r} was not given to the form."]
     with pytest.raises(review.Conflict, match="material_changed"):
         review.start_web(aid, mid, uploaded={original.name: str(other / original.name)})
     tid = review.start_web(aid, mid, uploaded={original.name: snapshot})
@@ -475,13 +476,15 @@ def test_mail_rechecks_permission_after_mailbox_preparation(app_env, monkeypatch
         assert s.query(DeliveryAttempt).one().state == "not_sent"
 
 
-def test_changed_answers_and_extra_gestures_cannot_reuse_a_submission(app_env, tmp_path):
+def test_an_approved_form_with_a_reformatted_answer_is_sent_with_a_note(app_env, tmp_path):
+    """The site shows the approved skills list in its own format, and adds a field. The record guides the run: the
+    application is sent, the differences are kept with the run for the applicant - and the one press still holds."""
     from types import SimpleNamespace
     from autoapply import llm
     from autoapply.agent.hands import Hands
 
     aid = _app()
-    answers = [{"question": "Start", "entered": "June", "from": "Profile"}]
+    answers = [{"question": "Skills", "entered": "Python, SQL, Go", "from": "Résumé"}]
     did = work.keep_record(aid, {"answers": answers}, {}, "")
     drafts.approve(did)
     with db.session() as s:
@@ -489,27 +492,30 @@ def test_changed_answers_and_extra_gestures_cannot_reuse_a_submission(app_env, t
     gestures = []
 
     def before(desk):
-        assert desk.reported["answers"] == answers
         review.start_web(aid, mid, uploaded=desk.hands.uploaded)
 
-    def browser():
-        hands = Hands(SimpleNamespace(url="https://example.invalid"))
-        hands.manifest_id = mid
-        desk = run.Desk(tmp_path, hands, site="test", mode="send")
-        desk.before_send = before
-        return desk, desk.guard([llm.Tool("click", "", {}, lambda: gestures.append(1))])[0].fn
-
-    blocked, click = browser()
-    with pytest.raises(review.Conflict, match="answer_changed"):
-        blocked.sending("Submit", [{**answers[0], "entered": "May"}], [])
-    with pytest.raises(RuntimeError, match="verify"):
-        click()
-    current, click = browser()
-    current.sending("Submit", answers, [])
+    hands = Hands(SimpleNamespace(url="https://example.invalid"))
+    hands.manifest_id = mid
+    desk = run.Desk(tmp_path, hands, site="test", mode="send")
+    desk.before_send = before
+    click = desk.guard([llm.Tool("click", "", {}, lambda: gestures.append(1))])[0].fn
+    form = [{"question": "Skills", "entered": "Python; SQL; Go", "from": "Résumé"},
+            {"question": "Pronouns", "entered": "they/them", "from": "Profile"}]
+    said = desk.sending("Submit", form, [])
+    assert said.startswith("noted. Press it now")
+    assert 'The record says "Python, SQL, Go" for "Skills"; the form has "Python; SQL; Go".' in said
+    assert 'The form also has "Pronouns": "they/them" (not in the approved record).' in said
+    assert desk.sending_started and desk.submission["notes"] == desk.send_notes
     click()
     with pytest.raises(RuntimeError, match="verify"):
         click()
     assert gestures == [1]
+    import json
+    notes = [event["text"] for event in map(json.loads, (tmp_path / "journal.jsonl").read_text(encoding="utf-8").splitlines())
+             if event["kind"] == "note"]
+    assert any("Skills" in n for n in notes)
+    desk.report("submitted", "Sent.", confirmation={"words": "Received", "url": "https://example.invalid/done", "ties_to_posting": "Position"})
+    assert desk.reported["send_notes"] == desk.send_notes
 
 
 def test_source_permission_is_rechecked_for_derivatives(app_env, tmp_path):
@@ -616,7 +622,7 @@ def test_selected_input_does_not_reuse_another_letter_or_switch_resume(app_env, 
     desk.cover_letter("Use a formal tone.")
     assert requests == [{"job_id": job, "request_key": "current", "instructions": "Use a formal tone.", "input_id": 4}]
     assert "letter.pdf" not in hands.files
-    assert "Keep the selected" in desk.tailor_resume()
+    assert "chosen for it" in desk.tailor_resume()
 
 
 def _reply_card(aid):
@@ -660,25 +666,27 @@ def _project_answer(app_env, scope):
     return aid
 
 
-def _revoke_project():
+def _revoke_project(scope="revoke"):
     from autoapply import fact_review
 
     with db.session() as s:
         snap = fact_review._snapshot(s)
         fact_review.review(s, {"expected_revision": snap["revision"],
-                               "items": [{**row, "scope": "revoke"} for row in snap["items"]]})
+                               "items": [{**row, "scope": scope} for row in snap["items"]]})
 
 
-@pytest.mark.parametrize("scope", ["web", "revoked", "allowed"])
+@pytest.mark.parametrize("scope", ["web", "revoked", "excluded", "allowed"])
 def test_reply_never_imports_unapproved_historical_answers(app_env, monkeypatch, scope):
     aid = _project_answer(app_env, scope)
-    if scope == "revoked":
-        _revoke_project()
+    if scope in ("revoked", "excluded"):
+        _revoke_project("revoke" if scope == "revoked" else "exclude")
     prompts = _reply_probes(monkeypatch)
     assert not outbox.draft_reply(_reply_card(aid))["sent"]
     assert len(prompts) == 1
     assert "Unmapped historical free text" not in prompts[0] and "Question with private text" not in prompts[0]
-    assert ("Verified project contribution" in prompts[0]) == (scope == "allowed")
+    # The applicant's saved experience is the writer's without a grant; a file limited to the web, or an item the
+    # applicant excluded, stays out. Earlier answers are repeated only where a grant pins them.
+    assert ("Verified project contribution" in prompts[0]) == (scope in ("allowed", "revoked"))
     assert ("# What they answered" in prompts[0]) == (scope == "allowed")
 
 
@@ -728,6 +736,8 @@ def test_reply_rechecks_evidence_after_slow_calls(app_env, monkeypatch, during):
 
 
 def test_unknown_reply_has_priority_over_later_evidence_changes(app_env, monkeypatch):
+    """A reply whose delivery is not known stays "not known" first, whatever changes after it (a fact's permission
+    revised later is not a change of what the mail says)."""
     aid = _project_answer(app_env, "allowed")
     _reply_probes(monkeypatch)
     oid = outbox.draft_reply(_reply_card(aid))["outgoing_id"]
@@ -740,10 +750,6 @@ def test_unknown_reply_has_priority_over_later_evidence_changes(app_env, monkeyp
     with pytest.raises(review.Conflict, match="outcome_unknown"):
         outbox.send(oid, seen=_seen(oid))
     _revoke_project()
-    with db.session() as s:
-        row = s.get(Outgoing, oid)
-        with pytest.raises(review.Conflict, match="facts_changed"):
-            review.validate(s, row, review.current(s, row))
     shown = outbox.get(oid)
     assert not shown["can_act"] and shown["reasons"][0] == "outcome_unknown"
 
@@ -756,13 +762,13 @@ def test_profile_confirmation_binds_the_saved_mail_and_current_local_profile(app
 
     monkeypatch.setattr(llm, "json", lambda *a, **kw: pytest.fail("local review must not call AI"))
     monkeypatch.setattr(mail, "send_message", lambda **kw: pytest.fail("review must not send"))
-    config.PROFILE_MD.write_text("## Availability\n- Saturday", encoding="utf8")
+    knowledge.write("profile", "## Availability\n- Saturday")
     aid = _app()
     oid = outbox.compose(aid, kind="application", to="test@example.invalid", subject="Position", body="Saturday")
     client = TestClient(app)
     url = f"/api/mail/out/{oid}"
     assert "profile_review" not in client.get(url).json()
-    config.PROFILE_MD.write_text("## Availability\n- Monday", encoding="utf8")
+    knowledge.write("profile", "## Availability\n- Monday")
     shown = client.get(url).json()
     assert "Monday" in shown["profile_review"]["text"]
     assert "profile_review" not in outbox.of_application(aid)[0]
@@ -772,50 +778,46 @@ def test_profile_confirmation_binds_the_saved_mail_and_current_local_profile(app
     assert client.patch(url, json={**request, "profile_reviewed": "true"}).status_code == 400
     assert client.patch(url, json={**request, "profile_digest": ""}).status_code == 428
     assert client.patch(url, json={**confirm, "request_id": "noversion"}).status_code == 428
+    # The applicant puts the new day in the text: it no longer rests on the changed line, and nothing is held.
     saved = client.patch(url, json={**_seen(oid, "edit"), "body": "Monday"}).json()
-    assert saved["reasons"] == ["profile_changed"] and not saved["can_act"]
-    assert client.patch(url, json=request).status_code == 409
-    request = {**_seen(oid, "second"), **confirm}
-    config.PROFILE_MD.write_text("## Availability\n- Tuesday", encoding="utf8")
-    assert client.patch(url, json=request).status_code == 409
-    assert client.get(url).json()["manifest_id"] == saved["manifest_id"]
-
-    current = client.patch(url, json={**_seen(oid, "correct"), "body": "Tuesday"}).json()
+    assert saved["reasons"] == [] and saved["can_act"] and "profile_review" not in client.get(url).json()
+    assert client.patch(url, json=request).status_code == 409      # (nothing to confirm any more)
+    # The profile changes again under the text: the mail is held for a look, and the look is bound to the profile.
+    knowledge.write("profile", "## Availability\n- Tuesday")
+    current = client.get(url).json()
+    assert current["reasons"] == ["profile_changed"]
     request = {**_seen(oid, "third"), "profile_reviewed": True, "profile_digest": current["profile_review"]["digest"]}
     confirmed = client.patch(url, json=request).json()
     assert confirmed["can_act"] and "profile_review" not in confirmed and confirmed["status"] == "draft"
-    assert confirmed["body"] == "Tuesday" and confirmed["revision"] == current["revision"] + 1
+    assert confirmed["body"] == "Monday" and confirmed["revision"] == current["revision"] + 1
     assert client.patch(url, json=request).json()["manifest_id"] == confirmed["manifest_id"]
     with db.session() as s:
         event = s.query(ManifestReview).filter_by(action="profile_reviewed").one()
         assert event.actor == "user" and event.manifest_id == confirmed["manifest_id"]
         assert not s.query(DeliveryAttempt).count() and not s.query(ManifestReview).filter_by(action="approved").count()
-    config.PROFILE_MD.write_text("## Availability\n- Friday", encoding="utf8")
-    assert client.get(url).json()["reasons"] == ["profile_changed"]
+    knowledge.write("profile", "## Availability\n- Friday")      # (a line the text "Monday" does not rest on)
+    assert client.get(url).json()["reasons"] == []
 
 
-@pytest.mark.parametrize("reason", ["material_revoked", "facts_changed", "outcome_unknown", "posting_changed",
-                                    "posting_unavailable", "version_changed"])
+@pytest.mark.parametrize("reason", ["material_revoked", "outcome_unknown", "posting_unavailable", "version_changed"])
 def test_profile_confirmation_never_clears_other_blocks(app_env, tmp_path, reason):
     from autoapply import config
     from autoapply.models import ManifestReview
 
-    config.PROFILE_MD.write_text("## Availability\n- Saturday", encoding="utf8")
-    aid = _project_answer(app_env, "allowed") if reason == "facts_changed" else _app()
+    knowledge.write("profile", "## Availability\n- Saturday")
+    aid = _app()
     if reason == "posting_unavailable":
         with db.session() as s:
             s.get(Application, aid).job.deadline = "2000-01-01"
     if reason == "material_revoked":
         path = tmp_path / "application.docx"
         did, _ = _doc(path)
-        oid = _email(aid, path)
+        oid = _email(aid, path, "Available Saturday.")
     else:
-        oid = _email(aid)
-    config.PROFILE_MD.write_text("## Availability\n- Monday", encoding="utf8")
+        oid = _email(aid, body="Available Saturday.")
+    knowledge.write("profile", "## Availability\n- Monday")
     seen = _seen(oid, "confirm")
     confirmation = {"profile_reviewed": True, "profile_digest": review.digest(config.PROFILE_MD.read_text(encoding="utf8"))}
-    if reason == "facts_changed":
-        _revoke_project()
     with db.session() as s:
         row = s.get(Outgoing, oid)
         if reason == "material_revoked":
@@ -823,8 +825,6 @@ def test_profile_confirmation_never_clears_other_blocks(app_env, tmp_path, reaso
         if reason == "outcome_unknown":
             attempt = review.reserve(s, review.current(s, row), "mail")
             review.finish(s, attempt, "unknown")
-        if reason == "posting_changed":
-            s.get(Application, aid).job.title = "Changed"
         if reason == "version_changed":
             row.body = "Concurrent edit with an unchanged manifest"
     with pytest.raises(review.Conflict, match=reason):
@@ -835,37 +835,33 @@ def test_profile_confirmation_never_clears_other_blocks(app_env, tmp_path, reaso
         assert not s.query(ManifestReview).filter_by(action="profile_reviewed").count()
 
 
-def test_matching_profile_review_never_restarts_automation_or_a_stale_task(app_env, monkeypatch):
-    from fastapi import HTTPException
-    from autoapply import config, material_inputs
-    from autoapply.models import ManifestReview, MaterialInput, Task
+def test_a_mail_the_applicant_checked_goes_by_itself(app_env, monkeypatch):
+    """The applicant checked the mail against their changed profile: with sending set to "auto" it may go by itself
+    (their check is their word on it)."""
+    from autoapply.models import ManifestReview, MaterialInput
 
-    monkeypatch.setattr(mail, "send_message", lambda **kw: pytest.fail("automatic transport after a manual check"))
+    sent = []
+    monkeypatch.setattr(mail, "send_message", lambda **kw: kw["before_send"]() or sent.append(kw["subject"]) or {"id": "m-1", "thread_id": "t-1", "from": "robin.vale@example.com"})
     _grant("web", "auto")
     _grant("mail", "auto")
-    config.PROFILE_MD.write_text("## Availability\n- Saturday", encoding="utf8")
-    oid = _email(_app())
+    knowledge.write("profile", "## Availability\n- Saturday")
+    oid = _email(_app(), body="Available Saturday.")
     with db.session() as s:
         old = review.current(s, s.get(Outgoing, oid))
         previous = s.get(MaterialInput, old.input_id)
-        task = Task(kind="apply", status="running", attempts=1, payload={"profile_revision": material_inputs.profile_revision()})
-        s.add(task)
-    config.PROFILE_MD.write_text("## Availability\n- Tuesday", encoding="utf8")
+    knowledge.write("profile", "## Availability\n- Tuesday")
     seen = _seen(oid, "manual-check")
     confirm = {"profile_reviewed": True, "profile_digest": outbox.get(oid)["profile_review"]["digest"]}
-    with material_inputs.running(task), pytest.raises(HTTPException) as stale:
-        outbox.edit(oid, confirm, seen=seen)
-    assert stale.value.status_code == 409 and stale.value.detail == "profile_changed"
-    assert outbox.get(oid)["manifest_id"] == old.id
     outbox.edit(oid, confirm, seen=seen)
-    with pytest.raises(review.Conflict, match="consent_changed"):
-        outbox.send(oid, by="auto")
     with db.session() as s:
         latest = review.current(s, s.get(Outgoing, oid))
         current = s.get(MaterialInput, latest.input_id)
         assert latest.previous_id == old.id and current.consent_ids_json == previous.consent_ids_json
         assert current.constraints_json["profile_digest"] == confirm["profile_digest"]
-        assert not s.query(DeliveryAttempt).count() and s.query(ManifestReview).filter_by(action="profile_reviewed").count() == 1
+        assert s.query(ManifestReview).filter_by(action="profile_reviewed").count() == 1
+    outbox.send(oid, by="auto")
+    with db.session() as s:
+        assert sent and s.query(DeliveryAttempt).one().state == "sent" and s.get(Outgoing, oid).sent_by == "auto"
 
 
 def test_upload_alias_retains_exact_version_and_its_revocation(app_env, tmp_path):
@@ -904,9 +900,6 @@ def test_preflight_and_reservation_fail_together_then_allow_one_confirmed_retry(
     page = SimpleNamespace(url="https://example.invalid/job", evaluate=lambda script: [["New answer", "No", True]])
     previous = work._initial_draft.set(token)
     try:
-        with pytest.raises(ValueError, match="required field"):
-            review.start_web(aid, mid, preflight=page)
-        page.evaluate = lambda script: []
         with monkeypatch.context() as patch:
             def fail(*args):
                 raise review.Conflict("outcome_unknown")
@@ -916,7 +909,9 @@ def test_preflight_and_reservation_fail_together_then_allow_one_confirmed_retry(
         with db.session() as s:
             assert not s.get(Draft, did).schema["submission_authorization"]["pressed"]
             assert not s.query(DeliveryAttempt).count()
-        first = review.start_web(aid, mid, preflight=page)
+        notes = []      # a field the site added since the approval: a note for the run's record, not a stop
+        first = review.start_web(aid, mid, preflight=page, notes=notes)
+        assert notes == ['The form asks "New answer" (required), which is not in the approved record: it holds "No".']
         approval.reserve(token, {}, page=page)
         review.recover_attempts()
         with db.session() as s:
@@ -1034,59 +1029,62 @@ def test_interrupted_delivery_keeps_attempt_and_recovery_together(delivery_flow,
     assert not recovery.action(flow.aid, generation, "continue")
     flow.clock[0] += timedelta(seconds=4500)
     assert "skipped" in flow.perform(site)
-    assert recovery.action(flow.aid, generation + 1, "continue")
+    # after the cool-down the application is tried again by itself, with the same approval
     with db.session() as s:
+        assert s.get(VerificationRecovery, flow.aid).phase == "resume"
         task = s.query(Task).filter_by(kind="apply", status="queued").one()
         assert task.payload["manifest_id"] == flow.mid and task.payload["approved_draft"] == flow.did
         assert not s.get(Draft, flow.did).schema["submission_authorization"]["pressed"]
 
 
-@pytest.mark.parametrize("action", ["comment", "reanswer", "changed_form"])
-def test_review_rebuild_uses_only_preparation_and_obeys_recovery_deadline(delivery_flow, action):
+@pytest.mark.parametrize("action", ["comment", "reanswer"])
+def test_a_note_keeps_the_approval_and_a_rebuild_prepares_within_the_recovery_time(delivery_flow, action):
+    """A note on an approved record is the applicant's word: the approval stays and the run that sends it hears the
+    note. Asking for the record to be made again prepares a new one. Either way the recovery keeps its own time."""
     from datetime import timedelta
     from autoapply import verification_recovery as recovery
     from autoapply.models import Task, VerificationRecovery
 
     flow = delivery_flow
-    if action == "changed_form":
-        result = flow.perform(lambda *a, **kw: run.Result("needs_you", {"review_change": True}))
-        assert result["status"] == "drifted"
-        from autoapply.api.main import execute_again
-        tid = drafts.execute(flow.did, seen=flow.seen)
-        assert execute_again(flow.did, flow.seen) == {"task_id": tid}
-    else:
-        with db.session() as s:
-            app = s.get(Application, flow.aid)
-            original = s.query(Task).filter_by(kind="apply", status="queued").one()
-            row = VerificationRecovery(application_id=app.id, generation=0, phase="idle", state={})
-            s.add(row)
-            earliest = flow.clock[0] + timedelta(seconds=3600)
-            recovery.transition(s, app, row, "cooldown", 3600, owner=original.id, earliest=earliest.isoformat(),
-                                snapshot=recovery.signature(app))
-        assert recovery.action(flow.aid, 1, "pause")
-        tid = (drafts.comment(flow.did, "Please revise.", seen=flow.seen) if action == "comment"
-               else drafts.reanswer(flow.did, seen=flow.seen))
+    with db.session() as s:
+        app = s.get(Application, flow.aid)
+        original = s.query(Task).filter_by(kind="apply", status="queued").one()
+        row = VerificationRecovery(application_id=app.id, generation=0, phase="idle", state={})
+        s.add(row)
+        earliest = flow.clock[0] + timedelta(seconds=3600)
+        recovery.transition(s, app, row, "cooldown", 3600, owner=original.id, earliest=earliest.isoformat(),
+                            snapshot=recovery.signature(app))
+    assert recovery.action(flow.aid, 1, "pause")
+    tid = (drafts.comment(flow.did, "Please mention the May start.", seen=flow.seen) if action == "comment"
+           else drafts.reanswer(flow.did, seen=flow.seen))
     with db.session() as s:
         task = s.get(Task, tid)
         draft = s.get(Draft, flow.did)
-        assert draft.review_status == "pending" and "submission_authorization" not in draft.schema
-        assert task.payload["review_only"] and "approved_draft" not in task.payload
+        row = s.get(VerificationRecovery, flow.aid)
+        assert task.payload["_recovery"] == row.generation and row.state["due"] == earliest.isoformat()
         assert task.payload["manifest_id"] == review.latest(s, draft).id
-        if action != "changed_form":
-            row = s.get(VerificationRecovery, flow.aid)
-            assert task.payload["_recovery"] == row.generation
-            assert row.state["due"] == earliest.isoformat()
-            flow.clock[0] = earliest
+        if action == "comment":
+            assert draft.review_status == "approved" and draft.schema["submission_authorization"] == approval.authorization(draft)
+            assert task.payload["approved_draft"] == flow.did and not task.payload.get("review_only")
+        else:
+            assert draft.review_status == "pending" and "submission_authorization" not in draft.schema
+            assert task.payload["review_only"] and "approved_draft" not in task.payload
+        flow.clock[0] = earliest
 
-    def prepare(*args, **kwargs):
-        assert kwargs["mode"] == "prepare"
+    def again(*args, **kwargs):
+        assert kwargs["mode"] == ("send" if action == "comment" else "prepare")
+        if action == "comment":
+            assert any("May start" in said for said in (kwargs["answers"] or {}).values())
+            return run.Result("needs_you", {"summary": "Stopped before the last step."})
         return run.Result("ready", {"mode": "prepare", "files": [], "url": "https://example.invalid/job"})
 
-    result = flow.perform(prepare)
-    assert result["status"] == "ready" and result["draft_id"] != flow.did
+    result = flow.perform(again)
     with db.session() as s:
-        assert s.get(Draft, result["draft_id"]).review_status == "pending"
-        assert not s.query(DeliveryAttempt).count()
+        if action == "comment":
+            assert result["status"] == "approved" and s.get(Draft, flow.did).review_status == "approved"
+        else:
+            assert result["status"] == "ready" and result["draft_id"] != flow.did
+            assert s.get(Draft, result["draft_id"]).review_status == "pending"
 
 
 def test_browser_change_consumes_recovery_once_and_preserves_approval(delivery_flow):
@@ -1143,15 +1141,13 @@ def test_only_the_verified_redaction_can_travel_with_its_own_application(app_env
     assert review.prepare_upload(jid, copy.name, str(copy), stored) == stored
     with pytest.raises(review.Conflict, match="material_changed"):
         review.prepare_upload(jid, source.name, location, run.snapshot_upload(folder, location))
-    # Byte-identical, user-uploaded scans have no application-local evidence.
+    # A scan the applicant uploaded and keeps active is theirs to send as it is (no relabelling).
     scan = config.FILES / "scan.pdf"
     scan.write_bytes(copy.read_bytes())
     with db.session() as s:
         bare = Document(name=scan.name, path=str(scan), kind="transcript", active=1)
         s.add(bare)
-        assert not material_versions.sendable(s, material_versions.ensure(s, bare).id)
-    with pytest.raises(review.Conflict, match="unverified_attachment"):
-        review.prepare_upload(jid, scan.name, str(scan), run.snapshot_upload(folder, str(scan)))
+        assert material_versions.sendable(s, material_versions.ensure(s, bare).id)
     mid = _record(aid, copy)
     with db.session() as s:
         draft = s.get(Application, aid).drafts[-1]
@@ -1323,3 +1319,120 @@ def test_retry_with_shorter_upload_name_rechecks_revocation(app_env, tmp_path, m
     with pytest.raises(review.Conflict, match="material_revoked"):
         hands.upload(target.name, "1")
     assert len(sent) == 1 and not hands.uploaded
+
+
+def test_a_press_with_no_answer_on_an_employer_site_is_tried_again(delivery_flow):
+    """An approved application: the agent pressed Submit and no confirmation came. On a web form that is settled as
+    not sent and tried again a few minutes later (as in 2.2.0) - not "outcome unknown" waiting for the applicant.
+    After PRESSES such presses in a row the outcome is not known."""
+    from types import SimpleNamespace
+    from autoapply.models import Task
+
+    flow = delivery_flow
+
+    def pressed(page, *args, **kwargs):
+        assert kwargs["mode"] == "send"
+        _, reserve, check = run._guards.get()
+        reserve(SimpleNamespace(hands=SimpleNamespace(uploaded={}, page=page)))
+        check()
+        return run.Result("ready", {"summary": "Pressed Submit; the page did not change."})
+
+    for n in range(work.PRESSES):
+        assert flow.perform(pressed)["status"] == "pressed_no_answer"
+        with db.session() as s:
+            app = s.get(Application, flow.aid)
+            assert app.status == "approved"
+            assert [a.state for a in s.query(DeliveryAttempt).order_by(DeliveryAttempt.id)] == ["not_sent"] * (n + 1)
+            assert not app.drafts[-1].schema["submission_authorization"]["pressed"]
+            again = s.query(Task).filter_by(kind="apply", status="queued").one()
+            assert again.due_at is not None and again.payload["manifest_id"] == flow.mid
+            assert again.payload["approved_draft"] == flow.did
+    assert flow.perform(pressed)["status"] == UNKNOWN
+    with db.session() as s:
+        assert s.get(Application, flow.aid).status == UNKNOWN
+        assert s.query(DeliveryAttempt).order_by(DeliveryAttempt.id.desc()).first().state == "unknown"
+
+
+def test_a_press_with_no_answer_then_a_confirmation_sends_it(delivery_flow):
+    from types import SimpleNamespace
+
+    flow = delivery_flow
+    confirmation = {"words": "Thank you, Robin Vale", "url": "https://example.invalid/done", "ties_to_posting": "Position"}
+
+    def press(confirmed):
+        def site(page, *args, **kwargs):
+            _, reserve, check = run._guards.get()
+            reserve(SimpleNamespace(hands=SimpleNamespace(uploaded={}, page=page)))
+            check()
+            if confirmed:
+                return run.Result("submitted", {"url": confirmation["url"], "confirmation": confirmation})
+            return run.Result("", {}, stopped="timeout")
+        return site
+
+    assert flow.perform(press(False))["status"] == "pressed_no_answer"
+    assert flow.perform(press(True))["status"] == "submitted"
+    with db.session() as s:
+        assert [a.state for a in s.query(DeliveryAttempt).order_by(DeliveryAttempt.id)] == ["not_sent", "sent"]
+
+
+def test_an_application_sent_by_mail_is_never_pressed_again(app_env, tmp_path):
+    """Only an e-mail application needs care about a second delivery: no answer there is "not known"."""
+    from autoapply.models import Job, Task
+
+    aid = _app()
+    with db.session() as s:
+        job = s.get(Application, aid).job
+        job.channel = "email"
+        jid = job.id
+    folder = work.folder_of(aid)
+    folder.mkdir(parents=True, exist_ok=True)
+    assert work._press_unanswered(aid, jid, "Position", None, folder, {}, {})["status"] == UNKNOWN
+    with db.session() as s:
+        assert s.get(Application, aid).status == UNKNOWN
+        assert s.get(Job, jid).channel == "email"
+        assert s.query(Task).filter_by(kind="apply", status="queued").one().due_at is not None
+
+
+def test_an_approved_run_may_give_another_format_and_notes_the_substitution(app_env, tmp_path):
+    """The site wanted another file than the approved one (another format, a letter written for it): one of the
+    applicant's own sendable files is given and the substitution is noted. Other bytes under an approved file's name,
+    or a file that is not the applicant's, are still refused."""
+    approved = tmp_path / "Robin-Vale.docx"
+    _doc(approved)
+    other = tmp_path / "Robin-Vale-letter.docx"
+    _doc(other, "A cover letter written for the posting")
+    stranger = tmp_path / "unknown.docx"
+    Word().save(stranger)
+    aid = _app()
+    mid = _record(aid, approved)
+    with db.session() as s:
+        manifest = s.get(review.ApplicationManifest, mid)
+        kept = review.files(s, manifest)[approved.name]
+        notes = review.check_uploads(s, manifest, {approved.name: kept, other.name: str(other)})
+        assert notes == [f"{other.name!r} was given to the form besides the approved files (made or chosen by this run)."]
+        with pytest.raises(review.Conflict, match="unverified_attachment"):
+            review.check_uploads(s, manifest, {stranger.name: str(stranger)})
+        with pytest.raises(review.Conflict, match="material_changed"):
+            review.check_uploads(s, manifest, {approved.name: str(other)})
+    notes = []
+    review.start_web(aid, mid, uploaded={approved.name: kept, other.name: str(other)}, notes=notes)
+    assert notes and "besides the approved files" in notes[0]
+
+
+def test_a_rescanned_posting_text_or_a_resaved_setting_does_not_take_an_approval_back(app_env):
+    """The posting's description and deadline were read again, the sending setting was saved again with the same
+    choice: the approved record still goes."""
+    aid = _app()
+    mid = _record(aid)
+    with db.session() as s:
+        job = s.get(Application, aid).job
+        job.jd_text, job.deadline, job.location = "Rewritten description", "2031-01-31", "Vancouver, BC"
+    db.set_setting("submit.policy", "approve")
+    db.set_setting("submit.policy", "approve")
+    with db.session() as s:
+        draft = s.get(Application, aid).drafts[-1]
+        assert review.require_approved(s, draft).id == mid
+        assert review.describe(s, draft)["can_act"]
+    attempt = review.start_web(aid, mid)
+    with db.session() as s:
+        review.verify_attempt(s, attempt)

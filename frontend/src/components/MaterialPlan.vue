@@ -59,8 +59,8 @@ const eligible = computed(() => documents.value.filter(d => {
   if (form.method === 'adjust') return resume && d.ext === 'docx' && d.capabilities?.can_read && d.role !== 'template'
   return (resume || d.kind === 'source') && d.capabilities?.can_edit
 }))
-const projects = computed(() => (facts.value?.items || []).filter(p => p.scope && p.scope !== 'exclude' &&
-  (p.scope !== 'once' || p.application_id === props.applicationId) && !p.missing))
+// Everything the applicant saved and did not exclude can be picked; nothing needs a grant first.
+const projects = computed(() => (facts.value?.items || []).filter(p => !p.excluded && p.scope !== 'exclude' && !p.missing))
 async function load() {
   if (!details.value?.open || !props.job?.id) return
   const id = ++readId

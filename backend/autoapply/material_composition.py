@@ -48,6 +48,39 @@ def choose(projects, description, *, capacity=3, locked=(), excluded=()):
     return {"selected": selected, "alternatives": others, "reasons": [] if selected else ["evidence"]}
 
 
+def pick(projects, job, *, capacity=3, locked=(), excluded=(), instructions=""):
+    """The model reads the posting and the applicant's projects and picks the ones that make the best case. Without a
+    model the keyword overlap of ``choose`` decides, and the result says which did (``by``)."""
+    from . import llm
+
+    by_key = {p["key"]: p for p in projects if p.get("bullets") and p["key"] not in set(excluded)}
+    fixed = [k for k in dict.fromkeys(locked) if k in by_key]
+    description = f"{job.title}\n{job.jd_text or job.summary or ''}"
+    if by_key and len(fixed) < capacity:
+        listing = "\n\n".join(f"[{key}] {p['title']}\n" + "\n".join("- " + b for b in p["bullets"]) for key, p in by_key.items())
+        prompt = (f"<job>\nCompany: {job.company}\nTitle: {job.title}\n\n{job.jd_text or job.summary or ''}\n</job>\n\n"
+                  f"<projects>\n{listing}\n</projects>\n\n"
+                  + (f"<instructions_from_applicant>\n{instructions}\n</instructions_from_applicant>\n\n" if instructions else "")
+                  + f"Pick up to {capacity} projects (their ids in brackets) that together make the strongest case for this "
+                  "posting, most relevant first, and say in a few words why each fits."
+                  + (f" These are already chosen and count toward the limit: {', '.join(fixed)}." if fixed else ""))
+        schema = llm.obj({"picks": {"type": "array", "items": llm.obj({"id": {"type": "string"}, "why": {"type": "string"}})}})
+        try:
+            answer = llm.json(prompt, schema, system="You help an applicant choose which of their own projects to put on a "
+                                                     "résumé for one posting. Use only the ids given.")
+            wanted = [str(row.get("id", "")).strip("[] ") for row in answer.get("picks") or []]
+            keys = list(dict.fromkeys([*fixed, *(k for k in wanted if k in by_key)]))[:capacity]
+            if keys:
+                why = {str(row.get("id", "")).strip("[] "): str(row.get("why", ""))[:200] for row in answer.get("picks") or []}
+                selected = [{**by_key[k], "reason": "locked" if k in fixed else "model", "hits": [], "why": why.get(k, "")}
+                            for k in keys]
+                others = [{"key": k, "title": p["title"], "hits": [], "reason": "capacity"} for k, p in by_key.items() if k not in keys]
+                return {"selected": selected, "alternatives": others, "reasons": [], "by": "model"}
+        except (llm.LLMError, ValueError, TypeError, AttributeError):
+            pass
+    return {**choose(projects, description, capacity=capacity, locked=locked, excluded=excluded), "by": "keywords"}
+
+
 def lines(projects):
     return [text for project in projects for text in (project["title"], *project["bullets"]) if text]
 
@@ -87,11 +120,10 @@ def compose(plan: dict, template: Path | None = None, fields=None):
     projects, name = plan.get("selected", []), plan.get("name", "").strip()
     if not projects:
         raise ValueError("evidence")
-    if not name:
-        raise ValueError("identity")
     if template is None:
         doc = Document()
-        doc.add_heading(name, level=0)
+        if name:
+            doc.add_heading(name, level=0)
         if plan.get("contact"):
             doc.add_paragraph(plan["contact"])
         for p in projects:
@@ -111,14 +143,14 @@ def compose(plan: dict, template: Path | None = None, fields=None):
             field = fields.get(key) or (marker.group(1).lower() if marker and key.startswith("body:") else "")
             if not field:
                 continue
-            if field not in values or not all(values[field]) or field in used:
+            if field not in values or (field != "name" and not all(values[field])) or field in used:
                 raise ValueError("mapping")
             _replace(doc, node, values[field])
             used.add(field)
         if "projects" not in used:
             raise ValueError("mapping")
     text = "\n".join(t for _, _, t in paragraphs(doc))
-    if PLACEHOLDER.search(text) or any(t not in text for t in [name, *lines(projects)]):
+    if PLACEHOLDER.search(text) or any(t not in text for t in [name, *lines(projects)] if t):
         raise ValueError("placeholder")
     return doc
 

@@ -261,6 +261,13 @@ def action(app_id, generation, command):
     return True
 
 
+def now_due(s, app, generation):
+    """The applicant said "do it now" for a scheduled recovery: its waiting time is over."""
+    row = s.get(Recovery, app.id) if app else None
+    if row and row.generation == generation and row.phase in WAIT:
+        row.state = dict(row.state or {}, due=now().isoformat(), earliest=None)
+
+
 def claim(s, app, task, mode):
     ctx = current.get()
     row = s.get(Recovery, app.id)
@@ -277,11 +284,28 @@ def claim(s, app, task, mode):
             return False
     elif row.phase not in WAIT or generation != row.generation or now() < datetime.fromisoformat(data["due"]):
         return False
-    elif row.phase in ("reminder", "rejected"):
-        if row.phase == "rejected":
-            s.add(Task(kind="mail", ref=f"confirm:{app.id}", payload={}, priority=10))
-        transition(s, app, row, "ready" if row.phase == "rejected" else data["previous"])
+    elif row.phase == "reminder":
+        transition(s, app, row, data["previous"])
         ctx["alert"] = row.phase
+        return False
+    elif row.phase == "rejected":
+        # The site refused the human verification. After the cool-down the application is tried again by itself
+        # (a fresh verification is handed to the applicant if the site asks again) - unless something was pressed
+        # since the refusal, which is looked for first. A look for a confirmation mail goes alongside.
+        s.add(Task(kind="mail", ref=f"confirm:{app.id}", payload={}, priority=10))
+        from .agent.work import folder_of
+        draft = app.drafts[-1] if app.drafts else None
+        again = not history(folder_of(app.id), data.get("settled")) and app.status != UNKNOWN
+        if again and draft is not None and draft.review_status == "approved":
+            from .agent import approval
+            permit = (draft.schema or {}).get("submission_authorization")
+            if permit and permit.get("pressed") and not approval.rearm(draft):
+                draft.schema = {**draft.schema, "submission_authorization": {**permit, "pressed": False}}
+        if again:
+            transition(s, app, row, "resume", all_rejected=False, intent=False, snapshot=signature(app))
+        else:
+            transition(s, app, row, "ready")
+            ctx["alert"] = "rejected"
         return False
     elif data["snapshot"] != ctx["snapshot"]:
         transition(s, app, row, "paused", snapshot=ctx["snapshot"])
@@ -454,7 +478,11 @@ def interrupted(s, app, task):
     row = s.get(Recovery, app.id)
     if not row or row.phase not in ("running", "handoff") or row.state["owner"] != task.id:
         return False
-    transition(s, app, row, "unknown" if row.state.get("intent") or row.phase == "handoff" else "paused")
+    if row.state.get("intent") or row.phase == "handoff":
+        transition(s, app, row, "unknown")
+    else:
+        # cut off by a restart before anything was pressed: taken up again after a while by itself
+        transition(s, app, row, "network", 900)
     task.status = "failed"
     return True
 

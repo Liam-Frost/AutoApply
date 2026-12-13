@@ -150,7 +150,7 @@ def test_school_choice_wizard_and_revocation(browser_page, app_env):
         text = page.locator("body").inner_text()
         assert not re.search(r"UBC|PD ?Portal|CWL", text, re.I), route
     _portal(page, True)
-    assert not db.get_setting("sources.pdportal")
+    assert db.get_setting("sources.pdportal")      # choosing the school again resumes its scanning by itself
     with db.session() as s:
         assert s.get(Document, doc["id"]).name == path.name
 
@@ -207,28 +207,19 @@ def test_school_preference_changes_labels_without_changing_history(app_env):
     assert say("server.rules.theSchoolPortalIs") not in hidden
 
 
-def test_prefill_is_an_explicit_choice_and_letter_upload_keeps_its_purpose(browser_page, app_env):
+def test_the_signature_is_shown_without_any_choice_and_letter_upload_keeps_its_purpose(browser_page, app_env):
     from autoapply import knowledge
     from autoapply.models import ProfileVersion
 
     page = browser_page
-    profile = "## Identity & contact\n- Name: Synthetic Applicant\n"
+    profile = "## Identity & contact\n- Name on forms: **Synthetic Applicant** | Legal name: **Synthetic A. Applicant**\n"
     knowledge.DOCS["profile"].write_text(profile, encoding="utf8")
     with db.session() as s:
         s.add(ProfileVersion(doc="profile", content=profile, source="user", note="fixture"))
     page.goto("/settings/materials/cover")
-    prefs = page.locator(".letter-prefs")
-    prefs.locator("summary").click()
-    name = prefs.locator('[data-pref="name"]')
-    expect(name.locator("input")).to_have_value("")
-    name.locator(".adopt").first.click()
-    expect(name.locator("input")).to_have_value("Synthetic Applicant")
-    with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith("/api/settings")) as saved:
-        page.locator(".page-head button.primary").click()
-    assert saved.value.ok, saved.value.text()
-    page.reload()
-    prefs.locator("summary").click()
-    expect(name.locator("input")).to_have_value("Synthetic Applicant")
+    # Read-only: who signs, chosen from the profile; nothing to adopt or save, and no applicant fields to fill in.
+    expect(page.locator(".letter-options .signature")).to_contain_text("Synthetic Applicant")
+    expect(page.locator(".letter-prefs")).to_have_count(0)
     page.locator('a[href$="/files?kind=cl_template"]').first.click()
     path = app_env / "letter.tex"
     path.write_text(_SOURCE, encoding="utf8")

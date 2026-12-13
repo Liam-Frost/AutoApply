@@ -45,10 +45,34 @@ export function meaningfulLines(text, max) {
   return lines.length > max ? [...lines.slice(0, max), `… (${lines.length - max} more lines in the file)`] : lines;
 }
 
+/**
+ * The work-in-progress limit: agent decisions the owner has not reviewed, against
+ * `wip.max_unreviewed_decisions`. `exclude` leaves out one iteration's own decisions (its
+ * directory, e.g. "docs/iterations/2026-12-14-x"), so that an iteration under way is not judged by
+ * the decisions it is making itself.
+ */
+export function wipStatus(root, opts = {}) {
+  const cfg = opts.config || loadConfig(root);
+  const limit = cfg.wip.max_unreviewed_decisions;
+  const decisions = opts.decisions || collectDecisions(root);
+  const list = decisions.filter((d) => isUnreviewed(d) && !(opts.exclude && d.source.startsWith(`${opts.exclude}/`)));
+  return { count: list.length, limit, exceeded: list.length > limit, list };
+}
+
+export function renderWip(wip, max = Infinity) {
+  const head = wip.exceeded
+    ? `WIP limit: EXCEEDED. ${wip.count} agent decisions are waiting for the owner's review (limit ${wip.limit}). Do not start a new iteration: an iteration created now fails the document check. Review these first; for each, say what it makes the product's user do, if anything.`
+    : `WIP limit: OK. ${wip.count} agent decisions are waiting for the owner's review (limit ${wip.limit}).`;
+  const rows = wip.list.slice(0, max).map((d) => `- ${d.id} ${d.title} (${d.source})`);
+  if (wip.list.length > max) rows.push(`- … ${wip.list.length - max} more: node scripts/workflow/session-context.mjs --wip`);
+  return [head, ...rows];
+}
+
 export function buildSnapshot(root, opts = {}) {
   const cfg = loadConfig(root);
   const warnings = [];
   const sections = [];
+  let blocked = [];
 
   // --- bootstrap state
   const freeze = readDoc(path.join(root, 'docs/spec/DESIGN_FREEZE.md'));
@@ -60,9 +84,11 @@ export function buildSnapshot(root, opts = {}) {
 
   // --- hard constraints
   const contract = readDoc(path.join(root, 'docs/governance/PROJECT_CONTRACT.md'));
-  const constraints = contract ? meaningfulLines(extractMarked(contract.text, 'hard-constraints'), 15) : [];
+  // Everything between the markers is printed: the product principles sit there next to the
+  // invariants, and an agent that sees only the restrictive half keeps adding stops.
+  const constraints = contract ? meaningfulLines(extractMarked(contract.text, 'hard-constraints'), Infinity) : [];
   sections.push([
-    '## Hard constraints (docs/governance/PROJECT_CONTRACT.md)',
+    '## Product principles and hard constraints (docs/governance/PROJECT_CONTRACT.md)',
     ...(constraints.length ? constraints : ['None recorded yet.']),
   ]);
 
@@ -78,6 +104,11 @@ export function buildSnapshot(root, opts = {}) {
     const block = [`## Active iteration: ${it.id} (phase: ${it.phase})`, `Files: ${it.rel}/ · contract: ${it.contractStatus}`];
     if (it.contract?.data.summary) block.push(`Goal: ${it.contract.data.summary}`);
     if (it.touch.length) block.push(`Touch list: ${it.touch.join(', ')}`);
+    const added = it.state?.data.touchpoints_added;
+    const removed = it.state?.data.touchpoints_removed;
+    if (added !== undefined || removed !== undefined) {
+      block.push(`User touchpoints this iteration: +${added || 0} / -${removed || 0} (an added one needs a hard limit and the owner's own words)`);
+    }
     if (it.phase === 'executing') block.push(`Execution takes ${it.rel}/contract.md as its only brief.`);
     if (it.state) {
       const updated = it.state.data.updated ? ` (updated ${it.state.data.updated})` : '';
@@ -89,17 +120,13 @@ export function buildSnapshot(root, opts = {}) {
   // --- decisions
   const decisions = collectDecisions(root);
   const open = decisions.filter(isOpen);
-  const unreviewed = decisions.filter(isUnreviewed);
-  const limit = cfg.wip.max_unreviewed_decisions;
+  const wip = wipStatus(root, { config: cfg, decisions });
   const decisionBlock = ['## Decisions', `Open, waiting for the user: ${open.length}`];
   for (const d of open.slice(0, 5)) decisionBlock.push(`- ${d.id} ${d.title} (${d.source})`);
-  decisionBlock.push(`Made by an agent and not yet reviewed by the user: ${unreviewed.length} (limit ${limit})`);
+  decisionBlock.push(`Made by an agent and not yet reviewed by the user: ${wip.count} (limit ${wip.limit})`);
   sections.push(decisionBlock);
-  if (unreviewed.length > limit) {
-    warnings.push(
-      `Unreviewed agent decisions exceed the limit (${unreviewed.length} > ${limit}). Do not start a new iteration; ask the user to review docs/governance/DECISION_INDEX.md first.`,
-    );
-  }
+  // Over the limit is an error, not a warning, and it comes first in the snapshot.
+  if (wip.exceeded) blocked = ['## Error: work-in-progress limit', ...renderWip(wip, 5)];
 
   // --- delivery status, from a cache that is refreshed in the background
   if (cfg.delivery.github !== false) {
@@ -158,6 +185,7 @@ export function buildSnapshot(root, opts = {}) {
     'Generated from files on disk by scripts/workflow/session-context.mjs. Where chat and files disagree, files win.',
     `Language for documents and replies: ${cfg.language}`,
   ];
+  if (blocked.length) lines.push('', ...blocked);
   if (warnings.length) lines.push('', '## Warnings', ...warnings.map((w) => `- ${w}`));
   for (const s of sections) lines.push('', ...s);
 

@@ -16,13 +16,14 @@ def test_selection_order_and_hard_constraints():
     req = {"channel": "web", "direction": "software", "language": "en", "description": "storage and queues"}
     assert select([a, b], req)["selected"] == 2
     assert select([a, b], {**req, "version_id": 1})["selected"] == 1
-    assert select([b, {**b, "version_id": 3}], req)["reasons"] == ["tie"]
+    # Two equally good files never stop the work: the newer one is used, and the result says so.
+    assert select([b, {**b, "version_id": 3}], req) == {**select([b, {**b, "version_id": 3}], req), "selected": 3, "reasons": ["newest"]}
     assert select([{**a, "channels": ["mail"]}, b], {**req, "version_id": 1})["reasons"] == ["invalid_pin"]
     assert select([a, b], {**req, "formats": ["docx"]})["reasons"] == ["missing"]
     assert select([a, b], {**req, "language": "fr", "optional": True})["reasons"] == ["optional"]
     assert select([a], {**req, "max_bytes": 100})["selected"] is None
     assert select([a], {**req, "reviewed": True})["selected"] is None
-    image = {**b, "role": "reviewed", "reviewed": True, "derived": True, "can_send": False, "reasons": ["image_only"]}
+    image = {**b, "role": "reviewed", "reviewed": True, "derived": True, "can_send": True, "reasons": ["image_only"]}
     assert select([image], {**req, "reviewed": True})["selected"] == 2
     assert select([image], {**req, "original": True})["selected"] is None
     assert select([a, {**image, "state": "revoked"}], {**req, "reviewed": True})["selected"] is None
@@ -41,7 +42,9 @@ def test_no_blank_placeholder_or_example_is_a_finished_file(tmp_path):
     doc.add_paragraph("item", style="List Bullet")
     doc.save(path)
     caps = inspect_file(path, "resume_site")
-    assert not caps["can_send"] and caps["layout"]["table"] == caps["layout"]["manual"] == caps["layout"]["list"] == 1
+    # A real unfilled token makes it a layout to fill (said as a note on the file); ordinary words do not (below).
+    assert not caps["can_send"] and caps["reasons"] == ["placeholder"] and caps["role"] == "template"
+    assert caps["layout"]["table"] == caps["layout"]["manual"] == caps["layout"]["list"] == 1
     doc.tables[0].cell(0, 0).text = "Test evidence"
     doc.save(path)
     assert inspect_file(path, "resume_site")["can_send"]
@@ -121,7 +124,7 @@ def test_empty_profile_one_finished_resume_then_explicit_same_name_version(app_e
         s.flush()
         jid = j.id
     upload("API maintenance at a different company", "other")
-    assert not profile_init.scoring_material()
+    assert profile_init.scoring_material() == "API maintenance at a different company"      # two résumés: the newest
     job = client.get(f"/api/jobs/{jid}").json()
     chosen = client.post(f"/api/jobs/{jid}/material-plans", json={"expected_revision": job["material_revision"],
                          "version_id": first["version_id"], "method": "direct", "request_id": "pin"}).json()
@@ -172,3 +175,46 @@ def test_finished_resume_enables_scoring_and_authorised_preparation_before_profi
     assert scoring.queue_qualifying() == 1
     with db.session() as s:
         assert s.query(Task).filter_by(status="queued", kind="apply").one().payload["auto_prepare"]
+
+
+def test_ordinary_words_like_tbd_and_a_word_resume_are_sendable_without_relabelling(app_env):
+    """Owner-visible: a résumé saying "TBD" is still a résumé, and a Word résumé kept active can be sent as it is."""
+    from autoapply import config, db, material_versions
+    from autoapply.material_selection import inspect_file
+    from autoapply.models import Document
+
+    path = config.FILES / "robin.docx"
+    doc = Docx()
+    doc.add_paragraph("Robin Vale")
+    doc.add_paragraph("Graduation: TBD (expected 2027). TODO list app; placeholder text detector.")
+    doc.save(path)
+    caps = inspect_file(path, "resume_site")
+    assert caps["can_send"] and caps["reasons"] == [] and caps["role"] == "finished"
+    with db.session() as s:
+        word = Document(kind="resume_docx", name=path.name, path=str(path))
+        s.add(word)
+        s.flush()
+        v = material_versions.ensure(s, word)
+        assert material_versions.permission(s, v.id).roles_json == ["source"]
+        assert material_versions.sendable(s, v.id)
+
+
+def test_a_rescanned_posting_text_does_not_make_a_plan_stale(app_env):
+    from autoapply import config, db, material_plans, material_versions
+    from autoapply.models import Document, Job
+
+    src = config.FILES / "robin.docx"
+    doc = Docx()
+    doc.add_paragraph("Robin Vale: tide API.")
+    doc.save(src)
+    with db.session() as s:
+        job = Job(source="manual", source_id="rescan", title="API", jd_text="Old text", deadline="2027-01-01")
+        record = Document(kind="resume_site", name=src.name, path=str(src))
+        s.add_all([job, record])
+        s.flush()
+        version = material_versions.ensure(s, record)
+        plan = material_plans.create(s, job, {"expected_revision": material_plans.job_revision(job), "version_id": version.id})
+        job.jd_text, job.deadline, job.location = "Rescanned text", "2027-02-01", "Elsewhere"
+        s.flush()
+        assert material_plans.verify_input(s, job, plan) == []
+        assert material_plans.require_input(s, job, plan.id).id == plan.id

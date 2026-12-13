@@ -367,6 +367,81 @@ export const isUnreviewed = (d) =>
   d.fields.decided_by === 'agent' && d.fields.reviewed !== 'true' && d.fields.status !== 'superseded';
 export const isOpen = (d) => d.fields.status === 'open';
 
+// ---------- product-principle rules ----------
+
+// Iterations and decisions dated from this day on are held to the rules that keep work with the
+// agent: a touchpoint list and real-output acceptance in the contract, touchpoint counts in
+// state.md, a review from another model family, the work-in-progress limit, and a real `why`.
+// Older ones finished under the earlier rules and are left as they are.
+export const PRINCIPLE_RULES_FROM = '2026-12-14';
+
+/** YYYY-MM-DD from an iteration id ("2026-12-14-topic") or a decision id ("D-20261214-name"), or ''. */
+export function idDate(id) {
+  const it = /^(\d{4}-\d{2}-\d{2})/.exec(String(id || ''));
+  if (it) return it[1];
+  const d = /^D-(\d{4})(\d{2})(\d{2})-/.exec(String(id || ''));
+  return d ? `${d[1]}-${d[2]}-${d[3]}` : '';
+}
+
+export const underPrincipleRules = (id) => {
+  const d = idDate(id);
+  return !!d && d >= PRINCIPLE_RULES_FROM;
+};
+
+// The four hard limits that may interrupt the product's user (PROJECT_CONTRACT, product principles).
+export const HARD_LIMITS = ['sign-in', 'captcha', 'missing-fact', 'irreversible-consent'];
+
+// What the `why` of a decision says when the owner chose an option without giving a reason.
+export const NO_REASON = ['负责人选了选项，未给理由', 'owner chose the option; no reason given'];
+
+const FAMILIES = [
+  ['openai', /\b(gpt|openai|chatgpt|codex|o[1-9](-mini|-pro)?)\b/],
+  ['anthropic', /\b(claude|anthropic|opus|sonnet|haiku|fable)\b/],
+  ['google', /\b(gemini|google|bard|palm)\b/],
+  ['deepseek', /deepseek/],
+  ['qwen', /qwen/],
+  ['meta', /llama/],
+  ['xai', /grok/],
+  ['mistral', /mistral|codestral/],
+  ['moonshot', /kimi|moonshot/],
+  ['zhipu', /\bglm|zhipu/],
+];
+
+/**
+ * The model family behind a "<tool> / <model>" string such as "codex / gpt-6" or
+ * "claude-code / opus". The model part decides; the tool only when the model names no family
+ * (a tool such as opencode can run any family). '' when neither says.
+ */
+export function modelFamily(text) {
+  const parts = String(text || '').toLowerCase().split('/').map((s) => s.trim()).filter(Boolean);
+  for (const part of [...parts].reverse()) {
+    for (const [family, re] of FAMILIES) if (re.test(part)) return family;
+  }
+  return '';
+}
+
+/**
+ * Parse the ```wf-touchpoints block of a contract: one row per touchpoint,
+ *   + | what it is | hard limit | "the owner's words"
+ *   - | what it is | - | -
+ */
+export function parseTouchpoints(text) {
+  const rows = [];
+  const re = /```wf-touchpoints[^\n]*\n([\s\S]*?)```/g;
+  let m;
+  let found = false;
+  while ((m = re.exec(text || ''))) {
+    found = true;
+    for (const line of m[1].split(/\r?\n/)) {
+      const t = line.trim();
+      if (!t || t.startsWith('#')) continue;
+      const [change, what = '', limit = '', words = ''] = t.split('|').map((s) => s.trim());
+      rows.push({ change, what, limit: limit.toLowerCase(), words, raw: t });
+    }
+  }
+  return { found, rows };
+}
+
 export function collectAdrs(root) {
   const dir = path.join(root, 'docs/adr');
   if (!fs.existsSync(dir)) return [];

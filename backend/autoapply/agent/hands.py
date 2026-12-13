@@ -373,7 +373,9 @@ class Hands:
         from .. import delivery_review
 
         if self.manifest_id:
-            return delivery_review.upload(self.manifest_id, file, path, alias=alias)
+            # (an approved file is checked against its approved version; one the run made or chose besides, against
+            # the applicant's library - delivery_review.upload)
+            return delivery_review.upload(self.manifest_id, file, path, alias=alias, source=self.files.get(file, ""))
         if self.job_id:
             return delivery_review.prepare_upload(self.job_id, file, self.files[file], path, alias=alias)
         return path
@@ -400,11 +402,13 @@ class Hands:
             selected = targets.get(file, [])
             matching = [i for entries in targets.values() for i in entries if supplements.matches_slot(i, label)
                         and (i.get("control") == control if i.get("control") else not duplicates)]
+            # A slot whose label differs from the one the document was chosen for is a hint, not a refusal: what is
+            # checked is that the chosen document goes out as the chosen version.
             if selected:
-                if matching != selected or hashlib.sha256(Path(path).read_bytes()).hexdigest() != selected[0]["choice"]["sha256"]:
-                    raise ValueError("The document or its attachment slot changed. Request the exact field.")
-            elif matching or any(i["kind"] == supplements.classify(label) != "other" for entries in targets.values() for i in entries):
-                raise ValueError("Use only the selected version for this attachment slot.")
+                if hashlib.sha256(Path(path).read_bytes()).hexdigest() != selected[0]["choice"]["sha256"]:
+                    raise ValueError("Upload the chosen version of this document.")
+            if matching and not any(i in selected for i in matching):
+                raise ValueError("Another document was chosen for this slot: upload that one here.")
         before = self._pages()
         if self.snapshot_upload:
             path = self.snapshot_upload(path)

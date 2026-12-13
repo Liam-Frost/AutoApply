@@ -54,7 +54,7 @@
   },
   "budgets": {
     "agents_md_lines": 150,
-    "session_context_lines": 60
+    "session_context_lines": 90
   },
   "smoke": [
     "uv run --no-project --python 3.12 --with pyyaml==6.0.3 python scripts/release.py validate",

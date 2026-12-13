@@ -114,27 +114,31 @@ def _goes_on(d: Draft) -> bool:
 
 
 def _settled(s: Any, d: Draft, seen: dict | None, scope: str, *, saving_rule: bool = False) -> bool:
-    """A continuation and its final answer commit together. Only the first unmodified automatic
-    form can continue without another review. A saved rule changes the profile after this transaction."""
-    from . import consents, material_plans, tasks
+    """The last open question answered: in "auto" the agent goes on by itself and sends (as in 2.2.0) - whatever
+    version of the record this is and whatever files it has. When the applicant approves records, it waits for theirs.
+    A continuation and its final answer commit together."""
     from . import supplements
     if supplements.pending(s, d.application_id) or d.unresolved or d.application.status != "needs_input":
         return False
     lifecycle.move(d.application, "draft_ready", source="draft")
-    job = d.application.job
-    if saving_rule or not _goes_on(d):
+    if not _goes_on(d):
         return True
-    manifest = review.current(s, d)
-    plan = review.plan_id(s, manifest)
-    if plan and material_plans.verify_input(s, job, s.get(MaterialInput, plan)):
-        return True  # Keep the answer. The applicant can select a new plan separately.
-    inputs = s.get(MaterialInput, manifest.input_id)
-    grants = inputs.consent_ids_json[0] if inputs and inputs.consent_ids_json else {}
-    automatic = (d.version == 1 and manifest.revision == 2 and not plan and not manifest.items_json
-                 and not review.conflicts(s, manifest) and consents.still_valid({"consent_ids": grants}, "web"))
-    _again(job.id, tasks.deadline_priority(job.deadline), manifest, seen, review_only=not automatic,
-           session=s, scope=scope, continuation=True)
+    _rerun(s, d, review.current(s, d), seen, scope)
     return True
+
+
+def _rerun(s: Any, d: Draft, manifest: Any, seen: dict | None, scope: str, *, priority: int | None = None) -> int:
+    """The application's task, queued after the applicant's own word on its record, in the mode they set: an approved
+    record is sent; in "auto" the agent finishes it and sends it; otherwise it is prepared for their approval."""
+    from . import tasks
+    from .agent import work
+
+    job = d.application.job
+    priority = tasks.deadline_priority(job.deadline) if priority is None else priority
+    if d.review_status == "approved":
+        return _again(job.id, priority, manifest, seen, session=s, scope=scope)
+    auto = work.policy(job.company) == "auto"
+    return _again(job.id, priority, manifest, seen, review_only=not auto, continuation=auto, session=s, scope=scope)
 
 
 def _again(job_id: int, priority: int, manifest: Any, seen: dict | None, *,
@@ -197,16 +201,35 @@ def _edit(s: Any, draft_id: int, seen: dict | None) -> Draft:
     return d
 
 
-def _changed(s: Any, d: Draft, reason: str, affected: dict | None = None) -> Any:
+def _changed(s: Any, d: Draft, reason: str, affected: dict | None = None, *, requeue: bool = True,
+             keep_approval: bool = True) -> Any:
+    """The applicant changed their record (an answer, a dropped question, a note, a document): a new version of it.
+    Their own word does not take their approval back - the new version is approved as the old one was, and a send that
+    was waiting in the queue is queued again for it (``requeue``)."""
+    from .agent import approval
     from . import verification_recovery
 
     verification_recovery.edited(s, d.application)
-    if d.review_status == "approved":
-        d.schema = {k: v for k, v in {**(d.schema or {}), "review_required": True}.items()
-                    if k != "submission_authorization"}
+    waiting = False
     for task in s.query(Task).filter_by(kind="apply", ref=f"job:{d.application.job_id}", status="queued"):
         task.status = "cancelled"
-    return review.record(s, d, reason=reason, affected=affected)
+        waiting = True
+    m = review.record(s, d, reason=reason, affected=affected, by_owner=keep_approval)
+    if d.review_status != "approved" and "submission_authorization" in (d.schema or {}):
+        d.schema = {k: v for k, v in d.schema.items() if k != "submission_authorization"}
+    if d.review_status == "approved":
+        d.schema = {**(d.schema or {}), "submission_authorization": approval.authorization(d)}
+        s.flush()
+        try:      # a recovery that waited keeps its own time and goes on with the version they made
+            rescheduled = verification_recovery.reschedule_review(s, d.application, d)
+        except ValueError:
+            rescheduled = False
+        if rescheduled:
+            if tid := verification_recovery.queued(s, d.application):
+                _again(d.application.job_id, 10, m, None, session=s, scope="", recovery_task=s.get(Task, tid))
+        elif requeue and waiting:
+            _again(d.application.job_id, 10, m, None, session=s, scope="")
+    return m
 
 
 def edit_answer(draft_id: int, qid: str, value: Any, *, save_rule: str = "", remember: bool = False, seen: dict | None = None) -> dict | None:
@@ -279,6 +302,25 @@ def comment(draft_id: int, text: str, *, seen: dict | None = None) -> int:
     """What the applicant writes about the record as a whole ("say I can start in May", "use the other résumé"). It is
     kept with the record and the agent works the application again with it. Returns the task."""
     scope = f"draft:{draft_id}:comment"
+    speak = None
+    with db.session() as s:
+        review.writer(s)
+        d = s.get(Draft, draft_id)
+        if d is None:
+            raise KeyError(draft_id)
+        if d.application.status not in SENT and d.application.status != UNKNOWN and _being_worked(d.application.job_id):
+            # The agent is on this application this moment: it hears the note with the answer to its next action
+            # (and it is kept for every run after), as in 2.2.0 - not refused because a run holds the record.
+            if prior := review.request(s, scope, seen, text):
+                return int(prior.result_ref or 0)
+            speak = d.application_id
+            d.comments.append(DraftComment(comment=str(text)[:4000], result=""))
+            done = review.remember_task(s, scope, seen, 0)
+    if speak is not None:
+        from .agent import work
+
+        work.say(speak, str(text)[:2000])
+        return done
     with db.session() as s:
         review.writer(s)
         if prior := review.request(s, scope, seen, text):
@@ -287,15 +329,15 @@ def comment(draft_id: int, text: str, *, seen: dict | None = None) -> int:
         d.comments.append(DraftComment(comment=str(text)[:4000], result=""))
         from . import supplements
         if sheet := supplements.pending(s, d.application_id):
-            _changed(s, d, "revision_requested")
-            if sheet.phase == "queued":
-                supplements.update(sheet, sheet.items, "waiting", "check")
+            _changed(s, d, "revision_requested", requeue=False)
             supplements.sync_card(s, d, sheet)
             return review.remember_task(s, scope, seen, 0)
-        manifest = _changed(s, d, "revision_requested")
-        lifecycle.move(d.application, "revising", source="user")
-        job_id = d.application.job_id
-        return _again(job_id, 10, manifest, seen, review_only=True, session=s, scope=scope)
+        manifest = _changed(s, d, "revision_requested", requeue=False)
+        if d.review_status != "approved":
+            lifecycle.move(d.application, "revising", source="user")
+        # The note is the applicant's word on the record: the agent works it in the mode they set - an approved
+        # record is sent with it, in "auto" it is finished and sent, otherwise prepared for their approval.
+        return _rerun(s, d, manifest, seen, scope, priority=10)
 
 
 def use_resume(draft_id: int, which: str, *, seen: dict | None = None) -> None:
@@ -309,7 +351,10 @@ def use_resume(draft_id: int, which: str, *, seen: dict | None = None) -> None:
         sch["extra"] = {**(sch.get("extra") or {}), "resume": "base" if which == "base" else "tailored"}
         if sch != d.schema:
             d.schema = sch
-            _changed(s, d, "resume_changed")
+            manifest = _changed(s, d, "resume_changed", requeue=False)
+            # The record is made again with the résumé they chose - queued here, not left waiting for an approval
+            # that could not be given to the old files.
+            _rerun(s, d, manifest, None, "")
 
 
 class AlreadyApproved(ValueError):
@@ -402,7 +447,8 @@ def reanswer(draft_id: int, *, seen: dict) -> int:
         from . import supplements
         if supplements.pending(s, d.application_id):
             raise review.Conflict("material_pending")
-        m = _changed(s, d, "revision_requested")
+        # (the applicant asks for the record to be made again: that one waits for their approval of the new one)
+        m = _changed(s, d, "revision_requested", requeue=False, keep_approval=False)
         job = d.application.job
         return _again(job.id, tasks.deadline_priority(job.deadline), m, seen, review_only=True, session=s, scope=scope)
 
@@ -433,9 +479,6 @@ def execute(draft_id: int, *, seen: dict) -> int:
                                                      "request_id": seen["request_id"]})
             lifecycle.move(app, "approved", source="user", not_sent=True, note=T("server.api.main.youConfirmedThatThe"))
         m = review.require_approved(s, d)
-        if (d.schema or {}).get("rebuild_required"):
-            m = _changed(s, d, "revision_requested")
-            return _again(job.id, tasks.deadline_priority(job.deadline), m, seen, review_only=True, session=s, scope=scope)
         lifecycle.move(app, "approved", source="user")
         return _again(job.id, tasks.deadline_priority(job.deadline), m, seen, session=s, scope=scope)
 

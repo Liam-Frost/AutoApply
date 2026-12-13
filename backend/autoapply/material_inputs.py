@@ -13,7 +13,6 @@ from . import db, knowledge
 from .models import Job, Task
 
 _active = ContextVar("generation", default=None)
-_evidence = ContextVar("generation_facts", default=None)
 profile_lock = threading.RLock()
 
 
@@ -83,33 +82,27 @@ def bind(s, kind, payload):
 @contextmanager
 def running(task):
     token = _active.set((task.id, task.attempts, task.kind, task.payload or {}))
-    read_set = _evidence.set({})
     try:
         yield
     finally:
-        _evidence.reset(read_set)
         _active.reset(token)
-
-
-def remember_facts(job_id, application_id, requirements, refs):
-    evidence = _evidence.get()
-    if evidence is not None:
-        evidence.setdefault(job_id, (application_id, requirements, refs))
-
-
-def _verify_facts(s):
-    from . import fact_review
-
-    for application_id, requirements, refs in (_evidence.get() or {}).values():
-        if not refs:
-            continue
-        current = [p["ref"] for p in fact_review.permitted(s, application_id, requirements)]
-        if any(ref not in current for ref in refs):
-            raise HTTPException(409, "facts_changed")
 
 
 def active_input():
     return _active.get()[3].get("input_id") if _active.get() else None
+
+
+def tailoring_locked():
+    """Does this run's plan fix the résumé file? Only a plan that adjusts or composes one does; the plan every
+    application gets by default ("direct": a library file as it is) leaves the agent free to tailor."""
+    input_id = active_input()
+    if not input_id:
+        return False
+    from .models import MaterialInput
+
+    with db.session() as s:
+        record = s.get(MaterialInput, input_id)
+        return bool(record and (record.constraints_json or {}).get("method") in ("adjust", "compose"))
 
 
 def active_grants():
@@ -126,9 +119,8 @@ def check_task(s):
         raise HTTPException(409, "task_superseded")
     if kind == "profile_init":
         check_profile(payload)
-    elif payload.get("profile_revision") and payload["profile_revision"] != profile_revision():
-        raise HTTPException(409, "profile_changed")
-    _verify_facts(s)
+    # A profile saved while something was written does not discard it: the file is published, and its record says
+    # which profile revision it was written from (the payload's "profile_revision").
     if kind == "apply" and "read_manifest_id" in payload:
         from . import delivery_review
         job = s.get(Job, payload["job_id"])

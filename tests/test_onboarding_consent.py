@@ -20,33 +20,33 @@ def choose(c, action, choice, rid):
 
 def test_explicit_settings_and_manual_company_survive_restarting_setup(app_env):
     c = TestClient(app)
-    assert work.policy() == "approve" and outbox.policy() == "review"
-    assert not any(consents.enabled(a) for a in ("schedule", "prepare", "scan"))
+    assert work.policy() == "auto" and outbox.policy() == "review"
+    assert consents.enabled("schedule") and consents.enabled("prepare") and not consents.enabled("scan")
     assert c.put("/api/consents/web", json={"choice": "auto", "request_id": "old"}).status_code == 428
     db.set_setting("policy.manual_companies", ["manual firm"])
-    for choice in ("auto", "hand_over", "approve"):
+    for choice in ("approve", "hand_over", "auto"):
         choose(c, "web", choice, choice)
         assert work.policy("Normal firm") == choice
         assert work.policy("Manual Firm Ltd") == "hand_over"
         assert outbox.policy() == "review"
     assert c.put("/api/consents/web", json={"request_id": "stale", "choice": "auto", "expected_revision": 0}).status_code == 409
     assert c.put("/api/consents/web", json={"request_id": "approve", "choice": "auto", "expected_revision": 2}).status_code == 409
-    db.set_setting("submit.policy", "auto", preference_only=True)
-    assert work.policy() == "approve"
+    db.set_setting("submit.policy", "approve", preference_only=True)
+    assert work.policy() == "auto"
 
 
-def test_once_is_consumed_with_the_job_and_never_grants_automatic_work(app_env):
+def test_once_is_consumed_with_the_job(app_env):
     c = TestClient(app)
     rev = choose(c, "scan", "once", "enable-once")
     request = {"scan_revision": rev, "request_id": "consume"}
     tid = consents.scan_once(request)
     assert consents.scan_once(request) == tid
-    assert not any(consents.enabled(a) for a in consents.CHOICES)
+    assert not consents.enabled("scan")
     with db.session() as s:
         assert s.query(Task).filter_by(kind="discover").one().id == tid
 
 
-def test_revoked_task_cannot_inherit_a_new_grant(app_env):
+def test_a_task_queued_before_a_narrowing_does_not_regain_it(app_env):
     c = TestClient(app)
     choose(c, "web", "auto", "original")
     tid = tasks.enqueue("apply", ref="job:1", payload={"job_id": 1})
@@ -58,11 +58,13 @@ def test_revoked_task_cannot_inherit_a_new_grant(app_env):
     assert not consents.still_valid(payload, "web")
 
 
-@pytest.mark.parametrize("web,auto_mail", [(False, True), (True, False), (True, True)])
-def test_application_email_requires_both_permissions_and_delivers_once(app_env, monkeypatch, web, auto_mail):
+@pytest.mark.parametrize("web,auto_mail", [
+    (False, True),
+    (True, False), (True, True)])
+def test_application_email_is_sent_by_the_mail_permission_alone_and_once(app_env, monkeypatch, web, auto_mail):
     c = TestClient(app)
-    if web:
-        choose(c, "web", "auto", "web")
+    if not web:
+        choose(c, "web", "approve", "web")
     if auto_mail:
         choose(c, "mail", "auto", "mail")
     with db.session() as s:
@@ -82,7 +84,7 @@ def test_application_email_requires_both_permissions_and_delivers_once(app_env, 
 
     monkeypatch.setattr(mail, "send_message", fake_mail)
     oid = outbox.compose(aid, kind="application", to="office@example.invalid", subject="Application", body="Please consider my application.")
-    if web and auto_mail:
+    if auto_mail:
         assert outbox.send(oid, by="auto")["status"] == "sent"
         outbox.send(oid, by="auto")
         assert sent == [True]

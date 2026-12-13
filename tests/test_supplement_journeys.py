@@ -74,7 +74,7 @@ def test_local_upload_and_generate_in_place(browser_page, agent, tmp_path):
     history.get_by_text("Selected", exact=True).wait_for()
     assert panel.get_by_text("Ask the agent to continue").is_enabled()
     assert supplements.get(aid)["phase"] == "waiting"
-    assert not agent.seen
+    assert len(agent.seen) == 1      # (the run that asked for the documents; nothing runs again until the applicant says so)
 
 
 def test_browser_to_verified_file_without_submitting(browser_page, agent, tmp_path, monkeypatch):
