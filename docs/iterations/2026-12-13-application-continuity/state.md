@@ -4,7 +4,7 @@ title: 申请恢复和浏览器弹窗
 phase: delivering
 updated: 2026-12-13
 executor: codex / gpt-6
-prs: []
+prs: [202]
 ---
 已获负责人在制品例外和本机预检例外许可。合并远端 b5e9d27，保留本地其他改动。已获确认，开始执行。回退 2026-12-13-careers-sources。
 
@@ -37,3 +37,5 @@ local/run db4240f 已包含远端 b5e9d27。保留本地官网任务、邮件记
 ## PR 交付
 
 负责人追加授权只开一个 PR、不合并。以独立工作树从 master 88cdcd6 提取本轮变更。保留远端原有浏览器和申请类型判断，排除本地并行功能。仅 PR 副本匿名化两处指定对象。
+
+[PR #202](https://github.com/Liam-Frost/AutoApply/pull/202) 已建立，目标 master。独立分支 d0009bc4 的隔离验收通过。四进程全量遇到浏览器错误，六项单独复跑通过。改为两进程后，verify.mjs --iteration 2026-12-13-application-continuity 的三项全部通过，专项 26 项、全量 1681 项通过和 3 项环境跳过、前端 37 个测试文件通过。未更改断言。发布片段校验和构建通过。等待远端检查与审阅，按要求不合并。
