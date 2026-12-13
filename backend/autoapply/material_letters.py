@@ -18,6 +18,8 @@ FIXED = (2, 3, 20)
 BODY = (12, 14, 16, 18)
 PREFS = "cover_letter.preferences"
 FIELDS = ("name", "contact", "major", "portfolio", "direction", "regions", "language", "pages", "writing")
+# "<some> name[ on forms]: **Value**" anywhere in a line of the identity section
+NAMES = re.compile(r"((?:[A-Za-z][A-Za-z-]* ){0,2}name(?: on forms)?)\s*:\s*\*\*([^*\n]{1,80})\*\*", re.I)
 
 
 def _suggestions(s, settings, template):
@@ -31,7 +33,7 @@ def _suggestions(s, settings, template):
         if value == "" or value is None:
             return
         proof = digest([field, value, origin, excerpt, template["template"] if field in OPTIONS else ""])
-        if not any(row["proof"] == proof for row in result[field]):
+        if not any(row["proof"] == proof or (field == "name" and row["value"] == value) for row in result[field]):
             result[field].append({"source": origin, "value": value, "excerpt": excerpt, "proof": proof})
 
     profile = knowledge.read("profile")
@@ -44,6 +46,11 @@ def _suggestions(s, settings, template):
             for line in section["body"].splitlines():
                 label, _, value = line.lstrip("-* ").replace("**", "").replace("：", ":").partition(":")
                 value = value.strip()
+                if not fact_review.SENSITIVE.search(line) and not PLACEHOLDER.search(line):
+                    # One line may give several names, each for its own use ("Name on forms: **A** ... Legal name:
+                    # **B** ..."). Each is offered with the words it stands in; the applicant picks, nothing is chosen.
+                    for found in NAMES.finditer(line.replace("：", ":")):
+                        add("name", found.group(2).strip(), "profile", f"{found.group(1).strip()}: {found.group(2).strip()}")
                 if not value or len(value) > 500 or fact_review.SENSITIVE.search(line) or PLACEHOLDER.search(line):
                     continue
                 for field, pattern in keys.items():
@@ -261,6 +268,8 @@ def _preference(key, row, current):
         if not isinstance(value, str) or not value.strip() or len(value) > 500 or any(c in value for c in "\r\n\x00"):
             raise HTTPException(422, "preference")
         value = value.strip()
+        if key == "portfolio" and re.fullmatch(r"[\w-]+(?:\.[\w-]+)+(?:/\S*)?", value):
+            value = "https://" + value        # ("github.com/someone": the address they mean)
         if key == "portfolio" and (not safe_link(value) or value.lower().startswith("mailto:")):
             raise HTTPException(422, "unsafe_link")
         if key == "pages" and not re.fullmatch("[0-5]", value):

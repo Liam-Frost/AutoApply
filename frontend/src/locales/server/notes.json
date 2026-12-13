@@ -611,6 +611,7 @@
  "server.humanize.theApplicationFormHas": "Said by the program (humanize.py).",
  "server.humanize.theChatgptConnectorIsnt": "Said by the program (humanize.py).",
  "server.humanize.theCoverLetterCouldnt": "Said by the program (humanize.py).",
+ "server.humanize.theCoverLetterNeedsName": "Shown when a cover letter could not be written because no sender name is settled. Points to the cover letter settings.",
  "server.humanize.theCoverLetterStill": "Said by the program (humanize.py).",
  "server.humanize.theEmailWasAlready": "Said by the program (humanize.py).",
  "server.humanize.theFormHasNo": "Said by the program (humanize.py).",

@@ -611,6 +611,7 @@
  "server.humanize.theApplicationFormHas": "申请表和你批准第 \\1 版草案时不一样了：有 \\2 个新增或变化的问题需要你看，其余答案沿用。",
  "server.humanize.theChatgptConnectorIsnt": "ChatGPT 的接入组件还没有安装。",
  "server.humanize.theCoverLetterCouldnt": "求职信生成失败。",
+ "server.humanize.theCoverLetterNeedsName": "求职信还没有署名。请在“设置 → 求职信”里选定姓名，然后重新开始这个申请。",
  "server.humanize.theCoverLetterStill": "求职信还有没解决的问题：\\1",
  "server.humanize.theEmailWasAlready": "邮件已经关联过了",
  "server.humanize.theFormHasNo": "表单上没有成绩单栏，成绩单会放在求职信那一栏上传。",

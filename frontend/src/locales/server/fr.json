@@ -611,6 +611,7 @@
  "server.humanize.theApplicationFormHas": "Le formulaire de candidature a changé depuis que vous avez approuvé le brouillon v\\1 : \\2 questions nouvelles ou modifiées demandent votre relecture. Toutes les autres réponses sont reprises.",
  "server.humanize.theChatgptConnectorIsnt": "Le connecteur ChatGPT n’est pas encore installé.",
  "server.humanize.theCoverLetterCouldnt": "La lettre de motivation n’a pas pu être générée.",
+ "server.humanize.theCoverLetterNeedsName": "La lettre de motivation n’a pas de nom pour la signature. Choisissez-le dans Réglages → Lettre de motivation, puis relancez la candidature.",
  "server.humanize.theCoverLetterStill": "La lettre de motivation a encore des problèmes non résolus : \\1",
  "server.humanize.theEmailWasAlready": "Le courriel était déjà lié",
  "server.humanize.theFormHasNo": "Le formulaire n’a pas de champ pour le relevé de notes : il sera envoyé dans le champ de la lettre de motivation.",

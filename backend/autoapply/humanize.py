@@ -92,6 +92,7 @@ _RULES: list[tuple[str, str]] = [
     (r"no confirmation after submit", T("server.humanize.submitWasClickedBut")),
     (r"could not determine the form structure", T("server.humanize.couldntUnderstandThisSites")),
     (r"no résumé|No résumé", T("server.humanize.noRSumUploaded")),
+    (r"ValueError: identity\b", T("server.humanize.theCoverLetterNeedsName")),
     (r"cover-letter|cover letter", T("server.humanize.theCoverLetterCouldnt")),
     (r"interrupted|superseded", T("server.humanize.thisRunWasInterrupted")),
     (r"Locator\.|waiting for locator|TimeoutError|Timeout \d+ms|strict mode violation|is not an? <", T("server.humanize.thePageDidnT")),
