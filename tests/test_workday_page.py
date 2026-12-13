@@ -183,3 +183,35 @@ def test_a_rested_service_s_boards_are_read_in_the_browser_the_policy_chose_not_
     assert len(pages) == 1 and pages[0].visited          # the ordinary browser the policy chose read the board
     with db.session() as s:
         assert s.query(Job).filter(Job.source == "workday").count() == 21
+
+
+def test_boards_refused_in_one_browser_are_read_in_the_other(app_env, monkeypatch):
+    """A check in the hidden browser, then in a window: the boards move to the other browser, and stay there."""
+    from contextlib import contextmanager
+
+    from autoapply import browser, browser_policy, db, employers
+    from autoapply.sources import public
+
+    db.set_setting("browser.nodriver_enabled", True)
+    opened = []
+
+    @contextmanager
+    def open_page(tenant, **kw):
+        opened.append(browser_policy.select(tenant, kw.get("url", ""), kw.get("operation", "apply")).backend)
+        yield object()
+
+    def rows(page, host, tenant, site, **kw):
+        if opened[-1] == "playwright":
+            raise public.Challenged("a check")
+        return iter([{"source": "workday", "source_id": f"{tenant}:1", "company": "Demo", "title": "Intern",
+                      "apply_url": f"https://{host}/{site}/job/Intern_1", "jd_text": "x" * 300}])
+
+    monkeypatch.setattr(browser, "open_page", open_page)
+    monkeypatch.setattr(public, "workday_in_page", rows)
+    board = {"id": "e1", "name": "Demo", "kind": "workday", "ref": {"host": "demo.wd1.myworkdayjobs.com", "tenant": "demo", "site": "External", "search": ""}}
+    got = employers.read_in_browser([board], ["intern"], lambda *a: True)
+    assert opened == ["playwright", "playwright", "nodriver"]          # hidden, in a window, the other browser
+    assert got[0][2] is None                                            # read, not refused
+    opened.clear()
+    employers.read_in_browser([board], ["intern"], lambda *a: True)
+    assert opened == ["nodriver"]                                       # remembered: no refused try first

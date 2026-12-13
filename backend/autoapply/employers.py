@@ -291,17 +291,29 @@ def read_in_browser(boards: list[dict[str, Any]], terms: list[str], keep: Callab
         return []
     first = workday_board(boards[0]) or ("", "", "", "")
     url = f"https://{first[0]}/"
-    try:
-        with browser.open_page(BOARD_PAGES, url=url, operation="scan") as page:
-            return each(page)
-    except public.Challenged as err:
-        if not browser.needs_window(BOARD_PAGES):      # (a window did not help either)
-            return [(None, {}, err) for _ in boards]
-    try:
-        with browser.open_page(BOARD_PAGES, url=url, operation="scan") as page:
-            return each(page)
-    except public.Challenged as err:
-        return [(None, {}, err) for _ in boards]
+    refused: BaseException | None = None
+    for _ in range(3):
+        try:
+            with browser.open_page(BOARD_PAGES, url=url, operation="scan") as page:
+                return each(page)
+        except public.Challenged as err:
+            refused = err
+            # Shown a check while hidden: its pages open in a window from now on. Shown one in a window too: the
+            # boards are read in the other browser from now on (as an application moves when a site refuses one).
+            if not browser.needs_window(BOARD_PAGES) and not _other_browser(url):
+                break
+    return [(None, {}, refused) for _ in boards]
+
+
+def _other_browser(url: str) -> bool:
+    """The boards' pages move to the browser they have not been refused in; False when there is none to move to."""
+    from . import browser_policy, db
+
+    if not db.get_setting("browser.nodriver_enabled"):
+        return False
+    now = browser_policy.select(BOARD_PAGES, url, "scan").backend
+    other = "nodriver" if now == "playwright" else "playwright"
+    return browser_policy.remember(BOARD_PAGES, other) and browser_policy.select(BOARD_PAGES, url, "scan").backend == other
 
 
 def priority_names() -> set[str]:
