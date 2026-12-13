@@ -52,8 +52,11 @@ const pop = ref(null)
 const place = ref({})
 let typed = '', typedAt = 0
 
+let anchorTop, anchorLeft
 function position() {
   const r = btn.value.getBoundingClientRect()
+  anchorTop = r.top
+  anchorLeft = r.left
   const below = window.innerHeight - r.bottom
   const h = Math.min(320, options.value.length * 34 + 10)
   const up = below < h + 12 && r.top > below
@@ -61,7 +64,12 @@ function position() {
     ...(up ? { bottom: window.innerHeight - r.top + 4 + 'px' } : { top: r.bottom + 4 + 'px' }) }
 }
 function outside(e) { if (!btn.value.contains(e.target) && !(pop.value && pop.value.contains(e.target))) close() }
-function scrolled(e) { if (!(pop.value && pop.value.contains(e.target))) close() }
+function scrolled(e) {
+  if (pop.value?.contains(e.target)) return
+  // A scroll that brought the button into view may be delivered after it opened.
+  const r = btn.value.getBoundingClientRect()
+  if (r.top !== anchorTop || r.left !== anchorLeft) close()
+}
 async function show() {
   if (props.disabled || open.value) return
   open.value = true
@@ -101,7 +109,10 @@ function onKey(e) {
     if (['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(k)) { e.preventDefault(); show() }
     return
   }
-  if (k === 'Escape' || k === 'Tab') { close(); if (k === 'Escape') e.preventDefault() }
+  if (k === 'Escape' || k === 'Tab') {
+    close()
+    if (k === 'Escape') { e.preventDefault(); e.stopPropagation() }
+  }
   else if (k === 'ArrowDown') { e.preventDefault(); move(1) }
   else if (k === 'ArrowUp') { e.preventDefault(); move(-1) }
   else if (k === 'Home') { e.preventDefault(); active.value = -1; move(1) }

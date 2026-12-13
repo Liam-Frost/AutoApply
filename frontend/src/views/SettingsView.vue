@@ -254,7 +254,17 @@ function setTakes(ch, cat, on) {
   all[ch] = on ? [...new Set([...cur, cat])] : cur.filter((x) => x !== cat)
   s.value['notify.channel_categories'] = all
 }
-const hasWord = computed(() => docs.value.some((d) => d.kind === 'resume_docx' && d.active))
+const wordSources = computed(() => docs.value.filter(d => d.kind === 'resume_docx' && d.ext === 'docx' && d.active &&
+  !d.missing && !d.channels?.length && !d.directions?.length && d.capabilities?.can_read && d.capabilities?.can_edit &&
+  ['source', 'finished'].includes(d.role)))
+const hasWord = computed(() => wordSources.value.length === 1 || wordSources.value.filter(d => d.default).length === 1)
+const letters = computed(() => docs.value.filter(d => d.active && d.kind === 'cl_template'))
+const selectedLetter = computed(() => {
+  const template = info.value.letter_preview?.template
+  // Different mappings can share the same source bytes. Follow the same default as the renderer.
+  const selected = letters.value.length === 1 ? letters.value[0] : letters.value.find(d => d.default)
+  return template && selected?.sha256 === template ? selected : null
+})
 function fieldsSaved(values) {
   for (const key of ['title_none', 'title_role_any']) {
     const path = 'intake.' + key
@@ -337,7 +347,7 @@ onMounted(() => { load(); loadDiscord() })
             <textarea id="f-role-any" class="plain" rows="3" :value="csv('intake.title_role_any')" @change="setCsv('intake.title_role_any', $event.target.value)"></textarea></div>
           <div class="field"><label for="f-title-none">{{ $t('settings.page.titlesCantContainThese') }}</label>
             <input id="f-title-none" :value="csv('intake.title_none')" @change="setCsv('intake.title_none', $event.target.value)" /></div>
-          <div class="field"><label for="f-programs">{{ $t('settings.page.yourProgrammeOfStudy') }}<HelpPop :text="$t('settings.page.someSourcesAUniversitys')" /></label>
+          <div v-if="persona.features.portal === 'ubc'" class="field"><label for="f-programs">{{ $t('settings.page.yourProgrammeOfStudy') }}<HelpPop :text="$t('settings.page.someSourcesAUniversitys')" /></label>
             <input id="f-programs" :value="csv('intake.programs')" :placeholder="$t('settings.page.forExampleComputer')" @change="setCsv('intake.programs', $event.target.value)" /></div>
           <div class="kv">
             <label>{{ $t('settings.page.locatedIn') }}</label>
@@ -475,7 +485,9 @@ onMounted(() => { load(); loadDiscord() })
       <SetSection id="resume" :title="$t('settings.page.rSum')">
         <div class="card">
           <CardHead :title="$t('settings.page.tailorRSumTo')" :help="$t('settings.page.forEachPostingThe')" />
-          <div v-if="s['tailor.mode'] !== 'off' && !hasWord" class="callout warn"><Icon name="alert" /><span>{{ $t('settings.page.thereIsNoWord') }}<router-link to="/files">{{ $t('settings.page.uploadOneInThe') }}</router-link>{{ $t('settings.page.withThePurposeR') }}</span></div>
+          <p class="hint">{{ $t('discovery.tailor') }} <router-link to="/files">{{ $t('profile.openTheLibrary') }}</router-link></p>
+          <p v-if="wordSources.length > 1 && !hasWord" class="callout warn">{{ $t('discovery.multi') }}</p>
+          <div v-else-if="s['tailor.mode'] !== 'off' && !hasWord" class="callout warn"><Icon name="alert" /><span>{{ $t('settings.page.thereIsNoWord') }}<router-link to="/files">{{ $t('settings.page.uploadOneInThe') }}</router-link>{{ $t('settings.page.withThePurposeR') }}</span></div>
           <div class="choice">
             <label :class="{ on: s['tailor.mode'] === 'off' }"><input v-model="s['tailor.mode']" type="radio" value="off" /><div><b>{{ $t('settings.page.noChanges') }}</b><span>{{ $t('settings.page.allPostingsUseThe') }}</span></div></label>
             <label :class="{ on: s['tailor.mode'] === 'select' }"><input v-model="s['tailor.mode']" type="radio" value="select" /><div><b>{{ $t('settings.page.reorderOnly') }}</b><span>{{ $t('settings.page.reordersBulletPointsProjects') }}</span></div></label>
@@ -505,6 +517,12 @@ onMounted(() => { load(); loadDiscord() })
       </SetSection>
 
       <SetSection id="cover" :title="$t('settings.page.coverLetter')">
+        <p class="hint">{{ $t('discovery.letter') }} <router-link to="/files?kind=cl_template">{{ $t('profile.openTheLibrary') }}</router-link></p>
+        <p v-if="selectedLetter" class="hint">
+          <router-link :to="{ path: '/files', query: { open: selectedLetter.id } }">{{ selectedLetter.name }}</router-link>
+          <span v-if="selectedLetter.capabilities?.project && !selectedLetter.fields?.body"> {{ $t('discovery.unmapped') }}</span>
+        </p>
+        <p v-else-if="letters.length > 1" class="hint">{{ $t('discovery.multi') }}</p>
         <MaterialLetterSettings :form="s" :saved="saved" :preview="info.letter_preview" />
       </SetSection>
 

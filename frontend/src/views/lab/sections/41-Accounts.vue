@@ -56,7 +56,7 @@ const cards = reactive([
   { p: { key: 'c', name: 'Microsoft', email: '', session: null }, state: '' },
   { p: { key: 'd', name: 'Apple', note: 'Apple asks for two-factor authentication at every sign-in from a new browser.', email: '', session: null }, state: 'trying' },
   { p: { key: 'e', name: 'GitHub', email: 'alex@example.com', session: { saved_at: iso(-1), valid_until: iso(20), expired: false } }, state: 'The window was closed before the sign-in finished (net::ERR_ABORTED at https://github.example/login?return_to=%2Fsettings%2Fprofile)' },
-  { p: { key: 'f', name: 'Northfield University Single Sign-On (CWL)', custom: true, email: '', session: { saved_at: iso(-0.05), valid_until: null, expired: false } }, state: '' },
+  { p: { key: 'f', name: 'Northfield University Single Sign-On', custom: true, email: '', session: { saved_at: iso(-0.05), valid_until: null, expired: false } }, state: '' },
   { p: { key: 'g', name: 'XING', region: 'German-speaking region', email: '', session: null }, state: 'sign-in verification timed out' },
   { p: { key: 'h', name: 'SEEK', region: 'Australia, New Zealand', email: 'a@example.com', session: { saved_at: iso(-30), valid_until: iso(2), expired: false } }, state: '' },
 ])

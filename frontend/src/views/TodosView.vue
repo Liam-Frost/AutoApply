@@ -20,7 +20,7 @@ import EntityCell from '../components/cells/EntityCell.vue'
 import DataState from '../components/DataState.vue'
 import { dataState, useRefresh } from '../data'
 import TechDetails from '../components/TechDetails.vue'
-import { ask, fmtTime, run, run as runAction, toast } from '../ui'
+import { ask, fmtTime, run, run as runAction, toast, visibleTask } from '../ui'
 import { t } from '../i18n/catalog'
 import { dateOf, dateTimeOf, dayText, listed } from '../i18n/format'
 
@@ -165,7 +165,7 @@ const MAIL_WHY = {
 const mailReasons = (c) => (c.reasons || []).filter((r) => MAIL_REASON[r]).slice(0, 2).map((r) => T(MAIL_REASON[r])).join(' · ')
 
 async function read() {
-  todos.value = await api.get('/todos')
+  todos.value = (await api.get('/todos')).filter(visibleTask)
   // (a mail that says something about its posting - its number, its title: that application offered as chosen; the
   // applicant's own choice, once made, stays)
   for (const t of todos.value) if (t.kind === 'mail_unmatched' && t.suggested && picked.value[t.id] === undefined) picked.value[t.id] = t.suggested

@@ -156,7 +156,9 @@ def describe(s, doc: Document) -> dict:
     opts = perm.allowed_for_json
     role = perm.roles_json[0]
     caps = v.capabilities_json
-    if v.storage_key and (role != caps.get("role") or (v.format == "pdf" and caps.get("reasons") == ["unreadable"])):
+    if caps.get("project"):
+        caps = {**caps, "role": role, "can_edit": bool(v.project_json.get("entries")) and role in ("source", "template")}
+    elif v.storage_key and (role != caps.get("role") or (v.format == "pdf" and caps.get("reasons") == ["unreadable"])):
         caps = material_selection.inspect_file(Path(v.storage_key), doc.kind, role)
     rev = hashlib.sha256(json.dumps([doc.id, doc.kind, doc.name, doc.active, v.id, v.sha256, perm.revision,
                                      (doc.meta or {}).get("archived", False)], ensure_ascii=False).encode()).hexdigest()

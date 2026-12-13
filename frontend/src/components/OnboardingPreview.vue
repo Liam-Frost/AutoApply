@@ -5,6 +5,7 @@ import { latestRequest, requestId } from '../onboarding'
 import { temporary } from '../onboardingApi'
 import { t } from '../i18n/catalog'
 import { listed } from '../i18n/format'
+import { visibleKind } from '../ui'
 import Trunc from './Trunc.vue'
 import PdfView from './PdfView.vue'
 
@@ -39,7 +40,7 @@ async function load() {
   try {
     const [p, docs] = await Promise.all([api.get('/persona'), api.get('/documents')])
     const profile = p.has_profile ? [{ key: 'profile', label: t('welcome.profile'), ref: { kind: 'profile', revision: p.profile_revision } }] : []
-    const files = docs.filter(d => d.active && !d.job_id && d.version_id && !d.missing && !d.channels?.length && !d.directions?.length)
+    const files = docs.filter(d => visibleKind(d.kind) && d.active && !d.job_id && d.version_id && !d.missing && !d.channels?.length && !d.directions?.length)
     templates.value = files.filter(d => ['resume_docx', 'source', 'resume_site'].includes(d.kind) &&
       (d.role === 'template' && d.ext === 'docx' && d.capabilities?.can_edit ||
        ['source', 'template'].includes(d.role) && ['tex', 'zip'].includes(d.ext) && d.entry && d.fields?.body))

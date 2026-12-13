@@ -1,8 +1,8 @@
 <script setup>
 import { t as T } from '../i18n/catalog'
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
-import { toast } from '../ui'
+import { toast, visibleTenant } from '../ui'
 import CardHead from './CardHead.vue'
 import Icon from './Icon.vue'
 import IconButton from './IconButton.vue'
@@ -10,6 +10,11 @@ import Trunc from './Trunc.vue'
 
 const props = defineProps({ s: { type: Object, required: true } })
 const status = ref(null)
+const rules = computed(() => props.s['browser.rules'].filter(rule => visibleTenant(rule.tenant)))
+function remove(rule) {
+  const all = props.s['browser.rules']
+  all.splice(all.indexOf(rule), 1)
+}
 const busy = ref(false)
 const load = async () => { try { status.value = await api.get('/browser/status') } catch (e) { toast(e.message, 'bad') } }
 const add = () => { props.s['browser.rules'].push({ domain: '', backend: 'nodriver', operations: [] }) }
@@ -42,21 +47,21 @@ onMounted(load)
     <div class="set-actions"><button :disabled="busy || !status?.installed" @click="test">{{ busy ? $t('settings.browser.testing') : $t('settings.browser.testTheBrowserWith') }}</button></div>
   </div>
   <div class="card">
-    <CardHead :title="$t('settings.browser.siteRules')" :help="$t('settings.browser.anAccountRuleSays')" :note="props.s['browser.rules'].length || ''">
+    <CardHead :title="$t('settings.browser.siteRules')" :help="$t('settings.browser.anAccountRuleSays')" :note="rules.length || ''">
       <button class="sm" @click="add"><Icon name="plus" />{{ $t('settings.browser.addRule') }}</button>
     </CardHead>
-    <div v-if="props.s['browser.rules'].length" class="rule-rows">
+    <div v-if="rules.length" class="rule-rows">
       <div class="rule-row head" aria-hidden="true"><span>{{ $t('settings.browser.ruleFor') }}</span><span>{{ $t('settings.browser.siteId') }} / {{ $t('settings.browser.domain') }}</span><span>{{ $t('settings.browser.whichBrowserToUse') }}</span><span>{{ $t('settings.browser.usedFor') }}</span><span></span></div>
-      <div v-for="(rule, i) in props.s['browser.rules']" :key="i" class="rule-row">
+      <div v-for="(rule, i) in rules" :key="i" class="rule-row">
         <AaSelect :model-value="rule.tenant !== undefined ? 'tenant' : 'domain'" :aria-label="$t('settings.browser.whetherTheRuleIs')" @update:model-value="setKind(rule, $event)">
           <option value="tenant">{{ $t('settings.browser.accountTenant') }}</option><option value="domain">{{ $t('settings.browser.domain') }}</option>
         </AaSelect>
-        <input v-if="rule.tenant !== undefined" v-model="rule.tenant" placeholder="pdportal:ubc" :aria-label="$t('settings.browser.siteId')" />
+        <input v-if="rule.tenant !== undefined" v-model="rule.tenant" placeholder="workday:example" :aria-label="$t('settings.browser.siteId')" />
         <input v-else v-model="rule.domain" placeholder="accounts.google.com" :aria-label="$t('settings.browser.domain')" />
         <AaSelect v-model="rule.backend" :aria-label="$t('settings.browser.whichBrowserToUse')"><option value="playwright">{{ $t('settings.browser.engineOwn') }}</option><option value="nodriver">{{ $t('settings.browser.engineOrdinary') }}</option></AaSelect>
         <div v-if="rule.tenant === undefined" class="set-opts"><label v-for="(label, key) in OPS" :key="key"><input v-model="rule.operations" type="checkbox" :value="key" /> {{ label }}</label></div>
         <span v-else class="meta small">{{ $t('settings.browser.allWork') }}</span>
-        <IconButton icon="trash" :label="$t('settings.browser.delete')" @click="props.s['browser.rules'].splice(i, 1)" />
+        <IconButton icon="trash" :label="$t('settings.browser.delete')" @click="remove(rule)" />
       </div>
     </div>
   </div>

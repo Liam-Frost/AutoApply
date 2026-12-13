@@ -276,7 +276,7 @@ def run(*, notify_user: bool = True) -> dict[str, Any]:
         from . import employers as _emp
 
         _emp.migrate_legacy()
-        n_src = sum(1 for e in _emp.listing() if e.get("enabled", True)) + (1 if st["sources.pdportal"] else 0)
+        n_src = sum(1 for e in _emp.listing() if e.get("enabled", True)) + (1 if _school_scan(st) else 0)
         notify.send("task_started", messages.discover_started(n_src), ref="discover")
 
     summary["intake"] = {}
@@ -357,7 +357,7 @@ def run(*, notify_user: bool = True) -> dict[str, Any]:
         one(e["name"], source, lambda rows=rows: rows, scope, _stats=stats, **extra)
     if needs_someone is not None:
         raise needs_someone
-    if st["sources.pdportal"]:
+    if _school_scan(db.all_settings()):
         try:
             from .sources import pdportal
 
@@ -410,6 +410,10 @@ def remember(summary: dict[str, Any]) -> None:
     db.set_setting("sources.history", {k: v for k, v in hist.items() if str(v.get("last_at") or "") >= old})
 
 
+def _school_scan(settings):
+    return settings["sources.pdportal"] and (settings.get("persona") or {}).get("portal") == "ubc"
+
+
 def report() -> dict[str, Any]:
     """For every source that is read: when it last could be read, what it gave then, why the rest was dropped, and where
     the postings it gave stand now - enough for the line, not enough, ruled out, not scored yet."""
@@ -446,7 +450,7 @@ def report() -> dict[str, Any]:
         src, scope = employers.source_of(e)
         mine = [j for j in jobs if j[0] == src and (scope is None or j[1] == scope)]
         rows.append(row(e["name"], employers.KIND_LABEL.get(e["kind"], e["kind"]), mine, line(e["name"], src), priority=bool(e.get("priority"))))
-    if st["sources.pdportal"]:
+    if _school_scan(st):
         rows.append(row("pdportal", "UBC PD Portal", [j for j in jobs if j[0] == "pdportal"], line("", "pdportal"), priority=False, exempt=True))
     last = max((str(h.get("last_at") or "") for h in hist.values()), default="") or None
     total: dict[str, int] = {}
