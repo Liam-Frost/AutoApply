@@ -6,8 +6,8 @@
 ; uninstaller, the log. It copies a new version into {app}\.staged and leaves the version that is installed alone.
 ; What only this program needs is in [Code]:
 ;   - it refuses to run while AutoApply is running, and says how to quit it (nothing is killed);
-;   - it runs scripts\prepare.py with the uv it brought: that puts the new files in place, gets Python, the
-;     dependencies and the browser, and puts the previous version back if any of it fails or is cancelled;
+;   - it runs scripts\prepare.py with the bundled interpreter, verifies the dependencies and
+;     browser before committing the files, and restores the previous copy on failure;
 ;   - uninstalling keeps your data unless you say otherwise.
 ;
 ; Without a window:  AutoApply-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR="..." /LANG=en /TASKS="desktopicon,startmenuicon"
@@ -53,7 +53,7 @@ UninstallDisplayName={#AppName}
 WizardStyle=modern dynamic
 Compression=lzma2
 SolidCompression=yes
-; Python, the dependencies and the browser are downloaded after the files are copied
+; The dependencies and browser may be downloaded after copying the files.
 ExtraDiskSpaceRequired=1610612736
 SetupLogging=yes
 UninstallLogging=yes
@@ -85,8 +85,8 @@ en.PrepTitle=Getting AutoApply ready
 zh.PrepTitle=正在准备 AutoApply
 en.PrepSub=The first time this takes a few minutes, most of it downloading. You can leave this window alone.
 zh.PrepSub=第一次需要几分钟，主要是下载。这个窗口可以放在一边。
-en.Step0=Getting Python...
-zh.Step0=正在准备 Python…
+en.Step0=Checking the included Python runtime...
+zh.Step0=正在检查随包 Python…
 en.Step1=Putting the new files in place...
 zh.Step1=正在放置新版本的文件…
 en.Step2=Installing the dependencies (about 300 MB the first time)...
@@ -105,8 +105,16 @@ en.NotFinished=AutoApply is not ready yet
 zh.NotFinished=AutoApply 还没有准备好
 en.Err_cancelled=You stopped the installation. If a version was installed before, it is back in place. Run setup again to continue; what was already downloaded is kept.
 zh.Err_cancelled=你停止了安装。如果之前装有旧版本，它已经恢复原样。重新运行安装程序即可继续，已经下载的内容不会重新下载。
-en.Err_bootstrap=Python could not be downloaded (usually the network). Nothing that was installed before was changed. Run setup again to continue.
-zh.Err_bootstrap=Python 下载失败（多数是网络问题）。之前安装的内容没有被改动。重新运行安装程序即可继续。
+en.Err_bootstrap=The bundled interpreter could not start. Check the runtime and directory access in this attempt's log.
+zh.Err_bootstrap=随包解释器未能启动。请查看本次日志中的运行时和目录访问结果。
+en.Err_runtime=The Python files or environment could not be verified. Check this package and its log.
+zh.Err_runtime=未能核实 Python 文件或环境。请核对安装包及本次日志。
+en.Err_access=The installation directory is unavailable or out of space. Check permissions and free space.
+zh.Err_access=无法访问安装目录或磁盘空间不足。请检查权限和可用空间。
+en.Err_import=The application or tray could not be loaded in the new environment.
+zh.Err_import=新环境中无法加载应用或托盘。
+en.Err_interrupted=An earlier installation was interrupted. Preserve the previous folder and check the log before continuing.
+zh.Err_interrupted=上次安装中断。请保留旧版目录，核对日志后再继续。
 en.Err_files=The new files could not be put in place (a file may be open in another program). The previous version is untouched.
 zh.Err_files=新版本的文件放置失败（可能有文件被别的程序占用）。之前的版本没有被改动。
 en.Err_deps=The dependencies could not be installed (usually the network). Run setup again to continue; what was already downloaded is kept.
@@ -115,8 +123,8 @@ en.Err_deps_restored=The dependencies of the new version could not be installed 
 zh.Err_deps_restored=新版本的依赖安装失败（多数是网络问题）。之前的版本已经恢复，可以照常使用。重新运行安装程序即可升级。
 en.Err_deps_broken=The dependencies could not be installed, and the previous version's could not be restored. Your data is untouched. Run setup again when the network works.
 zh.Err_deps_broken=依赖安装失败，旧版本的依赖也没能恢复。你的数据没有被改动。请在网络正常时重新运行安装程序。
-en.Err_browser=The browser the program uses could not be downloaded (usually the network). Everything else is installed. Run setup again to finish.
-zh.Err_browser=程序用的浏览器下载失败（多数是网络问题）。其余部分已经装好。重新运行安装程序即可完成。
+en.Err_browser=The browser download did not complete. Check this attempt's log and retry.
+zh.Err_browser=浏览器未能下载完成。请检查本次日志后重试。
 en.Err_browser_libs=The browser the program uses was downloaded but cannot start. The log has the details.
 zh.Err_browser_libs=程序用的浏览器已经下载，但启动不了。详细情况在日志里。
 en.SeeLog=The details are in:%n%1
@@ -130,6 +138,8 @@ Name: "startmenuicon"; Description: "{cm:TaskStartMenu}"
 Name: "autostart"; Description: "{cm:TaskAutostart}"; Flags: unchecked
 
 [Files]
+Source: "{#Stage}\python\*"; DestDir: "{app}\tools\{#PythonFolder}"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "{#Stage}\runtime.sha256"; DestDir: "{app}\tools\{#PythonFolder}"; Flags: ignoreversion
 Source: "{#Stage}\app\*"; DestDir: "{app}\.staged"; Flags: recursesubdirs createallsubdirs ignoreversion
 Source: "{#Stage}\uv.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "{#Repo}\scripts\package\windows\autoapply.ico"; DestDir: "{app}"; Flags: ignoreversion
@@ -188,12 +198,13 @@ var
   Locator, Services, Found: Variant;
 begin
   Result := False;
-  if not DirExists(Dir + '\.venv') then
+  if not DirExists(Dir + '\.venv') and not DirExists(Dir + '\data\releases') then
     exit;
   try
     Locator := CreateOleObject('WbemScripting.SWbemLocator');
     Services := Locator.ConnectServer('.', 'root\CIMV2');
-    Found := Services.ExecQuery('SELECT ProcessId FROM Win32_Process WHERE ExecutablePath LIKE ''' + Like(Dir + '\.venv\') + '%''');
+    Found := Services.ExecQuery('SELECT ProcessId FROM Win32_Process WHERE ExecutablePath LIKE ''' + Like(Dir + '\.venv\') +
+      '%'' OR ExecutablePath LIKE ''' + Like(Dir + '\data\releases\') + '%'' OR ExecutablePath LIKE ''' + Like(Dir + '\tools\python-') + '%''');
     Result := Found.Count > 0;
   except
     Log('Could not ask Windows which programs are running: ' + GetExceptionMessage);
@@ -231,10 +242,32 @@ begin
     end;
 end;
 
-procedure Prepare;
-{ The second half: scripts\prepare.py, started with the uv that came in this package, watched through two small files. }
+function RuntimeValid(Folder: String): Boolean;
 var
-  App, Uv, Script, Status, Done, Params: String;
+  Manifest, FileName: String;
+  Lines: TArrayOfString;
+  I: Integer;
+begin
+  Result := False;
+  Manifest := Folder + '\runtime.sha256';
+  try
+    if CompareText(GetSHA256OfFile(Manifest), '{#PythonManifest}') <> 0 then exit;
+    if not LoadStringsFromFile(Manifest, Lines) then exit;
+    for I := 0 to GetArrayLength(Lines) - 1 do begin
+      FileName := Folder + '\' + Copy(Lines[I], 67, Length(Lines[I]));
+      if not FileExists(FileName) then exit;
+      if CompareText(GetSHA256OfFile(FileName), Copy(Lines[I], 1, 64)) <> 0 then exit;
+    end;
+    Result := True;
+  except
+    Result := False;
+  end;
+end;
+
+procedure Prepare;
+{ Verify before starting Python. The installer and the UI share the same attempt number. }
+var
+  App, Uv, Script, Status, Done, Params, Attempt, Runtime, StartLog: String;
   Text: AnsiString;
   Code, Step, Pct, Part, P: Integer;
   Rest: String;
@@ -245,14 +278,30 @@ begin
   Status := ExpandConstant('{param:STATUSDIR|{tmp}}') + '\prepare.status';
   Done := ExpandConstant('{param:STATUSDIR|{tmp}}') + '\prepare.done';
   CancelFile := ExpandConstant('{param:STATUSDIR|{tmp}}') + '\prepare.cancel';
-  SaveStringToFile(Status, '0 -1 0', False);        { getting Python: prepare.py writes the rest }
-  ForceDirectories(App + '\data\logs');
-  PrepLog := App + '\data\logs\setup-' + GetDateTimeString('yyyymmdd-hhnnss', #0, #0) + '.log';
-  { cmd only so that a uv that cannot even get Python leaves a result (prepare.py writes its own) and what uv said
-    about it is kept, in a file of its own: prepare.py's log cannot be open twice }
-  Params := '/d /c ""' + Uv + '" run --no-project --python 3.12 "' + Script + '" --root "' + App + '" --staged "' + App + '\.staged" --uv "' + Uv +
-            '" --status "' + Status + '" --done "' + Done + '" --cancel "' + CancelFile + '" --log "' + PrepLog + '" >> "' + ChangeFileExt(PrepLog, '') + '-start.log" 2>&1 || if not exist "' + Done + '" (echo error bootstrap> "' + Done + '")"';
-  Log('Starting: ' + Params);
+  SaveStringToFile(Status, '0 -1 0', False);
+  Attempt := ExpandConstant('{param:ATTEMPT|}');
+  if (Length(Attempt) <> 18) or (StrToInt64Def(Attempt, -1) <= 0) then
+    Attempt := GetDateTimeString('yyyymmdd-hhnnss-zzz', #0, #0);
+  if not ForceDirectories(App + '\data\logs') then begin
+    Outcome := 'access';
+    SaveStringToFile(Done, 'error access', False);
+    exit;
+  end;
+  PrepLog := App + '\data\logs\setup-' + Attempt + '.log';
+  StartLog := ChangeFileExt(PrepLog, '') + '-start.log';
+  Runtime := App + '\tools\{#PythonFolder}';
+  SaveStringToFile(StartLog, 'Checking Python {#PythonVersion} x64' + #13#10, False);
+  if not RuntimeValid(Runtime) then begin
+    Outcome := 'runtime';
+    SaveStringToFile(StartLog, 'runtime: integrity check failed', True);
+    SaveStringToFile(Done, 'error runtime', False);
+    exit;
+  end;
+  SaveStringToFile(StartLog, 'runtime: verified' + #13#10, True);
+  Params := '/d /v:off /c ""' + Runtime + '\python.exe" -I -B "' + Script + '" --root "' + App + '" --staged "' + App + '\.staged" --uv "' + Uv +
+            '" --runtime "' + Runtime + '\python.exe" --python-version {#PythonVersion} --status "' + Status + '" --done "' + Done + '" --cancel "' + CancelFile + '" --log "' + PrepLog +
+            '" || if not exist "' + Done + '" (echo error bootstrap> "' + Done + '")"';
+  Log('Starting verified bundled Python {#PythonVersion}');
   Page.SetText(CustomMessage('Step0'), '');
   Page.Show;
   WasCancel := WizardForm.CancelButton.OnClick;
@@ -262,6 +311,7 @@ begin
   try
     if not Exec(ExpandConstant('{cmd}'), Params, App, SW_HIDE, ewNoWait, Code) then begin
       Outcome := 'bootstrap';
+      SaveStringToFile(Done, 'error bootstrap', False);
       Log('Could not start it: ' + SysErrorMessage(Code));
       exit;
     end;
@@ -362,8 +412,8 @@ var
 begin
   { the installer's own log is written to the temporary folder, which Windows clears: keep a copy with the data }
   App := WizardDirValue;
-  if (Outcome <> '') and DirExists(App + '\data\logs') then
-    CopyFile(ExpandConstant('{log}'), App + '\data\logs\setup-' + GetDateTimeString('yyyymmdd-hhnnss', #0, #0) + '-installer.log', False);
+  if (PrepLog <> '') and DirExists(App + '\data\logs') then
+    CopyFile(ExpandConstant('{log}'), ChangeFileExt(PrepLog, '') + '-installer.log', False);
 end;
 
 { --- removing --- }

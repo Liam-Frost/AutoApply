@@ -44,6 +44,7 @@ export const ERRORS = {
   'not-here': { key: 'about.error.notHere', stage: 'prepare', retry: false },
   'no-package': { key: 'about.error.noPackage', stage: 'prepare', retry: false },
   'no-uv': { key: 'about.error.noUv', stage: 'prepare', retry: false },
+  'windows-installer-required': { key: 'onboarding.installerRequired', stage: 'prepare', retry: false },
   checksum: { key: 'about.error.checksum', stage: 'prepare', retry: true },
   incomplete: { key: 'about.error.incomplete', stage: 'prepare', retry: true },
   interrupted: { key: 'about.error.interrupted', stage: 'prepare', retry: true },

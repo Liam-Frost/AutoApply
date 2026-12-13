@@ -17,8 +17,8 @@ import re
 from pathlib import Path
 from typing import Any
 
-from . import db, lifecycle, notify
-from .models import Application, Outgoing, Todo, now
+from . import consents, db, delivery_review as review, lifecycle, material_inputs, notify
+from .models import UNKNOWN, Application, MaterialInput, Outgoing, RequestReceipt, Todo, now
 
 log = logging.getLogger("autoapply.outbox")
 
@@ -32,7 +32,7 @@ class NotNow(ValueError):
 
 
 def policy() -> str:
-    return "auto" if db.get_setting("mail.send") == "auto" else "review"
+    return "auto" if consents.enabled("mail") else "review"
 
 
 def missing(text: str) -> list[str]:
@@ -53,14 +53,26 @@ def as_dict(o: Outgoing) -> dict[str, Any]:
             "sent_from": o.sent_from, "can_edit": o.status in OPEN}
 
 
+def _describe(s: Any, o: Outgoing) -> dict[str, Any]:
+    out = {**as_dict(o), **review.describe(s, o)}
+    if o.status == "sent":
+        recorded = review.latest(s, o)
+        out["attachments"] = [{"name": item["name"], "there": Path(item.get("storage_key") or "").is_file()}
+                              for item in recorded.items_json]
+    return out
+
+
 def get(outgoing_id: int) -> dict[str, Any] | None:
-    from . import mail
+    from . import knowledge, mail
 
     with db.session() as s:
         o = s.get(Outgoing, outgoing_id)
         if o is None:
             return None
-        out = as_dict(o)
+        out = _describe(s, o)
+        if out["reasons"] == ["profile_changed"]:
+            profile = knowledge.read()
+            out["profile_review"] = {"text": profile, "digest": review.digest(profile)}
         app = s.get(Application, o.application_id) if o.application_id else None
         out["about"] = f"{app.job.company} · {app.job.title}" if app is not None and app.job is not None else ""
     out["can_send"], out["policy"] = mail.can_send(), policy()
@@ -69,11 +81,44 @@ def get(outgoing_id: int) -> dict[str, Any] | None:
 
 def of_application(application_id: int) -> list[dict[str, Any]]:
     with db.session() as s:
-        return [as_dict(o) for o in s.query(Outgoing).filter_by(application_id=application_id).order_by(Outgoing.id.desc())]
+        return [_describe(s, o) for o in s.query(Outgoing).filter_by(application_id=application_id).order_by(Outgoing.id.desc())]
+
+
+def _mail_facts(s: Any, app: Application) -> list[dict]:
+    from . import fact_review, material_plans
+
+    requirements = {"channel": "mail", "direction": material_plans._direction(s, app.job)}
+    return fact_review.permitted(s, app.id, requirements, readonly=True)
+
+
+def _reply_answers(s: Any, app: Application) -> str:
+    """A web answer is not permission to reuse its prose or question on another channel.
+    Only repeat exact evidence present both when the form was recorded and in today's mail grant."""
+    draft = app.drafts[-1] if app.drafts else None
+    manifest = review.latest(s, draft) if draft and draft.review_status == "approved" else None
+    inputs = s.get(MaterialInput, manifest.input_id) if manifest and manifest.input_id else None
+    if not inputs or not inputs.fact_refs_json or review.conflicts(s, manifest):
+        return ""
+    values = {a["value"] for a in manifest.body_json.get("answers", [])
+              if isinstance(a.get("value"), str) and not a.get("sensitive") and not a.get("dropped")}
+    return "\n".join("- " + line for item in _mail_facts(s, app) if item["ref"] in inputs.fact_refs_json
+                     for line in item["bullets"] if line and line in values)[:6000]
+
+
+def _reply_version(s: Any, todo: Todo, app: Application) -> str:
+    from . import knowledge
+
+    p = todo.payload or {}
+    previous = s.get(Outgoing, p["outgoing_id"]) if p.get("outgoing_id") else None
+    revision = review.latest(s, previous) if previous else None
+    return review.digest([todo.status, p.get("application_id"), p.get("message_id"), p.get("outgoing_id"),
+                          previous.status if previous else "", revision.id if revision else None, knowledge.read(),
+                          app.drafts[-1].answers if app.drafts else [], app.job.jd_text, consents.revision("mail"),
+                          [item["ref"] for item in _mail_facts(s, app)]])
 
 
 def compose(application_id: int | None, *, kind: str, to: Any, subject: str, body: str, cc: Any = "", attachments: list[dict[str, str]] | None = None,
-            in_reply_to: str = "", todo_id: int | None = None, title: str = "") -> int:
+            in_reply_to: str = "", todo_id: int | None = None, title: str = "", reply_version: str = "") -> int:
     """Put a mail on record, ready to be looked at and sent. An earlier one of the same kind for the same application
     that was not sent is replaced by it. Returns its id."""
     to = _addresses(to)
@@ -85,17 +130,33 @@ def compose(application_id: int | None, *, kind: str, to: Any, subject: str, bod
     for a in attachments or []:
         if not Path(str(a.get("path") or "")).is_file():
             raise ValueError(f"the file {a.get('name')!r} is not there")
-        files.append({"name": str(a["name"]), "path": str(a["path"])})
+        name = str(a["name"])
+        if Path(name).name != name or not name or any(entry["name"] == name for entry in files):
+            raise review.Conflict("ambiguous_attachment")
+        files.append({"name": name, "path": str(a["path"])})
     with db.session() as s:
+        review.writer(s)
+        material_inputs.check_task(s)
+        if reply_version:
+            todo, app = s.get(Todo, todo_id), s.get(Application, application_id)
+            if not todo or not app or reply_version != _reply_version(s, todo, app):
+                raise review.Conflict("version_changed")
+            if s.query(Outgoing).filter(Outgoing.application_id == application_id, Outgoing.in_reply_to == in_reply_to,
+                                        Outgoing.kind == "reply", Outgoing.status.in_(("sending", "sent"))).first():
+                raise review.Conflict("mail_closed")
         if application_id:
             for old in s.query(Outgoing).filter(Outgoing.application_id == application_id, Outgoing.kind == kind, Outgoing.in_reply_to == in_reply_to, Outgoing.status.in_(OPEN)):
+                review.ensure_idle(s, old)
                 old.status = "discarded"
-                notify.close_todos(KIND, f"mail:{old.id}")
+                for card in s.query(Todo).filter_by(kind=KIND, ref=f"mail:{old.id}", status="open"):
+                    card.status, card.done_at = "done", now()
         o = Outgoing(application_id=application_id, kind=kind, to=to, cc=_addresses(cc), subject=" ".join(str(subject).split())[:300], body=str(body).strip(),
                      attachments=files, in_reply_to=in_reply_to, status="draft", todo_id=todo_id)
         s.add(o)
         s.flush()
         oid = o.id
+        review.ensure_idle(s, o)
+        review.record(s, o)
         if todo_id:      # the card that asked for the reply now has one to show
             t = s.get(Todo, todo_id)
             if t is not None:
@@ -105,13 +166,28 @@ def compose(application_id: int | None, *, kind: str, to: Any, subject: str, bod
     return oid
 
 
-def edit(outgoing_id: int, changes: dict[str, Any]) -> dict[str, Any]:
+def edit(outgoing_id: int, changes: dict[str, Any], *, seen: dict | None = None) -> dict[str, Any]:
     with db.session() as s:
+        review.writer(s)
         o = s.get(Outgoing, outgoing_id)
         if o is None:
             raise KeyError(outgoing_id)
+        if review.request(s, f"mail:{outgoing_id}:edit", seen, changes):
+            return as_dict(o)
+        m = review.current(s, o)
+        review.check(m, seen)
         if o.status not in OPEN:
             raise NotNow(T("server.outbox.thisEMailHas"))
+        review.ensure_idle(s, o)
+        material_inputs.check_task(s)
+        if "profile_reviewed" in changes or "profile_digest" in changes:
+            if seen is None or not changes.get("profile_digest"):
+                raise review.Conflict("version_required", 428)
+            if changes.get("profile_reviewed") is not True or set(changes) != {"profile_reviewed", "profile_digest"}:
+                raise review.Conflict("invalid_request", 400)
+            revised = review.confirm_mail_profile(s, o, m, changes["profile_digest"])
+            _authorized(s, o, revised, "user")
+            return _describe(s, o)
         if "to" in changes:
             o.to = _addresses(changes["to"])
         if "cc" in changes:
@@ -122,27 +198,82 @@ def edit(outgoing_id: int, changes: dict[str, Any]) -> dict[str, Any]:
             o.body = str(changes["body"]).strip()
         if "remove_attachment" in changes:
             o.attachments = [a for a in (o.attachments or []) if a.get("name") != changes["remove_attachment"]]
-        return as_dict(o)
+        review.record(s, o)
+        return {**as_dict(o), **review.describe(s, o)}
 
 
-def discard(outgoing_id: int) -> None:
+def discard(outgoing_id: int, *, seen: dict | None = None) -> None:
     with db.session() as s:
-        o = s.get(Outgoing, outgoing_id)
-        if o is None or o.status not in OPEN:
+        review.writer(s)
+        if review.request(s, f"mail:{outgoing_id}:discard", seen):
             return
+        o = s.get(Outgoing, outgoing_id)
+        if o is None:
+            raise KeyError(outgoing_id)
+        m = review.current(s, o)
+        review.check(m, seen)
+        if o.status not in OPEN:
+            raise review.Conflict("mail_closed")
+        review.ensure_idle(s, o)
+        review.review(s, m, "rejected")
         o.status = "discarded"
     notify.close_todos(KIND, f"mail:{outgoing_id}")
 
 
-def send(outgoing_id: int, *, by: str = "user") -> dict[str, Any]:
-    """Send the mail from the applicant's mailbox and record that it went: on the mail, and - for an application sent
-    by e-mail - on the application, which is sent from this moment. ``by``: "user" (they pressed send) or "auto"."""
-    from . import mail
-
+def attachment(outgoing_id: int, name: str, *, seen: dict) -> bytes:
     with db.session() as s:
         o = s.get(Outgoing, outgoing_id)
         if o is None:
             raise KeyError(outgoing_id)
+        m = review.current(s, o)
+        review.check(m, seen)
+        item = next((a for a in m.items_json if a["name"] == name), None)
+        if not item:
+            raise KeyError(name)
+        return review.data(s, item, historical=o.status == "sent")
+
+
+def _authorized(s: Any, o: Outgoing, m: Any, by: str) -> None:
+    from .agent import work
+
+    if by == "auto":
+        if policy() != "auto" or m.previous_id or (o.kind == "application" and not m.input_id):
+            raise review.Conflict("consent_changed")
+        if m.input_id:
+            grants = s.get(MaterialInput, m.input_id).consent_ids_json[0]
+            if grants["mail"] != consents.revision("mail"):
+                raise review.Conflict("consent_changed")
+    if o.kind == "application":
+        app = s.get(Application, o.application_id) if o.application_id else None
+        if not app:
+            raise review.Conflict("application_closed")
+        choice = work.policy(app.job.company)
+        if choice == "hand_over":
+            raise review.Conflict("manual_only")
+        if by == "auto" and (choice != "auto" or grants.get("web") != consents.revision("web")):
+            raise review.Conflict("consent_changed")
+        if app.drafts:
+            d = app.drafts[-1]
+            if d.unresolved or review.conflicts(s, review.latest(s, d)):
+                raise review.Conflict("facts_changed" if not d.unresolved else "unanswered")
+    review.validate(s, o, m, final=True)
+
+
+def send(outgoing_id: int, *, by: str = "user", seen: dict | None = None) -> dict[str, Any]:
+    """Send the mail from the applicant's mailbox and record that it went: on the mail, and - for an application sent
+    by e-mail - on the application, which is sent from this moment. ``by``: "user" (they pressed send) or "auto"."""
+    from . import mail
+
+    scope = f"mail:{outgoing_id}:send"
+    with db.session() as s:
+        review.writer(s)
+        o = s.get(Outgoing, outgoing_id)
+        if o is None:
+            raise KeyError(outgoing_id)
+        if review.request(s, scope, seen, by):
+            return as_dict(o)
+        m = review.current(s, o)
+        review.check(m, seen)
         if o.status == "sent":
             return as_dict(o)
         if o.status not in OPEN:
@@ -151,41 +282,82 @@ def send(outgoing_id: int, *, by: str = "user") -> dict[str, Any]:
             raise NotNow(T("server.outbox.theEMailStill"))
         if missing(o.body) or missing(o.subject):
             raise NotNow(T("server.outbox.theTextStillHas"))
-        gone = [a["name"] for a in (o.attachments or []) if not Path(str(a.get("path") or "")).is_file()]
+        review.ensure_idle(s, o)
+        gone = [item["name"] for item in m.items_json if not item.get("version_id") and not Path(item["source"]).is_file()]
         if gone:
             raise NotNow(T("server.outbox.theAttachmentIsGone", p0='、'.join(gone)))
+        _authorized(s, o, m, by)
+        review.review(s, m, "approved", actor=by)
+        attachments = [{"name": a["name"], "path": a["storage_key"], "data": review.data(s, a)} for a in m.items_json]
+        attempt_id = review.reserve(s, m, "mail")
         o.status = "sending"      # (set before the mailbox is asked: a mail is not sent twice by two presses)
-        what = {"to": o.to, "cc": o.cc, "subject": o.subject, "body": o.body, "attachments": list(o.attachments or []), "in_reply_to": o.in_reply_to}
+        what = {"to": o.to, "cc": o.cc, "subject": o.subject, "body": o.body, "attachments": attachments, "in_reply_to": o.in_reply_to}
         kind, app_id, todo_id = o.kind, o.application_id, o.todo_id
+        if seen:
+            receipt = s.query(RequestReceipt).filter_by(scope=scope, request_id=seen["request_id"]).one()
+            receipt.status, receipt.result_ref = "sending", str(attempt_id)
+
+    transport_started = False
+
+    def before_send() -> None:
+        nonlocal transport_started
+        with db.session() as current:
+            row = current.get(Outgoing, outgoing_id)
+            if row.status != "sending":
+                raise review.Conflict("mail_closed")
+            _authorized(current, row, m, by)
+        transport_started = True
+
     try:
-        got = mail.send_message(**what)
-    except Exception as e:  # noqa: BLE001 - whatever stopped it, the mail is still here to be sent
+        got = mail.send_message(**what, before_send=before_send)
+        if not str(got.get("id") or "").strip():
+            raise review.Conflict("outcome_unknown")
+    except Exception as e:  # noqa: BLE001 - a transport failure can mean only the confirmation was lost
+        # A failed lookup after a dropped send can itself be a credentials error. Only an explicit
+        # preparation failure before the transport boundary proves that nothing was delivered.
+        unknown = (transport_started or not isinstance(e, (mail.MailNotConfigured, mail.MailPreparationFailed, review.Conflict))
+                   or getattr(e, "reason", "") == "outcome_unknown")
+        error = e.__cause__ if isinstance(e, mail.MailPreparationFailed) else e
         with db.session() as s:
+            review.writer(s)
+            review.finish(s, attempt_id, "unknown" if unknown else "not_sent")
+            if seen:
+                receipt = s.query(RequestReceipt).filter_by(scope=scope, request_id=seen["request_id"]).one()
+                receipt.status = "outcome_unknown" if unknown else "not_sent"
+            if unknown and kind == "application" and app_id:
+                lifecycle.move(s.get(Application, app_id), UNKNOWN, source="run")
             o = s.get(Outgoing, outgoing_id)
             # (what the applicant is told is the program's own sentence; the error as it was is in the log)
             o.status, o.error = "failed", (str(e)[:300] if isinstance(e, mail.MailNotConfigured)
-                                           else T("server.outbox.theConnectionToThe") if mail._dropped(e)
+                                           else T("server.outbox.theConnectionToThe") if mail._dropped(error)
                                            else T("server.outbox.theMailboxDidNot"))
-        if isinstance(e, mail.MailNotConfigured):
-            raise NotNow(str(e)) from e
-        log.exception("mail %s could not be sent", outgoing_id)
+            message = o.error
+        if not unknown and isinstance(e, (mail.MailNotConfigured, mail.MailPreparationFailed)):
+            raise NotNow(message) from e
+        if unknown and (seen or by == "auto"):
+            raise review.Conflict("outcome_unknown") from e
+        log.warning("mail %s could not be confirmed (%s)", outgoing_id, type(e).__name__)
         raise
     with db.session() as s:
+        review.writer(s)
+        review.finish(s, attempt_id, "sent", f"outgoing:{outgoing_id}")
+        if seen:
+            s.query(RequestReceipt).filter_by(scope=scope, request_id=seen["request_id"]).one().status = "done"
         o = s.get(Outgoing, outgoing_id)
         o.status, o.error, o.sent_at, o.message_id, o.thread_id, o.sent_from, o.sent_by = "sent", "", now(), got.get("id", ""), got.get("thread_id", ""), got.get("from", ""), by
         sent = as_dict(o)
         names = [a["name"] for a in (o.attachments or [])]
-    notify.close_todos(KIND, f"mail:{outgoing_id}")
-    words = f"E-mail sent from {got.get('from') or 'the applicant mailbox'} to {what['to']} - subject: {what['subject']}" + (f" - attached: {', '.join(names)}" if names else "")
-    if kind == "application" and app_id:
-        title = ""
-        with db.session() as s:
+        words = f"E-mail sent from {got.get('from') or 'the applicant mailbox'} to {what['to']} - subject: {what['subject']}" + (f" - attached: {', '.join(names)}" if names else "")
+        if kind == "application" and app_id:
+            title = ""
             app = s.get(Application, app_id)
             if app is not None:
                 title = f"{app.job.company} · {app.job.title}" if app.job is not None else ""
                 lifecycle.move(app, "submitted", source="run", at=now(), evidence={"text": words, "ties_to_posting": what["subject"], "read_by": "mailbox",
                                                                                    "mail": {"outgoing_id": outgoing_id, "message_id": got.get("id", ""), "thread_id": got.get("thread_id", "")}})
                 app.last_event, app.auto_approved = "", int(by == "auto")
+    notify.close_todos(KIND, f"mail:{outgoing_id}")
+    if kind == "application" and app_id:
         from .agent import work
 
         work._sent(app_id, title, {"words": words}, by == "auto")
@@ -215,7 +387,7 @@ REPLY_SCHEMA = {"type": "object", "properties": {"subject": {"type": "string"}, 
                 "required": ["subject", "body", "missing"], "additionalProperties": False}
 
 
-def draft_reply(todo_id: int) -> dict[str, Any]:
+def draft_reply(todo_id: int, *, task_payload: dict | None = None) -> dict[str, Any]:
     """Write the reply to the mail a card is about, and put it on record for the applicant to look at (or send it,
     when they have set so and nothing is missing from it)."""
     from . import llm, mail
@@ -229,14 +401,24 @@ def draft_reply(todo_id: int) -> dict[str, Any]:
         app = s.get(Application, int(p.get("application_id") or 0))
         if app is None or not p.get("message_id"):
             return {"skipped": "the card names no mail"}
+        for prior in s.query(Outgoing).filter_by(application_id=app.id, kind="reply", in_reply_to=str(p["message_id"])):
+            if prior.status == "sent":
+                return {"skipped": "mail_closed"}
+            review.ensure_idle(s, prior)
+        version = _reply_version(s, t, app)
         job = app.job
         about = f"Employer: {job.company}\nRole: {job.title}\n\n{(job.jd_text or '')[:6000]}" if job is not None else ""
-        app_id, channel = app.id, (job.channel if job is not None else "") or ""
-        said = "\n".join(f"- {a.get('label')}: {a.get('value')}" for d in app.drafts[-1:] for a in (d.answers or []) if a.get("value") not in ("", None, []))[:6000]
+        app_id = app.id
     original = mail.original(str(p["message_id"]))
     if original is None:
         return {"skipped": "the mail cannot be read from this mailbox"}
-    applicant = brief.applicant_on_file(channel)
+    applicant = brief.applicant_on_file("email", job_id=job.id, include_documents=False)
+    with db.session() as s:
+        material_inputs.check_task(s)
+        app, todo = s.get(Application, app_id), s.get(Todo, todo_id)
+        if not todo or not app or _reply_version(s, todo, app) != version:
+            raise review.Conflict("version_changed")
+        said = _reply_answers(s, app)
     prompt = "\n\n".join(x for x in (
         "# The employer's mail\nFrom: " + original["from"] + "\nSubject: " + original["subject"] + "\n\n" + original["body"][:12000],
         "# The applicant\n" + applicant.profile,
@@ -250,8 +432,10 @@ def draft_reply(todo_id: int) -> dict[str, Any]:
         if str(q).strip() and str(q).strip() not in " ".join(missing(body)):
             body += f"\n\n{MISSING[0]}{str(q).strip()}{MISSING[1]}"
     subject = original["subject"] if original["subject"].lower().startswith("re:") else "Re: " + original["subject"]
-    oid = compose(app_id, kind="reply", to=original["reply_to"] or original["from"], subject=subject, body=body, in_reply_to=str(p["message_id"]), todo_id=todo_id)
-    if policy() == "auto" and not missing(body) and mail.can_send():
+    oid = compose(app_id, kind="reply", to=original["reply_to"] or original["from"], subject=subject, body=body,
+                  in_reply_to=str(p["message_id"]), todo_id=todo_id, reply_version=version)
+    automatic = task_payload is None or consents.still_valid(task_payload, "mail")
+    if automatic and policy() == "auto" and not missing(body) and mail.can_send():
         send(oid, by="auto")
         return {"outgoing_id": oid, "sent": True}
     return {"outgoing_id": oid, "sent": False, "missing": len(missing(body))}

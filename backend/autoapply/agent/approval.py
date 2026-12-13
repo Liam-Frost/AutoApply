@@ -40,10 +40,14 @@ def content_digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def record_digest(job_id, url, channel, answers, materials):
+    value = [job_id, url, channel, answers, materials]
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
 def reviewed(draft):
     job = draft.application.job
-    value = [job.id, job.apply_url, job.channel, draft.answers, draft.materials]
-    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+    return record_digest(job.id, job.apply_url, job.channel, draft.answers, draft.materials)
 
 
 def authorization(draft):
@@ -54,6 +58,16 @@ def authorization(draft):
             location = config.DATA / path if path else None
             files[name] = content_digest(location) if location and location.is_file() else None
     return {"record": reviewed(draft), "files": files, "pressed": False}
+
+
+def rearm(draft):
+    """An explicit negative confirmation can release only the exact, unchanged approval."""
+    permit = (draft.schema or {}).get("submission_authorization")
+    if (not permit or not permit.get("pressed") or draft.schema.get("prior_submission")
+            or authorization(draft) != dict(permit, pressed=False)):
+        return False
+    draft.schema = dict(draft.schema, submission_authorization=dict(permit, pressed=False))
+    return True
 
 
 def check_page(page, draft):
@@ -100,36 +114,39 @@ def check_page(page, draft):
             raise ValueError("An answer on the website differs from the approved draft.")
 
 
-def reserve(token, uploaded, *, page=None, preflight=None):
+def reserve(token, uploaded, *, page=None, preflight=None, session=None):
     if token is None:
         return
+    if session is None:
+        with db.session() as own:
+            own.execute(text("BEGIN IMMEDIATE"))
+            return reserve(token, uploaded, page=page, preflight=preflight, session=own)
+
     app_id, draft_id, status = token
-    with db.session() as session:
-        session.execute(text("BEGIN IMMEDIATE"))
-        app = session.get(Application, app_id)
-        from .. import verification_recovery
-        latest = app.drafts[-1] if app.drafts else None
-        current = (latest.id, latest.review_status) if latest else (None, None)
-        if (app.status in SENT or app.status in ("withdrawn", UNKNOWN) or current != (draft_id, status)
-                or (latest and latest.schema.get("rebuild_required"))):
-            raise ValueError("Submission stopped because the application or its approval changed.")
-        if status != "approved":
-            if latest and (latest.schema or {}).get("review_required"):
-                raise ValueError("This record requires review before sending.")
-            verification_recovery.guard(session, app, page is not None)
-            return
-        permit = (latest.schema or {}).get("submission_authorization")
-        if not permit:
-            raise ValueError("Legacy approval lacks a submission record. Verify the prior outcome and original files before recovery.")
-        if permit["pressed"] != (page is not None) or permit["record"] != reviewed(latest):
-            raise ValueError("The approved record changed or a send was already started. Verify the outcome.")
-        actual = {name: content_digest(path) for name, path in uploaded.items()}
-        if actual != permit["files"]:
-            raise ValueError("The attachments on this run do not match the approved material. Review the files.")
-        if page is not None:
-            check_page(page, latest)
-        else:
-            if preflight is not None:
-                check_page(preflight, latest)
-            latest.schema = {**latest.schema, "submission_authorization": {**permit, "pressed": True}}
+    app = session.get(Application, app_id)
+    from .. import verification_recovery
+    latest = app.drafts[-1] if app.drafts else None
+    current = (latest.id, latest.review_status) if latest else (None, None)
+    if (app.status in SENT or app.status in ("withdrawn", UNKNOWN) or current != (draft_id, status)
+            or (latest and latest.schema.get("rebuild_required"))):
+        raise ValueError("Submission stopped because the application or its approval changed.")
+    if status != "approved":
+        if latest and (latest.schema or {}).get("review_required"):
+            raise ValueError("This record requires review before sending.")
         verification_recovery.guard(session, app, page is not None)
+        return
+    permit = (latest.schema or {}).get("submission_authorization")
+    if not permit:
+        raise ValueError("Legacy approval lacks a submission record. Verify the prior outcome and original files before recovery.")
+    if permit["pressed"] != (page is not None) or permit["record"] != reviewed(latest):
+        raise ValueError("The approved record changed or a send was already started. Verify the outcome.")
+    actual = {name: content_digest(path) for name, path in uploaded.items()}
+    if actual != permit["files"]:
+        raise ValueError("The attachments on this run do not match the approved material. Review the files.")
+    if page is not None:
+        check_page(page, latest)
+    else:
+        if preflight is not None:
+            check_page(preflight, latest)
+        latest.schema = {**latest.schema, "submission_authorization": {**permit, "pressed": True}}
+    verification_recovery.guard(session, app, page is not None)

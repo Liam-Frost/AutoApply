@@ -39,7 +39,10 @@ export function useProfileInit(changed) {
     return fresh
   }
   const load = async () => take(await (await api()).get('/profile/init'))
-  const start = async (notes = '') => take(await (await api()).post('/profile/init', { notes }))
+  const start = async (notes = '') => {
+    if (!st.value) await load()
+    return take(await (await api()).post('/profile/init', { notes, expected_revision: st.value.revision, request_id: crypto.randomUUID() }))
+  }
   useRefresh(() => load().catch(() => {}), { every: 3000, when: () => working(st.value) })
   return { st, load, start, phase: computed(() => phase(st.value)), working: computed(() => working(st.value)) }
 }

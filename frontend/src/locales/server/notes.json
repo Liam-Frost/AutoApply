@@ -1194,5 +1194,8 @@
  "server.transfer.thePassphraseNeedsAt": "Said by the program (transfer.py). {p0} are values it fills in.",
  "server.transfer.thisIsNotA": "Said by the program (transfer.py).",
  "server.transfer.whatTheFileHolds": "Said by the program (transfer.py).",
- "server.updates.whenIdle": "Said back after the button. {v}: version."
+ "server.updates.whenIdle": "Said back after the button. {v}: version.",
+ "server.onboardingFields.prepareOff": "Current permission summary when automatic preparation is unavailable.",
+ "server.onboardingFields.rules": "Summary of one search field's title filter. The placeholders are word lists.",
+ "server.handlers.selectResume": "Several equally ranked résumés require the applicant to decide."
 }

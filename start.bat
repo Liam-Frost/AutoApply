@@ -7,6 +7,8 @@ cd /d "%~dp0"
 rem an installed copy brings its own uv
 if exist "%~dp0tools\uv.exe" set "PATH=%~dp0tools;%PATH%"
 if "%AUTOAPPLY_PORT%"=="" set AUTOAPPLY_PORT=8000
+rem Installer-managed copies use the environment verified during setup, including after a repair.
+if exist ".runtime-python" goto installed
 
 where uv >nul 2>nul
 if errorlevel 1 if exist "%USERPROFILE%\.local\bin\uv.exe" set "PATH=%USERPROFILE%\.local\bin;%PATH%"
@@ -32,7 +34,7 @@ if errorlevel 1 ( echo [AutoApply] the dependencies could not be installed: see 
 
 rem Asked for every time: it returns at once when the right build is there, and a newer Playwright needs a newer build.
 echo [AutoApply] checking the browser the program uses (a download the first time and after some upgrades)...
-uv run playwright install chromium
+uv run --no-sync playwright install chromium
 if errorlevel 1 ( echo [AutoApply] the browser could not be downloaded: see the messages above. & pause & exit /b 1 )
 
 if not exist "frontend\dist\index.html" (
@@ -54,13 +56,28 @@ if not "%AUTOAPPLY_CONSOLE%"=="" goto console
 echo.
 echo [AutoApply] starting. An AutoApply icon appears in the tray at the bottom right of the screen; the page opens by itself.
 echo [AutoApply] Use the icon to open the page, see the status, start at sign-in, or quit. This window can be closed.
-start "" /b uv run pythonw -m autoapply.launcher --port %AUTOAPPLY_PORT%
+start "" /b ".venv\Scripts\pythonw.exe" -m autoapply.launcher --port %AUTOAPPLY_PORT%
 timeout /t 4 >nul
 exit /b 0
+
+:installed
+if not exist ".venv\Scripts\pythonw.exe" goto repair
+if not exist ".venv\Scripts\python.exe" goto repair
+".venv\Scripts\python.exe" -I -c "import sys; from pathlib import Path; from autoapply import onboarding_runtime as r; root=Path.cwd(); exe=r.installed(root, root); r.check_home(root, exe); assert Path(sys._base_executable).samefile(exe)"
+if errorlevel 1 goto repair
+if not "%AUTOAPPLY_NO_BROWSER%"=="" goto console
+if not "%AUTOAPPLY_CONSOLE%"=="" goto console
+start "" /b ".venv\Scripts\pythonw.exe" -m autoapply.launcher --port %AUTOAPPLY_PORT%
+exit /b 0
+
+:repair
+echo [AutoApply] The installed Python environment could not be verified. Keep this folder and run the Windows installer to repair it.
+pause
+exit /b 1
 
 :console
 rem Without the tray: the server runs in this window (closing it stops the server). Set AUTOAPPLY_CONSOLE=1 to choose this.
 echo.
 echo [AutoApply] starting. Open http://127.0.0.1:%AUTOAPPLY_PORT% in your browser (closing this window stops it).
 echo.
-uv run autoapply serve --port %AUTOAPPLY_PORT%
+".venv\Scripts\python.exe" -m autoapply.cli serve --port %AUTOAPPLY_PORT%

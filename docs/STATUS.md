@@ -12,6 +12,17 @@ Last updated for 2.1.2 (2026-11-25), with figures read from the author's own ins
 
 2.0 replaced how an application is worked - one agent from the posting to the confirmation, instead of a pipeline of drivers and checks. What 1.x had run for real with the old chain is listed as history; what the new agent has and has not done is stated row by row.
 
+## Setup and application materials under review
+
+These checks use disposable data on Windows. The historical production observations below concern earlier builds.
+
+| Path | What was checked |
+|---|---|
+| Setup and discovery | The Windows x64 test installer ran silently in a fresh path with Chinese characters and spaces. Its bundled Python 3.12.16 started headless Chromium and the local API twice. A cold offline install still needs dependencies. Tray startup and a clean Windows host remain unverified. The local wizard ran with a stalled model, two search fields and a pasted posting. Three languages, two themes and three widths were checked. The setup prompts still need independent Claude Code and Codex sessions. |
+| Prior data | The 2.2.0 code created a database that was upgraded and reopened. IDs, file history, outstanding work and a backup were checked. The earlier writer could read records but could no longer change them. |
+| Personalization | Eight synthetic projects, locked and excluded items, a finished résumé, a blank Word document and two LaTeX roots were exercised locally. Word and Docker rendered real PDFs. Exported projects were rebuilt in a clean directory. Font and macro support depends on the project. |
+| Authorization | Local browser and simulated mailbox checks covered the selected bytes, withdrawal, stale edits, explicit review and unknown outcomes. No live application, AI call or recruiter email was used. |
+
 ## The application chain
 
 | Part | Status |

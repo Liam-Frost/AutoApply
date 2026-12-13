@@ -1,6 +1,6 @@
-"""Per-job résumé tailoring.
+"""Per-job résumé adjustment and composition from confirmed evidence.
 
-The user's own Word résumé is the only source. The model proposes a plan (which bullets lead, which
+For adjustments the user's own Word résumé is the only source. The model proposes a plan (which bullets lead, which
 projects come first, the order of skills, optionally a tighter wording); this module decides what
 is allowed, applies it to a copy of the Word file so the layout stays the user's, and checks the
 page count. Nothing can appear in a tailored résumé that is not in the original:
@@ -58,11 +58,24 @@ def settings() -> dict[str, Any]:
 
 
 def base_doc() -> dict[str, Any] | None:
+    from . import material_versions
+
     with db.session() as s:
-        d = s.query(Document).filter_by(kind=BASE_KIND, active=1).order_by(Document.id.desc()).first()
-        if d is None or not Path(d.path).exists() or not d.path.lower().endswith(".docx"):
+        bases = []
+        for d in s.query(Document).filter_by(kind=BASE_KIND, active=1):
+            v = material_versions.current(s, d.id)
+            p = material_versions.permission(s, v.id)
+            if (v.format == "docx" and v.capabilities_json.get("can_read") and v.capabilities_json.get("can_edit")
+                    and p.roles_json[0] in ("finished", "source") and material_versions.permitted(s, v.id)
+                    and material_versions.valid(s, v.id) and not p.allowed_for_json.get("channels")
+                    and not p.allowed_for_json.get("directions")):
+                bases.append((d, v, p.allowed_for_json.get("default")))
+        if len(bases) > 1:
+            bases = [b for b in bases if b[2]]
+        if len(bases) != 1:
             return None
-        return {"id": d.id, "name": d.name, "path": d.path, "meta": dict(d.meta or {})}
+        d, v, _ = bases[0]
+        return {"id": d.id, "name": d.name, "path": v.storage_key, "meta": dict(d.meta or {}), "version_id": v.id}
 
 
 # --- reading the Word file ---------------------------------------------------------------------
@@ -139,15 +152,21 @@ def parse(path: str) -> dict[str, Any]:
     entry: dict[str, Any] | None = None
     for i, el in enumerate(list(body)):
         if not el.tag.endswith("}p"):
+            if cur and el.tag != W + "sectPr":
+                # Rebuilding the surrounding paragraphs can otherwise move a table
+                # or content control to the other side of a project.
+                cur["locked"] = True
             entry = None
             continue
         txt = _text(el).strip()
-        is_list = el.find(f"{W}pPr/{W}numPr") is not None or _style_is_list(doc, el)
-        locked = el.find(f"{W}pPr/{W}sectPr") is not None  # carries a layout break: must stay where it is
+        is_list = bool(re.match(r"^[•●▪·*-]\s+", txt)) or el.find(f"{W}pPr/{W}numPr") is not None or _style_is_list(doc, el)
+        locked = any(el.find(".//" + W + key) is not None for key in
+                     ("sectPr", "drawing", "object", "fldChar", "instrText", "txbxContent", "sdt"))
         letters = re.sub(r"[^A-Za-z一-鿿]", "", txt)
-        heading = bool(txt) and not is_list and len(txt) <= 40 and (letters.isupper() or el.find(f"{W}pPr/{W}outlineLvl") is not None) and len(letters) >= 4 and i > 0
+        common = re.fullmatch(r"(?:technical )?skills|(?:selected |personal )?projects|(?:work )?experience|education|projets|compétences|expérience|项目(?:经历)?|技能|工作经历", txt, re.I)
+        heading = bool(txt) and not is_list and len(txt) <= 40 and (common or (letters.isupper() or el.find(f"{W}pPr/{W}outlineLvl") is not None) and len(letters) >= 4 and i > 0)
         if heading:
-            cur = {"id": f"s{i}", "name": txt, "el": el, "entries": [], "skills": [], "locked": False}
+            cur = {"id": f"s{i}", "name": txt, "el": el, "entries": [], "skills": [], "locked": locked}
             sections.append(cur)
             entry = None
             continue
@@ -220,7 +239,7 @@ def plan(job: Job, st: dict[str, Any], cfg: dict[str, Any], instructions: str = 
         prompt += f"\n<instructions_from_applicant>\n{instructions}\n</instructions_from_applicant>\n"
     from . import prompts
 
-    return llm.json(prompt, PLAN_SCHEMA, system=prompts.get("tailor"))
+    return llm.json(prompt, PLAN_SCHEMA, system=prompts.get("tailor", job_id=job.id))
 
 
 def _norm_num(s: str) -> str:
@@ -236,13 +255,18 @@ def rewrite_problem(old: str, new: str, resume_text: str) -> str:
     for n in re.findall(r"\d[\d,.]*", plain_new):
         if _norm_num(n) not in nums_old:
             return f"number {n} is not in the original bullet"
-    low = resume_text.lower()
-    words = re.findall(r"[A-Za-z][A-Za-z0-9+#./-]*", plain_new)
-    for i, w in enumerate(words):
-        w = w.rstrip(".,/-")
-        named = any(c.isupper() for c in w[1:]) or any(c.isdigit() or c in "+#" for c in w) or (w[:1].isupper() and i > 0)
-        if named and len(w) > 1 and w.lower() not in low:
-            return f"'{w}' does not appear in the résumé"
+    # An exact sequence after cosmetic punctuation and emphasis is defensible.
+    # A different unit, verb, date or responsibility needs human confirmation even
+    # if it occurs elsewhere in the source file.
+    def claims(line):
+        text = line.casefold()
+        if re.search(r"\d+\s+\w+\s+per\s+(?:second|minute|hour)\b", text):
+            text = re.sub(r"\bhandling (?=\d)|\bhigh-throughput ", "", text)
+        text = re.sub(r"\b(?:a|an|the)\s+", "", text)
+        return re.findall(r"\d+(?:[.,]\d+)*|[^\W\d_]+(?:[+#]+)?|[%$€£/+-]", text)
+
+    if claims(plain_old) != claims(plain_new):
+        return "the source bullet does not establish the revised claim"
     return ""
 
 
@@ -315,6 +339,8 @@ def apply(st: dict[str, Any], p: dict[str, Any], cfg: dict[str, Any]) -> list[di
     min_b = max(1, int(cfg.get("min_bullets") or 2))
 
     for s in st["sections"]:
+        if s["locked"]:
+            continue
         for k in s["skills"]:
             new = skills.get(k["id"])
             if new and sorted(x.lower() for x in new) == sorted(x.lower() for x in k["items"]) and new != k["items"]:
@@ -431,10 +457,73 @@ def existing(job_id: int) -> dict[str, Any] | None:
         return {"id": d.id, "name": d.name, "path": d.path, "kind": d.kind, "tailor": (d.meta or {}).get("tailor", {})}
 
 
-def make(job: Job, *, instructions: str = "", automatic: bool = False) -> dict[str, Any]:
+def _attachment(job, constraints, out, problems):
+    from . import material_plans, material_selection
+
+    path = Path(out.get(constraints.get("output_format", "pdf")) or out["pdf"])
+    problems.extend(material_plans.output_problems(job, constraints, path.suffix, path.stat().st_size))
+    if path.suffix.casefold() == ".docx":
+        inspected = material_selection.inspect_file(path, OUT_KIND)
+        if not inspected["can_send"]:
+            problems.extend(inspected["reasons"])
+    return str(path)
+
+
+def _compose(job, input_id, content, constraints, path):
+    from . import material_composition, material_plans, materials
+
+    plan = {**material_plans.identity(), "selected": content["projects"]}
+    with materials.version_dir(job.id, OUT_KIND) as out_dir:
+        if constraints.get("latex"):
+            from . import latex_project
+            out = latex_project.render(path, out_dir, entry=constraints["entry"], fields=constraints["fields"],
+                                       projects=plan["selected"], identity=material_plans.identity(), pages=constraints["pages"],
+                                       engine=constraints["engine"])
+            problems = list(out["problems"])
+        else:
+            doc = material_composition.compose(plan, path, constraints.get("fields"))
+            out = render(doc, out_dir / "Resume.docx")
+            from .material_selection import paragraphs
+
+            problems = material_composition.pdf_problems(out["pdf"], [text for _, _, text in paragraphs(doc)])
+        if out["pages"] > constraints["pages"]:
+            problems.append(T("server.tailor.afterFineTuningIts", p0=out["pages"], p1=constraints["pages"]))
+        attachment = _attachment(job, constraints, out, problems)
+        info = {"focus": job.title, "changes": out.get("changes", []), "projects": [p["ref"] for p in content["projects"]],
+                "pages": out["pages"], "mode": "compose", "problems": problems, "unchanged": False}
+        doc_id = materials.publish(OUT_KIND, job.id, attachment, {"tailor": info, **out},
+                                   current=not problems, input_id=input_id)
+    return {"id": doc_id, "name": Path(attachment).name, "path": attachment, "kind": OUT_KIND,
+            "tailor": info, "current": not problems}
+
+
+def make(job: Job, *, instructions: str = "", automatic: bool = False, input_id=None) -> dict[str, Any]:
     """Plan -> apply -> render -> trim to the page limit. Stores a Document and returns its dict."""
-    cfg = settings()
-    base = base_doc()
+    from . import material_inputs, material_plans
+    from .models import MaterialVersion
+
+    input_id = input_id or material_inputs.active_input()
+    if input_id:
+        with db.session() as s:
+            record = material_plans.require_input(s, job, input_id)
+            constraints = record.constraints_json
+            content = material_plans.describe(s, job, record)
+            version = s.get(MaterialVersion, record.file_refs_json[0]["version_id"]) if record.file_refs_json else None
+            path = Path(version.storage_key) if version else None
+            if constraints["method"] == "adjust":
+                d = s.get(Document, version.document_id)
+                base = {"id": d.id, "name": d.name, "path": str(path), "meta": dict(d.meta or {}), "version_id": version.id}
+        if constraints["method"] == "compose":
+            return _compose(job, input_id, content, constraints, path)
+        if constraints["method"] != "adjust":
+            raise ValueError("method")
+        cfg = {**constraints["settings"], "target_pages": constraints["pages"]}
+        instructions = constraints["instructions"]
+    else:
+        cfg = settings()
+        constraints = {"requirements": material_plans._requirements(job, {"method": "adjust"})}
+        constraints["output_format"] = "docx" if constraints["requirements"].get("formats") == ["docx"] else "pdf"
+        base = base_doc()
     if base is None:
         raise RuntimeError(T("server.tailor.noWordRSum"))
     st = parse(base["path"])
@@ -457,7 +546,7 @@ def make(job: Job, *, instructions: str = "", automatic: bool = False) -> dict[s
             min_b = max(1, int(cfg.get("min_bullets") or 2))
             entries = [e for s in st["sections"] if not s["locked"] for e in s["entries"]]
             where = {b["id"]: e for e in entries for b in e["bullets"]}
-            queue = [i for i in dict.fromkeys(p.get("least_relevant", [])) if i in where]
+            queue = [i for i in dict.fromkeys(p.get("least_relevant", [])) if i in where] if cfg.get("allow_drop") else []
             for _ in range(12):
                 if out["pages"] <= target or not queue:
                     break
@@ -474,11 +563,17 @@ def make(job: Job, *, instructions: str = "", automatic: bool = False) -> dict[s
                 out = render(st["doc"], docx)
             if out["pages"] > target:
                 problems.append(T("server.tailor.afterFineTuningIts", p0=out['pages'], p1=target))
+        if input_id:
+            from . import material_composition
+            problems.extend(material_composition.pdf_problems(out["pdf"], [_text(p) for p in st["doc"].element.body.iter(W + "p")]))
+        attachment = _attachment(job, constraints, out, problems)
         real = [c for c in changes if c["type"] != "rewrite_rejected"]
         info = {"focus": p.get("focus", ""), "keywords": p.get("keywords", [])[:12], "changes": changes, "mode": cfg.get("mode"), "base_id": base["id"], "base_name": base["name"],
                 "pages": out["pages"], "problems": problems, "unchanged": not real}
         # The one in use from here on only if it is fit to be sent: within the page limit - and, when the program wrote
         # it by itself, different from the résumé as uploaded (one the applicant asked for is theirs to look at).
         current = not problems and not (automatic and info["unchanged"])
-        doc_id = materials.publish(OUT_KIND, job.id, out["pdf"], {"tailor": info, "docx": out["docx"], "pages": out["pages"]}, current=current)
-    return {"id": doc_id, "name": Path(out["pdf"]).name, "path": out["pdf"], "kind": OUT_KIND, "tailor": info, "current": current}
+        doc_id = materials.publish(OUT_KIND, job.id, attachment, {"tailor": info, "docx": out["docx"], "pdf": out["pdf"],
+                                   "source_version_id": base.get("version_id"), "pages": out["pages"]},
+                                   current=current, input_id=input_id)
+    return {"id": doc_id, "name": Path(attachment).name, "path": attachment, "kind": OUT_KIND, "tailor": info, "current": current}

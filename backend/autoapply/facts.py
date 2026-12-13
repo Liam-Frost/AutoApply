@@ -4,8 +4,8 @@ An application's record says, for every answer, what it rests on ("profile: Earl
 profile is saved, the lines that changed or went are compared with the records of the applications that are not sent
 yet: an answer that names a changed line, or that holds the old value, is affected. Those applications stop where they
 are - a record that was approved goes back to waiting for approval, its queued work is put aside - and one card says
-what changed and which answers rest on it. The applicant decides, for each: prepare it again with the new fact, or send
-it as it is.
+what changed and which answers rest on it. The applicant decides, for each: prepare it again with the new fact, or
+keep the original text for correction. Neither choice approves a replacement.
 
 The comparison leans to saying too much: an affected answer that is missed is the old fact sent to an employer; one
 that is shown and is not affected costs a press.
@@ -19,8 +19,8 @@ import logging
 import re
 from typing import Any
 
-from . import db, lifecycle, notify
-from .models import SENT, UNKNOWN, Application, Task, Todo, now
+from . import db, delivery_review as review, lifecycle, notify
+from .models import SENT, UNKNOWN, Application, Draft, Task, Todo, now
 
 log = logging.getLogger("autoapply.facts")
 
@@ -82,7 +82,7 @@ def affected(found: list[dict[str, str]]) -> tuple[list[dict[str, Any]], list[di
             for a in d.answers or []:
                 why = [c for c in found if _touches(a, c)]
                 if why:
-                    hits.append({"label": str(a.get("label", ""))[:200], "value": str(a.get("value", ""))[:200], "basis": str(a.get("basis", ""))[:200],
+                    hits.append({"id": a.get("id"), "label": str(a.get("label", ""))[:200], "value": str(a.get("value", ""))[:200], "basis": str(a.get("basis", ""))[:200],
                                  "changes": [c["key"] or c["old_line"][:60] for c in why]})
             if not hits:
                 continue
@@ -113,19 +113,33 @@ def profile_saved(old: str, new: str) -> int | None:
         if work.being_worked(row["job_id"]):
             work.say(row["application_id"], _say(found))      # working now: it hears it with its next action
             row["told_while_working"] = True
-            continue
         with db.session() as s:
+            review.writer(s)
             app = s.get(Application, row["application_id"])
-            d = next((x for x in app.drafts if x.id == row["draft_id"]), None)
-            if d is not None and d.review_status == "approved":
-                d.review_status, d.approved_at = "pending", None
-            if app.status in ("approved", "recon", "revising", "executing") and d is not None:
+            if app.status in SENT or app.status == UNKNOWN or not app.drafts or app.drafts[-1].id != row["draft_id"]:
+                continue
+            d = app.drafts[-1]
+            try:
+                review.ensure_idle(s, d)
+            except review.Conflict:
+                continue
+            old = review.current(s, d)
+            affected_ids = review.conflicts(s, old)
+            affected_ids.update({a["id"]: review.digest(a.get("value")) for a in d.answers if any(_touches(a, c) for c in found)})
+            if not affected_ids:
+                continue
+            m = review.record(s, d, reason="facts_changed", affected=affected_ids)
+            row.update(review.reference(m))
+            if app.status in ("approved", "recon", "revising", "executing"):
                 lifecycle.move(app, "needs_input" if d.unresolved else "draft_ready", source="user")
             ids = []
             for t in s.query(Task).filter(Task.kind == "apply", Task.ref == f"job:{row['job_id']}", Task.status == "queued"):
                 t.status = "held"
                 ids.append(t.id)
             held[row["application_id"]] = ids
+    open_ = [row for row in open_ if row.get("manifest_id")]
+    if not open_:
+        return None
     titles = "\n".join(T("server.facts.answers", p0=r['title'], p1=len(r['answers'])) for r in open_[:8])
     body = T("server.facts.youChangedLineS", p0=len(found), p1=len(open_), p2=titles)
     tid = notify.add_todo(KIND, T("server.facts.yourProfileChangedSome"), body=body, ref=f"facts:{now().strftime('%Y%m%d%H%M%S')}",
@@ -134,55 +148,63 @@ def profile_saved(old: str, new: str) -> int | None:
     return tid
 
 
-def decide(todo_id: int, action: str, application_ids: list[int]) -> dict[str, int]:
-    """The applicant's choice for some of the applications on the card: "redo" - prepare again with the new fact (the
-    run is told what changed and changes only that); "keep" - send it as it is (an approval it had is given back).
-    The card closes when every application on it has been decided."""
+def decide(todo_id: int, action: str, application_ids: list[int], *, seen: dict | None = None) -> dict[str, int]:
+    """A fact card pins the affected revisions when it is made. Keeping text never grants approval."""
+    import json
+
     from . import tasks
     from .agent import work
 
+    if action not in ("redo", "keep"):
+        raise ValueError("action is redo or keep")
+    items = {int(i["application_id"]): i for i in (seen or {}).get("items", [])}
+    redo = []
     with db.session() as s:
+        review.writer(s)
+        scope = f"facts:{todo_id}"
+        if seen and ("request_id" in seen or items):
+            if receipt := review.request(s, scope, seen):
+                return json.loads(receipt.result_ref)
         t = s.get(Todo, todo_id)
         if t is None or t.kind != KIND or t.status != "open":
             raise ValueError(T("server.facts.thisCardHasAlready"))
         p = dict(t.payload or {})
-    rows = {r["application_id"]: r for r in p.get("applications") or []}
-    done = set(p.get("decided") or [])
-    n = 0
-    for app_id in application_ids:
-        row = rows.get(int(app_id))
-        if row is None or row["application_id"] in done:
-            continue
-        held = (p.get("held") or {}).get(str(row["application_id"])) or []
-        with db.session() as s:
-            for task_id in held:
+        rows = {r["application_id"]: r for r in p.get("applications") or []}
+        done = set(p.get("decided") or [])
+        n = 0
+        for app_id in application_ids or list(items):
+            row = rows.get(int(app_id))
+            if row is None or row["application_id"] in done:
+                continue
+            draft = s.get(Draft, row["draft_id"])
+            if not draft or draft.application.drafts[-1].id != draft.id or draft.review_status != "pending":
+                raise review.Conflict("version_changed")
+            m = review.latest(s, draft)
+            review.check(m, row)
+            if items:
+                review.check(m, items.get(app_id, {}))
+            review.ensure_idle(s, draft)
+            for task_id in (p.get("held") or {}).get(str(row["application_id"])) or []:
                 x = s.get(Task, task_id)
                 if x is not None and x.status == "held":
                     x.status = "cancelled"
-        if action == "redo":
-            work.say(row["application_id"], _say(p.get("changes") or []))
-            asked = tasks.by_hand.set(True)
-            try:
-                tasks.enqueue("apply", ref=f"job:{row['job_id']}", payload={"job_id": row["job_id"], "facts_changed": now().isoformat()}, priority=20)
-            finally:
-                tasks.by_hand.reset(asked)
-        elif action == "keep":
-            if row.get("was_approved"):
-                from . import drafts
-
-                try:
-                    drafts.approve(row["draft_id"])      # (queues the run that sends it, as an approval does)
-                except ValueError:
-                    pass
-            elif held:
-                tasks.enqueue("apply", ref=f"job:{row['job_id']}", payload={"job_id": row["job_id"]}, priority=30)
-        else:
-            raise ValueError("action is redo or keep")
-        done.add(row["application_id"])
-        n += 1
-    with db.session() as s:
-        t = s.get(Todo, todo_id)
+            if action == "redo":
+                redo.append(row)
+            done.add(row["application_id"])
+            n += 1
         t.payload = {**p, "decided": sorted(done)}
         if all(r["application_id"] in done for r in rows.values()):
             t.status, t.done_at = "done", now()
-    return {"decided": n, "left": len(rows) - len(done)}
+        result = {"decided": n, "left": len(rows) - len(done)}
+        if seen and seen.get("request_id"):
+            receipt = s.query(review.RequestReceipt).filter_by(scope=scope, request_id=seen["request_id"]).one()
+            receipt.result_ref = json.dumps(result)
+    for row in redo:
+        work.say(row["application_id"], _say(p.get("changes") or []))
+        asked = tasks.by_hand.set(True)
+        try:
+            tasks.enqueue("apply", ref=f"job:{row['job_id']}", payload={"job_id": row["job_id"], "facts_changed": now().isoformat(),
+                          "manifest_id": row["manifest_id"], "expected_revision": row["expected_revision"], "review_only": True}, priority=20)
+        finally:
+            tasks.by_hand.reset(asked)
+    return result

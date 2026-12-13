@@ -3,7 +3,7 @@
 There is one program, not one per audience. The persona, asked once by the first-run guide and
 editable afterwards, drives three things:
 
-* defaults  - intake rules, scoring rules, where postings come from, how cautious submitting is;
+* defaults  - intake rules, scoring rules and where postings come from;
 * display   - which fields, columns and material types are shown (``features``);
 * wording   - a short note about the applicant that goes into writing prompts (``note``).
 
@@ -123,7 +123,7 @@ def template(p: dict[str, Any]) -> dict[str, Any]:
         "intake.title_none": list(dict.fromkeys([*st.get("exclude", []), *fd.get("not", [])])),
         "intake.countries": [c.upper() for c in p.get("countries") or []],
         "queue.min_score_for_draft": st.get("min_draft", 8.0) if p.get("strategy") != "targeted" else 11.0,
-        "submit.policy": "auto" if st.get("auto_submit") and p.get("strategy") != "targeted" else "approve",
+        "submit.policy": "approve",  # Read compatibility only. No persona action writes this setting.
         "tailor.target_pages": 0 if p.get("field") == "academic" else st.get("pages", 0),   # an academic CV has no page limit
         "tailor.allow_drop": False,
         "sources.bigtech": {k: bool(fd.get("bigtech")) for k in LEGACY["sources.bigtech"]},
@@ -137,7 +137,8 @@ def describe(p: dict[str, Any]) -> str:
 
     st, fd = STAGES.get(p.get("stage") or "", {}), FIELDS.get(p.get("field") or "", {})
     items = T("server.messages.listSep")
-    bits = [st.get("name", ""), fd.get("name", ""), (T("server.persona.goal") + join(items, p["targets"])) if p.get("targets") else "",
+    fields = join(items, [FIELDS[g["field"]]["name"] for g in p["groups"]]) if p.get("groups") else fd.get("name", "")
+    bits = [st.get("name", ""), fields, (T("server.persona.goal") + join(items, p["targets"])) if p.get("targets") else "",
             (T("server.persona.region") + join(items, p["countries"])) if p.get("countries") else "", T("server.persona.needsWorkVisaSponsorship") if p.get("sponsorship") else ""]
     return join(T("server.persona.sep"), [b for b in bits if b])
 
@@ -199,7 +200,8 @@ def profile_asks(p: dict[str, Any] | None = None) -> list[str]:
     p = p or get()
     from . import regions
 
-    return [*PROFILE_ASKS.get(p.get("stage") or "", []), *FIELD_ASKS.get(p.get("field") or "", []), *regions.asks(p.get("countries") or [])]
+    fields = [g["field"] for g in p.get("groups", [])] or [p.get("field") or ""]
+    return [*PROFILE_ASKS.get(p.get("stage") or "", []), *(q for f in fields for q in FIELD_ASKS.get(f, [])), *regions.asks(p.get("countries") or [])]
 
 
 def writing_guide(p: dict[str, Any] | None = None) -> str:
@@ -238,9 +240,9 @@ def suggest(p: dict[str, Any]) -> dict[str, Any]:
             r["scoring_md"] = md
             out = {"settings": {**base, "intake.title_role_any": roles, "intake.title_none": list(dict.fromkeys([*base["intake.title_none"], *none]))},
                    "scoring_md": r["scoring_md"].strip() + "\n", "examples": [e for e in r["examples"] if "|" in e][:10], "by": "ai"}
-    except llm.LLMError:
+    except (llm.LLMError, ValueError, TypeError, KeyError, AttributeError):
         # why is in the program's log; the page gets the fact, not the text of an internal error
-        log.warning("persona suggestions fell back to the template", exc_info=True)
+        log.info("Persona suggestions fell back to the template")
         out["note"] = T("server.persona.theAiIsNot")
     return out
 
@@ -265,12 +267,10 @@ def default_scoring(p: dict[str, Any]) -> str:
 
 def apply(p: dict[str, Any], settings: dict[str, Any], scoring_md: str = "") -> None:
     """Finish the guide: store the persona, write the defaults it implies, mark onboarding done."""
-    from . import config
-
     clean = {**EMPTY, **{k: v for k, v in p.items() if k in EMPTY}}
     db.set_setting("persona", clean)
     for k, v in {**template(clean), **settings}.items():
-        if k in config.DEFAULT_SETTINGS:
+        if k in {"intake.title_any", "intake.title_role_any", "intake.title_none", "intake.countries", "sources.bigtech", "sources.search_terms"}:
             db.set_setting(k, v)
     if scoring_md.strip():
         knowledge.write("scoring", scoring_md.strip() + "\n", source="user", note="first-run guide")
@@ -292,12 +292,13 @@ def features(p: dict[str, Any] | None = None) -> dict[str, Any]:
         kinds += ["transcript"]
     if p.get("portal") or not known:
         kinds += ["resume_portal", "summary_sheet"]
-    if fd in ("design", "academic", "") or not known:
+    fields = {g["field"] for g in p.get("groups", [])} or {fd}
+    if fields.intersection(("design", "academic", "")) or not known:
         kinds += ["portfolio", "writing_sample"]
-    if fd == "academic" or not known:
+    if "academic" in fields or not known:
         kinds += ["research_statement", "teaching_statement", "publications", "diversity_statement"]
     return {
-        "known": known, "stage": st, "field": fd, "summary": describe(p),
+        "known": known, "stage": st, "field": fd, "summary": describe(p), "grouped": bool(p.get("groups")),
         "term": student,                       # work term / months columns and profile fields
         "portal": p.get("portal") or ("ubc" if not known else ""),   # school portal import
         "salary_first": experienced,           # show pay in the jobs table by default
@@ -306,3 +307,6 @@ def features(p: dict[str, Any] | None = None) -> dict[str, Any]:
         "job_columns": (["source", "salary"] if experienced else ["source"]),
         "resume_word": "CV" if fd == "academic" else T("server.persona.rSum"),
     }
+
+
+from .onboarding_fields import directions, editor, for_job, save, suggest_groups  # noqa: E402,F401

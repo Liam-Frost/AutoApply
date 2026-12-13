@@ -10,6 +10,7 @@ import Icon from '../components/Icon.vue'
 import CardHead from '../components/CardHead.vue'
 import HelpPop from '../components/HelpPop.vue'
 import PageHead from '../components/PageHead.vue'
+import OnboardingPreview from '../components/OnboardingPreview.vue'
 import Status from '../components/Status.vue'
 import DataState from '../components/DataState.vue'
 import DateTimeCell from '../components/cells/DateTimeCell.vue'
@@ -20,6 +21,7 @@ import { fmtTime, run } from '../ui'
 import { dayRange, shortDayOf, shortDayText } from '../i18n/format'
 
 const router = useRouter()
+const preview = ref(false)
 const ov = inject('overview')
 const reload = inject('reloadOverview')
 const todos = ref([])
@@ -88,6 +90,8 @@ onMounted(load)
     <button @click="mail"><Icon name="mail" />{{ $t('home.checkYourEmail') }}</button>
     <button @click="scan"><Icon name="refresh" />{{ $t('home.scanForNewJobs') }}</button>
   </PageHead>
+  <button v-if="!preview" class="sm ghost" @click="preview = true">{{ $t('onboarding.preview') }}</button>
+  <OnboardingPreview v-else @close="preview = false" />
   <DataState :s="st" :what="$t('home.overview')" @retry="load" />
   <template v-if="st.at">
 

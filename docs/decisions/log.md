@@ -104,3 +104,38 @@
 - rejected: 保留原断言（它假设问题只属于提问的那一轮；真实申请里因此出现“摘要说有题等你回答、页面上却没有可答的题”）
 - paths: tests/test_agent_limits.py, backend/autoapply/agent/run.py
 
+### D-20261212-search-fields 多领域求职意向如何参与筛选、评分和向导设置？
+- tier: C
+- decided_by: human
+- reviewed: true
+- status: active
+- decision: 2。共用个人资料和全局条件，各方向独立筛选，任一组通过即可。保留命中方向，同岗只申请一次。
+- why: 选2，肯定要保证两个领域都要能正常筛选到，同时减少维护成本
+- rejected: 1 直接合并容易漏岗，3 多份资料与队列重复维护。
+- adr: docs/adr/ADR-0007-search-fields.md
+- brief: docs/decisions/briefs/D-20261212-search-fields.md
+- paths: backend/autoapply/persona.py, backend/autoapply/intake.py, frontend/src/views/WelcomeView.vue
+
+### D-20261212-application-materials 一份申请如何选取事实、版式和附件，并保留用户批准的版本？
+- tier: C
+- decided_by: human
+- reviewed: true
+- status: active
+- decision: C。多份成稿按岗推荐，保留直接用成稿和仅调整原稿，按需开启跨项目选材与填模板。本次换件不修改默认。
+- why: 选 C，解决之前提到的用户多份文件的需求，也保留按需启用编排
+- rejected: A 依赖单份默认和手选，B 只选成稿无法按岗编排。
+- adr: docs/adr/ADR-0008-application-materials.md
+- brief: docs/decisions/briefs/D-20261212-application-materials.md
+- paths: backend/autoapply/materials.py, backend/autoapply/tailor.py, backend/autoapply/drafts.py, backend/autoapply/agent/**
+
+### D-20261212-latex-output 哪些申请材料应支持 LaTeX，导入与生成的边界在哪里？
+- tier: C
+- decided_by: human
+- reviewed: true
+- status: active
+- decision: 3。支持直接导入用户已有的完整 LaTeX 工程，包含单文件及多文件工程，保留资源和源码结构，分别判断能否编译和按岗位修改。
+- why: 以用户体验为主
+- rejected: 1 只收 PDF 需要用户自行反复导出，2 要求先适配单文件约定，2.5 仅覆盖预先支持的常见工程结构。
+- adr: docs/adr/ADR-0010-latex-projects.md
+- brief: docs/decisions/briefs/D-20261212-latex-output.md
+- paths: backend/autoapply/convert.py, backend/autoapply/materials.py, backend/autoapply/tailor.py, frontend/src/views/FilesView.vue

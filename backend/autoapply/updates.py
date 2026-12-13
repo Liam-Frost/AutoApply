@@ -30,7 +30,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import config, db
+from . import config, db, onboarding_runtime
 
 log = logging.getLogger("autoapply.updates")
 
@@ -290,9 +290,9 @@ def prepare(target: str | None = None) -> dict[str, Any]:
         _save(status="downloading", progress=0, error="")
         _download(assets[sums], work / sums)
         _download(assets[pkg], work / pkg, progress=True)
-        want = next((ln.split()[0].lower() for ln in (work / sums).read_text(encoding="utf-8", errors="replace").splitlines()
-                     if ln.strip().endswith(pkg)), "")
-        if not want or _sha256(work / pkg) != want:
+        matching = [parts[0].lower() for line in (work / sums).read_text(encoding="utf-8", errors="replace").splitlines()
+                    if len(parts := line.split()) == 2 and parts[1] in (pkg, "*" + pkg)]
+        if len(matching) != 1 or _sha256(work / pkg) != matching[0]:
             _save(status="failed", error="checksum")
             return status()
         _save(status="preparing", progress=100)
@@ -303,13 +303,29 @@ def prepare(target: str | None = None) -> dict[str, Any]:
             shutil.rmtree(rel, ignore_errors=True)
             _save(status="failed", error="incomplete")
             return status()
-        env = {**os.environ, "UV_PROJECT_ENVIRONMENT": str(rel / ".venv")}
+        try:
+            runtime = onboarding_runtime.runtime(rel)
+        except FileNotFoundError:
+            _save(status="failed", error="windows-installer-required")
+            return status()
+        env = {**os.environ, "UV_PROJECT_ENVIRONMENT": str(rel / ".venv"), "PLAYWRIGHT_SKIP_BROWSER_GC": "1"}
+        sync = [uv, "sync", "--locked", "--no-dev", "--all-extras", "--inexact"]
+        if runtime:
+            sync.extend(["--python", str(runtime)])
+            env.update(onboarding_runtime.environment(runtime, rel))
+            for key in ("VIRTUAL_ENV", "PYTHONPATH", "PYTHONHOME", "AUTOAPPLY_ROOT"):
+                env.pop(key, None)
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-        subprocess.run([uv, "sync", "--locked", "--no-dev", "--all-extras"], cwd=rel, env=env, check=True, timeout=1800, creationflags=flags,
+        subprocess.run(sync, cwd=rel, env=env, check=True, timeout=1800, creationflags=flags,
                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         py = rel / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-        subprocess.run([str(py), "-m", "playwright", "install", "chromium"], cwd=rel, env=env, timeout=1800, creationflags=flags,
+        if runtime:
+            onboarding_runtime.check_home(rel, runtime)
+        subprocess.run([str(py), "-m", "playwright", "install", "chromium"], cwd=rel, env=env, check=True, timeout=1800, creationflags=flags,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if runtime:
+            subprocess.run([str(py), "-I", "-c", onboarding_runtime.CHECK, str(runtime), str(py)], cwd=rel, env=env,
+                           check=True, timeout=120, creationflags=flags, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         shutil.rmtree(work, ignore_errors=True)
         _save(status="ready", staged=ver, error="")
         _tell("ready", ver)
@@ -367,6 +383,17 @@ def switch(target: str | None = None, *, back: bool = False) -> dict[str, Any]:
         raise ValueError("nothing prepared")
     if kind() != "managed":
         raise ValueError("not-managed")
+    from . import material_migration
+
+    target_dir = (config.DATA / "releases" / ver).resolve()
+    # A UI-only staging request has no database writer. The launcher separately requires an
+    # actual compatible backend before it can activate any release or update the active marker.
+    if target_dir.parent != (config.DATA / "releases").resolve() or (
+            (target_dir / "backend").exists() and not material_migration.can_activate(target_dir)):
+        raise ValueError("incompatible-release")
+    runtime = onboarding_runtime.runtime(target_dir)
+    if runtime:
+        onboarding_runtime.check_home(target_dir, runtime)
     if not back and not_newer(ver):
         raise ValueError("not-newer")
     run = config.DATA / "run"

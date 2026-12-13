@@ -22,7 +22,8 @@ FIELDS = ("company", "title", "location", "work_type", "salary", "apply_url", "a
           "term", "months", "deadline", "docs_required", "posted")
 
 
-def upsert(rows: Iterable[dict[str, Any]], *, source: str, scope: str | None = None, complete: bool = True, stale_days: int = 0) -> dict[str, int]:
+def upsert(rows: Iterable[dict[str, Any]], *, source: str, scope: str | None = None, complete: bool = True, stale_days: int = 0,
+           rules: dict | None = None, filtered: Iterable[str] = ()) -> dict[str, int]:
     """Store what one listing showed, and take offline what it has stopped showing.
 
     A posting goes offline on the word of its own listing and of nothing else. ``scope`` names that listing among the
@@ -38,11 +39,21 @@ def upsert(rows: Iterable[dict[str, Any]], *, source: str, scope: str | None = N
     did not: every successful reading of one employer aged out the postings of all the others on the same service,
     whether or not theirs had been read.)"""
     from datetime import timedelta
+    from sqlalchemy import text
+
+    from . import onboarding_fields
 
     new = back = offline = seen_n = 0
-    seen: set[str] = set()
+    # An observed ID that no longer matches the search criteria has not gone offline.
+    seen: set[str] = set(filtered)
+    rules = rules or intake.rules()
     rows = list(rows)  # read the source completely first: fetching inside the transaction would lock the database for minutes
     with db.session() as s:
+        if rules.get("groups"):
+            s.execute(text("BEGIN IMMEDIATE"))
+            version = onboarding_fields.rule_version(s, rules)
+        else:
+            version = None
         for r in rows:
             sid = str(r["source_id"])
             seen.add(sid)
@@ -83,6 +94,8 @@ def upsert(rows: Iterable[dict[str, Any]], *, source: str, scope: str | None = N
                 j.tenant = scope        # which listing it belongs to is how it is found again below
             j.last_seen = now()
             j.missed_since = None
+            if version:
+                onboarding_fields.record(s, j, rules, version)
         if complete or stale_days:
             q = s.query(Job).filter(Job.source == source, Job.online == 1)
             if scope:
@@ -257,6 +270,7 @@ def link_duplicates() -> int:
 
 def run(*, notify_user: bool = True) -> dict[str, Any]:
     st = db.all_settings()
+    rules = intake.rules(st)
     summary: dict[str, Any] = {"sources": {}, "errors": {}}
     if notify_user:
         from . import employers as _emp
@@ -272,12 +286,9 @@ def run(*, notify_user: bool = True) -> dict[str, Any]:
             # Filtered listings cannot tell "taken down" from "no longer matches the rules": age them out instead.
             kw.setdefault("complete", False)
             kw.setdefault("stale_days", 5)
-            if _stats is not None:          # fetched and screened already (side by side, above)
-                stats = _stats
-                summary["sources"][name] = upsert(rows_fn(), source=source, scope=scope, **kw)
-            else:
-                stats = {}
-                summary["sources"][name] = upsert(intake.apply(rows_fn(), stats), source=source, scope=scope, **kw)
+            stats = _stats if _stats is not None else {"_filtered": []}
+            rows = rows_fn() if _stats is not None else list(intake.apply(rows_fn(), stats, rules))
+            summary["sources"][name] = upsert(rows, source=source, scope=scope, rules=rules, filtered=stats.pop("_filtered", []), **kw)
             summary["intake"][name] = stats
         except NeedsHuman:
             raise
@@ -289,7 +300,7 @@ def run(*, notify_user: bool = True) -> dict[str, Any]:
 
     employers.migrate_legacy()
     terms = [t for t in (st["sources.search_terms"] or []) if t.strip()] or ["intern"]
-    keep = intake.keeper()
+    keep = intake.keeper(rules)
     # Fetching a listing is waiting for its site, and the sites are different ones: several are fetched at once
     # (sources.parallel). Storing what came back is done here, one source after the other - the database has one writer.
     from concurrent.futures import ThreadPoolExecutor
@@ -299,9 +310,9 @@ def run(*, notify_user: bool = True) -> dict[str, Any]:
     todo = [e for e in employers.listing() if e.get("enabled", True)]
 
     def fetch(e: dict[str, Any]) -> tuple[list[dict[str, Any]] | None, dict[str, Any], BaseException | None]:
-        stats: dict[str, Any] = {}
+        stats: dict[str, Any] = {"_filtered": []}
         try:
-            return list(intake.apply(employers.rows_for(e, terms, keep), stats)), stats, None
+            return list(intake.apply(employers.rows_for(e, terms, keep), stats, rules)), stats, None
         except BaseException as err:  # noqa: BLE001 - reported per source below
             return None, stats, err
 
@@ -350,7 +361,7 @@ def run(*, notify_user: bool = True) -> dict[str, Any]:
         try:
             from .sources import pdportal
 
-            summary["sources"]["pdportal"] = upsert(pdportal.scan(), source="pdportal")
+            summary["sources"]["pdportal"] = upsert(pdportal.scan(), source="pdportal", rules=rules)
         except NeedsHuman as e:
             summary["errors"]["pdportal"] = f"needs login: {e.reason}"
         except Exception as e:  # noqa: BLE001

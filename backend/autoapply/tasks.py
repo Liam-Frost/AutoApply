@@ -72,7 +72,7 @@ def asked_again(t: Task) -> None:
         t.payload = {**(t.payload or {}), "_by_hand": True}
 
 
-def enqueue(kind: str, *, ref: str = "", payload: dict[str, Any] | None = None, priority: int = 100, dedupe: bool = True) -> int:
+def enqueue(kind: str, *, ref: str = "", payload: dict[str, Any] | None = None, priority: int = 100, dedupe: bool = True, session=None) -> int:
     """Queue work. The same work (kind and ref) that is already in the queue is not queued a second time - and what is
     asked for now is what gets done:
 
@@ -83,14 +83,23 @@ def enqueue(kind: str, *, ref: str = "", payload: dict[str, Any] | None = None, 
       out is not an answer."""
     if by_hand.get():
         payload = {**(payload or {}), "_by_hand": True}
-    with db.session() as s:
-        s.execute(text("BEGIN IMMEDIATE"))
+    from contextlib import nullcontext
+
+    with (nullcontext(session) if session is not None else db.session()) as s:
+        if session is None:
+            from sqlalchemy import text
+            s.execute(text("BEGIN IMMEDIATE"))
         if kind == "apply" and ref:
             from . import verification_recovery
             app = application_of(s, ref)
             scheduled = verification_recovery.queued(s, app) if app else None
             if scheduled:
                 return scheduled
+        from . import consents, material_inputs
+
+        payload = consents.bind(s, kind, ref, payload or {})
+        if kind in ("apply", "cover_letter", "tailor", "profile_init"):
+            payload = material_inputs.bind(s, kind, payload)
         if dedupe and ref:
             ex = s.query(Task).filter(Task.kind == kind, Task.ref == ref, Task.status.in_(("queued", "running"))).order_by(Task.due_at.isnot(None), Task.id).first()
             if ex is None:
@@ -100,12 +109,13 @@ def enqueue(kind: str, *, ref: str = "", payload: dict[str, Any] | None = None, 
                 held = s.query(Task).filter(Task.kind == kind, Task.ref == ref, Task.status == "held").order_by(Task.id).first()
                 if held is not None:
                     if by_hand.get():
-                        held.status, held.payload = "queued", {**(held.payload or {}), **(payload or {})}
+                        held.status, held.payload = "queued", payload
                         _wake.set()
                     return held.id
             if ex and ex.status == "queued":
                 if _asked(payload) != _asked(ex.payload):
-                    ex.payload = {**(ex.payload or {}), **(payload or {})}
+                    # Keep retry accounting, never copy an earlier grant or its input into another request.
+                    ex.payload = {**{k: v for k, v in (ex.payload or {}).items() if k.startswith("_") and k != "_by_hand"}, **payload}
                 if by_hand.get() and not (ex.payload or {}).get("_by_hand"):
                     ex.payload = {**(ex.payload or {}), "_by_hand": True}       # the applicant asks for it now: it is theirs from here
                 if ex.due_at is not None:
@@ -276,8 +286,18 @@ def _run_one(t: Task) -> None:
         if fn is None:
             raise KeyError(f"no handler for task kind {t.kind}")
         from .browser_policy import task_backend
-        with task_backend(t.payload.get("browser_backend")):
-            result = fn(t) or {}
+        from . import material_inputs
+        with task_backend(t.payload.get("browser_backend")), material_inputs.running(t):
+            try:
+                result = fn(t) or {}
+            finally:
+                # A model or network error may enqueue a retry from this detached task.
+                # Inherit only the generation that still belongs to the running row.
+                if t.kind == "apply" and t.payload.get("_recovery"):
+                    with db.session() as s:
+                        active = s.get(Task, t.id)
+                        if active and active.attempts == t.attempts and "_recovery" not in active.payload:
+                            t.payload = active.payload
     except NeedsHuman as e:
         status, error = "waiting_human", e.reason
         waits_for = getattr(e, "waits_for", "")
@@ -761,6 +781,9 @@ def _schedule_jobs() -> None:
 
     for name, (key, fn) in plan.items():
         minutes = int(db.get_setting(key) or 0)
+        from . import consents
+        if name == "discover" and not consents.enabled("schedule"):
+            continue
         if minutes > 0:
             # Counted from the last time it ran, not from the start of the program: an interval of twelve hours never
             # came round on a program that is restarted or closed more often than that - the scan simply never ran.
@@ -856,6 +879,9 @@ def schedule_status() -> list[dict[str, Any]]:
     out = []
     for kind, key in SCHEDULED.items():
         minutes = int(db.get_setting(key) or 0)
+        from . import consents
+        if kind == "discover" and not consents.enabled("schedule"):
+            minutes = 0
         job = _sched.get_job(kind) if _sched is not None else None
         last = last_run(kind)
         with db.session() as s:
@@ -876,6 +902,12 @@ def enqueue_later(kind: str, *, ref: str = "", payload: dict | None = None, minu
 
     due = now() + timedelta(minutes=float(minutes))
     with db.session() as s:
+        from . import consents, material_inputs
+        if kind in ("apply", "cover_letter", "tailor", "profile_init"):
+            from sqlalchemy import text
+            s.execute(text("BEGIN IMMEDIATE"))
+            payload = material_inputs.bind(s, kind, payload or {})
+        payload = consents.bind(s, kind, ref, payload or {})
         for ex in s.query(Task).filter(Task.kind == kind, Task.ref == ref, Task.status == "queued", Task.due_at.isnot(None)):
             if (ex.payload or {}).get("_delay") == float(minutes):
                 ex.due_at, ex.payload, ex.priority = due, {**(payload or {}), "_delay": float(minutes)}, priority

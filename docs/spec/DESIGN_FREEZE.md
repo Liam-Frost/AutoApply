@@ -54,12 +54,12 @@ status: draft          # draft | confirmed。改为 confirmed 属于 D 档操作
   `[source: README.md；docs/SOURCES.md「入库条件」；核对: intake.py、scoring.py]`
 - 申请：一个 agent 打开雇主网站，读页面、登录或注册、按个人资料和简历填写每一节、上传文件，每一步之后复查。注册新账号时，密码由程序生成并保存。 `[source: README.md；核对: agent/run.py（type_password，new=true 时生成密码）、agent/apply.md]`
 - 留痕：每个问题填了什么、依据是什么都有记录；用户可以改某一条，或用一句话说要改什么，agent 下一次运行照着改。 `[source: README.md；核对: drafts.py、agent/work.py 的 record_of、answers_of]`
-- 发送方式由用户决定，三种：
-  - 没有待答问题时自己发送（默认）；
-  - 用户批准记录之后发送；
+- 本轮权限迁移生效后，网页申请由用户选择以下三种方式。
+  - 用户批准对应版本的记录后发送（新装默认，`submit.policy=approve`）。
+  - 用户明确开启自动提交后，没有待答问题且所有发送条件满足才自动发送。
   - 停在最后一步，把窗口交给用户。
-
-  按公司设置只有一种：用户列出的公司，一律停在最后一步交给用户。 `[source: README.md 写的是“Per company if you like”；核对: config.py 的 submit.policy（默认 auto）和 policy.manual_companies；agent/work.py 的 policy()]`
+- 用户指定的公司仍由本人完成最后一步。查找、自动准备和提交分别授权，邮件仍默认先复核。跳过或重跑向导、选择方向或求职策略不能扩大权限。试用只预览本人选择的材料和粘贴的岗位描述，不接触雇主，不创建正式申请。
+- 升级保留已有明确选择和更严格的限制。无法证明用户同意过的自动项逐项暂停待确认。旧申请只在对应批准内容和当前许可仍能核实时按原范围继续。
 - 追踪结果：读邮箱，识别确认信、拒信、面试邀请，更新对应的申请。 `[source: README.md；核对: mail.py、mailbox.py]`
 - 写信和发信：
   - 程序替用户写信：用邮件投递的申请，以及回复雇主问题的信。信从用户自己的邮箱发出。
@@ -91,7 +91,7 @@ status: draft          # draft | confirmed。改为 confirmed 属于 D 档操作
 - 不编造关于申请人的任何内容：答案、求职信、定制简历只来自简历、个人资料和用户的回答，缺的去问。落实在两处：
   - 写给 agent 的规则：填表时不编造，有待答问题时不发送（`agent/apply.md`、`agent/run.py` 给 agent 的说明）；
   - 程序里的检查：
-    - 定制简历：改写后的条目不得出现原简历里没有的数字和工具名，这是代码规则（`tailor.py`）；
+    - 定制简历沿用本人材料作为唯一事实依据。仅调整原稿时，不得引入原简历没有的数字或工具名。按岗位选材时，只能使用本人确认且允许用于申请的经历。程序按项目核验角色、日期、数字、单位和工具的出处，禁止跨项目挪用。缺少依据时省略或询问。岗位描述、模板、范文和面试复盘不自动成为本人事实。两种方式均保留用户的锁定和禁止删减选择。
     - 求职信：写完后由另一次模型调用核对，每个说法能否追到简历和个人资料，不通过就退回重写。这是模型做的检查，不是代码规则（`materials.py` 的 `check_letter`）；
     - 程序写的信：带缺项标记的不发（`outbox.py`）；
     - 个人资料改了：依据旧内容的未发申请先停下，等用户决定（`facts.py`）。
@@ -183,7 +183,7 @@ status: draft          # draft | confirmed。改为 confirmed 属于 D 档操作
 ## 5. 关键约束（已冻结）
 
 - 不开放修改的基本规则（理由：程序代表一个人行事）。CONTRIBUTING.md 和 PR 模板里是四条，其中“不绕过网站的保护”一条，负责人 2026-12-01 要求不写进本文件。 `[source: CONTRIBUTING.md「Ground rules」；.github/PULL_REQUEST_TEMPLATE.md「Not open to change」]`
-  1. 不写任何不在申请人自己材料里的、关于申请人的内容。程序里的检查覆盖定制简历（代码规则）、求职信（另一次模型调用核对）和程序写的信（缺项标记）；填表时靠写给 agent 的手册，见第 3 节。
+  1. 不写任何不在申请人自己材料里的、关于申请人的内容。程序里的检查覆盖定制简历（仅调整原稿按原稿核验，按岗位选材逐项目核验本人确认的依据）、求职信（另一次模型调用核对）和程序写的信（缺项标记）；填表时靠写给 agent 的手册，见第 3 节。
   2. 申请只按用户选定的方式发送，拿到确认才记为已发送；任何修改都不得放松这条规则，或它要求的确认。程序怎样落实，见第 4 节“程序与模型的分工”。
   3. 密码和会话留在用户的机器上，永不进入提示词或日志。 `[核对: secrets.py；agent/run.py 的 hidden；remote.py（输入不记日志，画面不落盘、不给模型看）]`
 - 读邮件时不改动邮箱：IMAP 文件夹只读打开，正文用 `BODY.PEEK[]` 取。发信只经 Gmail，每封信先存进记录再发。 `[source: CONTRIBUTING.md「Add a mailbox」只写了读的部分；核对: mailbox.py、outbox.py]`
@@ -267,6 +267,7 @@ status: draft          # draft | confirmed。改为 confirmed 属于 D 档操作
 - 一边：`pyproject.toml` 的 `description` 写着“drafts each application and fills in the form **after you approve it**”。
 - 另一边：`README.md` 写着发送方式有三种，默认是“By itself when nothing is open (the default)”；`backend/autoapply/config.py` 里 `submit.policy` 的默认值是 `"auto"`。
 - **裁决（负责人，2026-12-01）：描述是旧话。** 以 README 和默认配置为准：默认是自动发送。
+- **本轮后续决定（2026-12-13）**　原裁决记录当时的默认配置。本轮权限迁移生效后，新装网页提交改为逐份批准。既有安装按第 2 节的分项确认规则迁移，见 [ADR-0004](../adr/ADR-0004-application-consent.md)。
 
 ### C-3 邮箱是不是只读
 

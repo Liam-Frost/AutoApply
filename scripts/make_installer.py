@@ -9,8 +9,8 @@ Three parts, one inside the other:
                  itself and runs without its wizard. It does the installing, registering and removing.
   the second half  scripts/prepare.py, run by the engine: dependencies, browser, and the way back.
 
-The engine carries the release zip's files (scripts/make_release.py) and uv, the tool that gets Python and the
-dependencies. uv is one fixed version, downloaded here from its GitHub release and checked against its SHA-256
+The engine carries the release zip's files (scripts/make_release.py), a verified Python runtime and uv for the
+remaining dependencies. uv is one fixed version, downloaded here from its GitHub release and checked against its SHA-256
 (scripts/fetch_uv.py) - the installer itself downloads no program and runs no script from the network.
 
 Inno Setup: https://jrsoftware.org/isinfo.php  (winget install JRSoftware.InnoSetup, or choco install innosetup).
@@ -41,6 +41,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).parent))
+import fetch_python  # noqa: E402
 import fetch_uv  # noqa: E402
 from make_release import version  # noqa: E402
 
@@ -108,6 +109,7 @@ def main() -> None:
             if not (stage / "app" / needed).exists():
                 sys.exit(f"The release zip has no {needed}: the installer would not work.")
         try:
+            manifest = fetch_python.prepare(stage, out / ".cache")
             (stage / "uv.exe").write_bytes(fetch_uv.fetch("windows-x86_64", out / ".cache"))
         except fetch_uv.Mismatch as e:
             sys.exit(f"{e}. Nothing was built.")
@@ -118,6 +120,10 @@ def main() -> None:
         guid = "{5C0A1D52-77E3-4E0B-8B1F-2E9C6A4D7F10}" if a.test else "{B6E0E7A4-3D1C-4C7E-9A52-7F1B5A6D2C31}"
         window(stage, stage / "AutoApplySetup.exe", ver, app, guid, a.test, None)
         args = [str(iscc), "/Qp", f"/DAppVersion={ver}", f"/DStage={stage}", f"/DOutDir={stage}", "/DOutName=engine", f"/DRepo={ROOT}", f"/DAppName={app}", f"/DAppGuid={guid}"]
+        import hashlib
+
+        args.extend([f"/DPythonFolder={fetch_python.FOLDER}", f"/DPythonVersion={fetch_python.VERSION}",
+                     f"/DPythonManifest={hashlib.sha256(manifest.read_bytes()).hexdigest()}"])
         if a.test:
             args += ["/DTestBuild"]
         sign = os.environ.get("AUTOAPPLY_SIGN_COMMAND")

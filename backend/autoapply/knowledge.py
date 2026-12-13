@@ -163,8 +163,9 @@ def stories() -> str:
     if not p.exists():
         return ""
     txt = p.read_text(encoding="utf-8")
-    body = re.sub(r"(?s)## \(example.*?(?=\n## |\Z)", "", txt)
-    return txt.strip() if re.search(r"(?m)^## ", body) and len(re.sub(r"\s", "", body)) > 120 else ""
+    return join_sections([sec for sec in split_sections(txt) if sec["title"] != "preamble"
+                          and not re.match(r"^\s*\(?\s*(example|sample|template)\b", sec["title"], re.I)
+                          and sec["body"].strip()]).strip()
 
 
 def split_sections(md: str) -> list[dict]:

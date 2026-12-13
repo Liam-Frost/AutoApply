@@ -153,6 +153,15 @@ def transition(s, app, row, phase, delay=0, *, approved_draft=None, **fields):
         card.status, card.done_at = "done", now()
     if due:
         payload = {"job_id": app.job_id, "_recovery": row.generation}
+        # Keep the interrupted task's inputs, including its manual-only restriction. A newer
+        # queued request for the same job cannot donate a selection or a grant to this one.
+        owner = s.get(Task, row.state["owner"]) if row.state.get("owner") and not approved_draft else None
+        if owner and owner.kind == "apply" and owner.ref == ref:
+            for key in ("consent_ids", "input_id", "auto_prepare", "manifest_id", "expected_revision",
+                        "profile_revision", "read_manifest_id", "review_only", "continuation",
+                        "verified_manifest_id", "approved_draft", "instructions"):
+                if key in owner.payload:
+                    payload[key] = owner.payload[key]
         if phase == "resume":
             payload["_by_hand"] = True
             if approved_draft is not None:
@@ -184,7 +193,8 @@ def edited(s, app):
         transition(s, app, row, "paused")
 
 
-def reapproved(s, app, draft):
+def reschedule_review(s, app, draft, *, prepare_only=False):
+    """A correction or approval keeps the original cooldown and gets its own bound task."""
     row = s.get(Recovery, app.id)
     if not row or row.phase == "idle":
         return False
@@ -192,7 +202,12 @@ def reapproved(s, app, draft):
         raise ValueError(str(MESSAGES[row.phase]))
     earliest = row.state.get("earliest")
     delay = max(0, ceil((datetime.fromisoformat(earliest) - now()).total_seconds())) if earliest else 0
-    transition(s, app, row, "resume", delay, approved_draft=draft.id, snapshot=signature(app))
+    transition(s, app, row, "resume", delay, owner=None,
+               approved_draft=None if prepare_only else draft.id, snapshot=signature(app))
+    s.flush()
+    task_id = queued(s, app)
+    if task_id:
+        row.state = dict(row.state, owner=task_id)
     return True
 
 
@@ -237,10 +252,8 @@ def action(app_id, generation, command):
                 draft = app.drafts[-1] if app.drafts else None
                 if draft and draft.review_status == "approved":
                     from .agent import approval
-                    permit = draft.schema.get("submission_authorization")
-                    if not permit or not permit["pressed"] or approval.authorization(draft) != dict(permit, pressed=False):
+                    if not approval.rearm(draft):
                         return False
-                    draft.schema = dict(draft.schema, submission_authorization=dict(permit, pressed=False))
             transition(s, app, row, "resume", all_rejected=False, intent=False)
         else:
             return False
@@ -286,6 +299,7 @@ def claim(s, app, task, mode):
         return False
     ctx["scheduled"] = row.phase in ("network", "cooldown")
     ctx["check"] = row.phase == "cooldown" or (row.phase == "resume" and data.get("checked"))
+    ctx["claimed"] = generation
     transition(s, app, row, "running", owner=ctx["task"], snapshot=ctx["snapshot"])
     ctx["phase"] = "running"
     ctx.pop("intent", None)
@@ -293,7 +307,7 @@ def claim(s, app, task, mode):
     return True
 
 
-def remember(phase, delay=0, **fields):
+def remember(phase, delay=0, *, attempt_id=None, **fields):
     ctx = current.get()
     with db.session() as s:
         s.execute(text("BEGIN IMMEDIATE"))
@@ -330,6 +344,21 @@ def remember(phase, delay=0, **fields):
                 fields["earliest"] = (now() + timedelta(seconds=delay)).isoformat()
             except OverflowError:
                 phase = "blocked"
+        if attempt_id:
+            from . import delivery_review
+
+            # Only a complete, unambiguous rejection is evidence of non-delivery.
+            # All other post-click interruptions keep both records awaiting verification.
+            if phase == "rejected":
+                delivery_review.finish(s, attempt_id, "not_sent", "verification_rejected")
+            else:
+                phase = "unknown"
+                delivery_review.finish(s, attempt_id, "unknown")
+        if phase == "idle" and ctx.get("claimed") is not None:
+            # A checkpoint or waiting task can reuse the same database row on its next run.
+            owner = s.get(Task, ctx["task"])
+            if owner and owner.status == "running" and owner.payload.get("_recovery") == ctx["claimed"]:
+                owner.payload = {key: val for key, val in owner.payload.items() if key != "_recovery"}
         transition(s, app, row, phase, delay, snapshot=ctx["snapshot"], owner=ctx["task"],
                    pinned=ctx.get("pinned", False), backend=ctx.get("backend"), **fields)
         ctx["generation"] = row.generation
@@ -373,14 +402,14 @@ def guard(s, app, clicking):
         row.state = dict(row.state, intent=True)
 
 
-def finish():
+def finish(*, attempt_id=None):
     ctx = current.get()
     if not ctx or ctx["mode"] == "verify":
         return None
     diagnostic = ctx.get("diagnostic", {})
     blocked, rejected, delay = evidence(diagnostic)
     if diagnostic.get("handoff_decision") == "awaiting_receipt":
-        if remember("unknown"):
+        if remember("unknown", attempt_id=attempt_id):
             return {"status": ctx["phase"]}
         return {"skipped": "recovery superseded"}
     if blocked:
@@ -407,7 +436,7 @@ def finish():
             phase = "blocked"
         if phase in ("rejected", "cooldown"):
             delay = max(3600, delay)
-        if remember(phase, max(ctx.get("retry_after", 0), delay), all_rejected=phase == "rejected"):
+        if remember(phase, max(ctx.get("retry_after", 0), delay), attempt_id=attempt_id, all_rejected=phase == "rejected"):
             return {"status": ctx["phase"]}
         return {"skipped": "recovery superseded"}
     return None

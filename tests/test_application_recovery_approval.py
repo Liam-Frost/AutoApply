@@ -1,8 +1,14 @@
-from autoapply import db, tasks
+from autoapply import db, drafts, tasks
 from autoapply.api.main import approve_draft
 from autoapply.models import Task
 from test_agent_work import READY, SENT, _state, agent
 import pytest
+
+
+def _request(did):
+    row = drafts.get(did)
+    return {"manifest_id": row["manifest_id"], "digest": row["digest"], "expected_revision": row["revision"],
+            "request_id": f"approve-{did}"}
 
 
 def test_receiver_gets_one_submission_after_concurrent_approval(agent, monkeypatch):
@@ -37,8 +43,10 @@ def test_receiver_gets_one_submission_after_concurrent_approval(agent, monkeypat
         agent.ends.append({**READY, "record": {**READY["record"], "files": [], "url": url}})
         did = agent.work.work(agent.job)["draft_id"]
         # The API handler is called while a preparation task still owns the old snapshot.
+        approval = _request(did)
+
         def concurrent_clicks():
-            assert approve_draft(did) == approve_draft(did) == {"ok": True}
+            assert approve_draft(did, approval) == approve_draft(did, approval) == {"ok": True}
         agent.ends.append({**READY, "during": concurrent_clicks})
         assert "skipped" in agent.work.work(agent.job)
 
@@ -83,9 +91,11 @@ def test_approval_while_preparing(agent):
     agent.ends.append(READY)
     did = agent.work.work(agent.job)["draft_id"]
 
+    approval = _request(did)
+
     def twice():
-        approve_draft(did)
-        approve_draft(did)
+        approve_draft(did, approval)
+        approve_draft(did, approval)
 
     agent.ends.append({**READY, "during": twice})
     assert "skipped" in agent.work.work(agent.job)
@@ -109,9 +119,11 @@ def test_approval_rechecks_content_and_survives_restart(agent, tmp_path):
     did = agent.work.work(agent.job)["draft_id"]
     with db.session() as session:
         draft = session.get(Draft, did)
-        draft.materials = [{"name": resume.name, "path": str(resume)}]
-        token = draft.application_id, did, "approved"
-    approve_draft(did)
+        aid = draft.application_id
+    # Record the reviewed bytes before approval, without mutating an already versioned draft.
+    did = work.keep_record(aid, READY["record"], {resume.name: str(resume)}, READY["record"]["url"])
+    token = aid, did, "approved"
+    approve_draft(did, _request(did))
     resume.write_bytes(b"other")
     with pytest.raises(ValueError):
         approval.reserve(token, {resume.name: resume})
@@ -126,10 +138,9 @@ def test_approval_rechecks_content_and_survives_restart(agent, tmp_path):
 
 
 def test_withdrawal_cancels_send(agent):
-    from autoapply import drafts
     agent.ends.append(READY)
     did = agent.work.work(agent.job)["draft_id"]
-    approve_draft(did)
+    approve_draft(did, _request(did))
     drafts.reject(did, withdraw=True)
     tasks.drain()
     assert len(agent.seen) == 1

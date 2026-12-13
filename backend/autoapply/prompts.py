@@ -105,14 +105,15 @@ def guard_text(key: str) -> str:
 PERSONAL = ("letter_write", "tailor")  # prompts that write in the applicant's voice
 
 
-def get(key: str) -> str:
+def get(key: str, *, job_id: int | None = None) -> str:
     """What is actually sent to the model."""
     about = ""
     if key in PERSONAL:
         from . import persona
 
-        about = persona.note()
-        if key == "letter_write" and (g := persona.writing_guide()):
+        target = persona.for_job(job_id) if job_id is not None else None
+        about = persona.note(target)
+        if key == "letter_write" and (g := persona.writing_guide(target)):
             about = (about + " " if about else "") + "How to pitch the letter: " + g
     if key == "profile_init":
         from . import persona

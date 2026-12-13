@@ -87,39 +87,67 @@ def _said_partial(reason: str, partial: str) -> str:
 
 
 def nobody_to_score_for(*, quiet: bool = False) -> bool:
-    """Is the applicant's profile empty? Then nothing is scored: a posting cannot be judged for nobody, a score given
-    without the applicant would stand as if it were about them (nothing scores a posting twice), and the best of those
-    scores would start drafts. Said on one card unless ``quiet`` (the clock asking whether there is anything to do)."""
-    if not knowledge.blank():
+    """The applicant may have a permitted, readable résumé instead of a written profile."""
+    from . import profile_init
+
+    if not knowledge.blank() or profile_init.can_score_any():
         return False
     if not quiet:
-        from . import profile_init
-
         profile_init.wanted()
     return True
 
 
-def score_job(job_id: int) -> dict[str, Any] | None:
-    from . import fulltext
+def _applicant(job: Job) -> str:
+    from . import profile_init
 
-    if knowledge.blank():
+    return profile_init.scoring_material(job) if knowledge.blank() else knowledge.read("profile")
+
+
+def score_job(job_id: int) -> dict[str, Any] | None:
+    from . import fulltext, intake, onboarding_fields
+    from sqlalchemy import text
+
+    if nobody_to_score_for(quiet=True):
         return None
     _whole_text(job_id)
+    rules = intake.rules()
+    rubric = knowledge.read("scoring")
+    schema = _schema(float(db.get_setting("scoring.brief_min_score") or 0))
     with db.session() as s:
         j = s.get(Job, job_id)
         if j is None or len((j.jd_text or "").strip()) < 200:
             return None  # no description: stay unscored rather than score from the title
+        applicant = _applicant(j)
+        if not applicant:
+            return None
         partial = j.jd_partial or ""
         note = fulltext.partial_note(partial)
+        context = (j.title, j.jd_text)
+        matched = [g["id"] for g in intake.groups_for(j.title, rules) if not g["reason"]]
+        if matched:
+            schema = llm.obj({**schema["properties"], "primary_group": {
+                "type": "string", "enum": matched, "description": "Best matching search field based on the description. Explain this fit in reason."}})
+            targets = {g["field"]: g["targets"] for g in rules["groups"] if g["id"] in matched}
+        else:
+            targets = {}
         prompt = (
-            f"<rules>\n{knowledge.read('scoring')}\n</rules>\n\n<applicant>\n{knowledge.read('profile')}\n</applicant>\n\n"
+            f"<rules>\n{rubric}\n</rules>\n\n<applicant>\n{applicant}\n</applicant>\n\n"
+            + (f"<matching_fields>{targets}</matching_fields>\n" if matched else "") +
             f"<posting>\nCompany: {j.company}\nTitle: {j.title}\nLocation: {j.location} {j.work_type}\nTerm: {j.term} {j.months}\n"
             f"Salary: {j.salary}\nDeadline: {j.deadline}\nDocuments required: {j.docs_required}\n\n{note + chr(10) + chr(10) if note else ''}{j.jd_text}\n</posting>"
         )
-    out = llm.json(prompt, _schema(float(db.get_setting("scoring.brief_min_score") or 0)), system=prompts.get("scoring"))
+    out = llm.json(prompt, schema, system=prompts.get("scoring"))
     out["reason"] = _said_partial(out["reason"], partial)
     with db.session() as s:
+        if rules.get("groups"):
+            s.execute(text("BEGIN IMMEDIATE"))
         j = s.get(Job, job_id)
+        if j is None or (j.title, j.jd_text) != context or intake.rules() != rules or knowledge.read("scoring") != rubric:
+            return None
+        if _applicant(j) != applicant:
+            return None
+        if rules.get("groups"):
+            onboarding_fields.record(s, j, rules, onboarding_fields.rule_version(s, rules), out.get("primary_group"))
         j.score = 0.0 if out["excluded"] else float(out["score"])
         j.score_reason = out["reason"]
         j.exclusion = out["exclusion_rule"] if out["excluded"] else ""
@@ -142,8 +170,11 @@ def brief_job(job_id: int) -> str:
         j = s.get(Job, job_id)
         if j is None or len((j.jd_text or "").strip()) < 200:
             return ""
+        applicant = _applicant(j)
+        if not applicant:
+            return ""
         note = fulltext.partial_note(j.jd_partial or "")
-        prompt = (f"<applicant>\n{knowledge.read('profile')}\n</applicant>\n\n<posting>\nCompany: {j.company}\nTitle: {j.title}\nLocation: {j.location} {j.work_type}\n"
+        prompt = (f"<applicant>\n{applicant}\n</applicant>\n\n<posting>\nCompany: {j.company}\nTitle: {j.title}\nLocation: {j.location} {j.work_type}\n"
                   f"Term: {j.term} {j.months}\nDeadline: {j.deadline}\nDocuments required: {j.docs_required}\n\n{note + chr(10) + chr(10) if note else ''}{j.jd_text}\n</posting>")
     out = llm.json(prompt, BRIEF_SCHEMA, system="You write an overview of one job posting for one applicant. Base every statement on the posting and the applicant's profile.")
     brief = str(out.get("brief") or "")
@@ -196,10 +227,11 @@ def score_pending(limit: int | None = None) -> dict[str, int]:
     if nobody_to_score_for():
         return {"waits_for_profile": True}
     limit = limit or int(db.get_setting("scoring.max_per_run") or 60)
+    needs_resume = knowledge.blank()
     with db.session() as s:
         # only postings that can be scored (a description to read) and are not another listing of the same job
         rows = s.query(Job).filter(Job.status == "new", Job.online == 1, Job.duplicate_of.is_(None)).order_by(Job.id.desc()).all()
-        short = [j.id for j in rows if len((j.jd_text or "").strip()) < 200 and j.jd_partial == "summary"]
+        short = [j.id for j in rows if len((j.jd_text or "").strip()) < 200 and j.jd_partial == "summary" and (not needs_resume or _applicant(j))]
     # A summary too short to score has its own page read first - before the places of this run are given out, so that
     # one whose page cannot be read takes none of them, now or at the next run (it is tried again after some hours,
     # fulltext.AGAIN_AFTER; until then it is not among what is left to do).
@@ -216,7 +248,7 @@ def score_pending(limit: int | None = None) -> dict[str, int]:
         _whole_text(jid)
     with db.session() as s:
         rows = s.query(Job).filter(Job.status == "new", Job.online == 1, Job.duplicate_of.is_(None)).order_by(Job.id.desc()).all()
-        able = [j.id for j in rows if len((j.jd_text or "").strip()) >= 200]
+        able = [j.id for j in rows if len((j.jd_text or "").strip()) >= 200 and (not needs_resume or _applicant(j))]
     left = set_aside_by_rule(able)
     by_rule = len(able) - len(left)
     ids, remaining = left[:limit], max(0, len(left) - limit) + waiting
@@ -305,10 +337,10 @@ def _start_best(limit: int, fresh: set[int] | frozenset[int] = frozenset()) -> i
     """Start drafts for the best postings that qualify, at most ``limit`` of them: scored, open, with no application, at
     the score at which a draft is prepared - highest score first. ``fresh``: postings scored just now; they qualify
     whatever their source (a posting of the school portal gets its draft when it is scored, not later by the clock)."""
-    from . import tasks
+    from . import consents, tasks
     from .models import Task
 
-    if limit <= 0 or knowledge.blank():     # (no drafts are started for an applicant nothing is known about)
+    if limit <= 0 or not consents.enabled("prepare") or nobody_to_score_for(quiet=True):
         return 0
     line = draft_line()
     todo: list[tuple[int, str]] = []
@@ -319,13 +351,13 @@ def _start_best(limit: int, fresh: set[int] | frozenset[int] = frozenset()) -> i
         for j in rows:
             if j.application is not None or j.exclusion or not j.apply_url or (j.source == "pdportal" and j.id not in fresh) or f"job:{j.id}" in busy:
                 continue
-            if j.score >= line(j.company, j.source):
+            if j.score >= line(j.company, j.source) and _applicant(j):
                 j.status = "queued"
                 todo.append((j.id, j.deadline or ""))
                 if len(todo) >= limit:
                     break
     for jid, deadline in todo:
-        tasks.enqueue("apply", ref=f"job:{jid}", payload={"job_id": jid}, priority=tasks.deadline_priority(deadline))
+        tasks.enqueue("apply", ref=f"job:{jid}", payload={"job_id": jid, "auto_prepare": True}, priority=tasks.deadline_priority(deadline))
     return len(todo)
 
 

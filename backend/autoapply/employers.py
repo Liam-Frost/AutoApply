@@ -68,12 +68,18 @@ def _catalog_rows() -> list[dict[str, Any]]:
     return [*data["employers"], *data.get("boards", [])]
 
 
-def catalog(field: str = "", countries: list[str] | None = None) -> list[dict[str, Any]]:
+def recommendations(p: dict) -> dict:
+    from . import persona
+
+    fields = [g["field"] for g in p.get("groups", [])] or ([p["field"]] if p.get("field") else [])
+    return {"field": p.get("field") or "", "fields": fields, "names": {f: persona.FIELDS[f]["name"] for f in fields if f in persona.FIELDS},
+            "employers": catalog(fields, db.get_setting("intake.countries") if p.get("groups") else p.get("countries") or [])}
+
+
+def catalog(field: str | list[str] = "", countries: list[str] | None = None) -> list[dict[str, Any]]:
     """Employers whose postings this program is known to be able to read (each address was checked against the employer's
     public job API on the date in catalog.json), best matches for the user first. Ones already on the list are left out."""
-    import json
-    from pathlib import Path
-
+    fields = [field] if isinstance(field, str) else field
     rows = _catalog_rows()
     have = {(r["kind"], r["ref"].get("url") if r["kind"] == "feed" else str(sorted(r["ref"].items()))) for r in listing()}
     want = {c.upper() for c in countries or []}
@@ -82,8 +88,10 @@ def catalog(field: str = "", countries: list[str] | None = None) -> list[dict[st
         d = detect(r["url"])
         if (d["kind"], d["ref"].get("url") if d["kind"] == "feed" else str(sorted(d["ref"].items()))) in have:
             continue
-        fit = (2 if field and field in r["fields"] else 0) + (1 if not want or want & set(r["regions"]) else 0)
-        out.append({**r, "kind_label": KIND_LABEL.get(d["kind"], d["kind"]), "fit": fit, "match": bool(field) and field in r["fields"], "board": d["kind"] == "feed"})
+        matches = [f for f in fields if f and f in r["fields"]]
+        fit = (2 if matches else 0) + (1 if not want or want & set(r["regions"]) else 0)
+        out.append({**r, "kind_label": KIND_LABEL.get(d["kind"], d["kind"]), "fit": fit, "match": bool(matches),
+                    "matched_fields": matches, "board": d["kind"] == "feed"})
     return sorted(out, key=lambda r: (-r["fit"], r["name"].lower()))
 
 
@@ -100,6 +108,13 @@ def save(rows: list[dict[str, Any]]) -> None:
 
 
 def add(name: str, url: str, *, priority: bool = True) -> dict[str, Any]:
+    rows = listing()
+    row = _new(rows, name, url, priority)
+    save([*rows, row])
+    return row
+
+
+def _new(rows: list, name: str, url: str, priority: bool) -> dict[str, Any]:
     name, url = name.strip(), url.strip()
     if url and "//" not in url:
         url = "https://" + url
@@ -109,14 +124,12 @@ def add(name: str, url: str, *, priority: bool = True) -> dict[str, Any]:
     if not name:
         name = BUILTIN_NAMES.get(d["ref"].get("key", ""), "") or next(iter(d["ref"].values()), "") if d["kind"] != "page" else ""
         name = str(name or urlparse(url).netloc.removeprefix("www.").split(".")[0]).replace("-", " ").title()
-    rows = listing()
     for r in rows:
         if r["kind"] == d["kind"] and (r["ref"].get("url") == d["ref"].get("url") if d["kind"] == "feed" else r["ref"] == d["ref"]) and (d["kind"] != "page" or r["url"] == url):
             raise ValueError(T("server.employers.isAlreadyOnThe", p0=r['name']))
     if d["kind"] == "feed":   # how this board writes its titles, when the catalog knows it
         d["ref"]["style"] = next((r.get("style", "employer: title") for r in _catalog_rows() if r["url"] == url), "employer: title")
     row = {"id": _id(name, url), "name": name, "url": url, "kind": d["kind"], "ref": d["ref"], "priority": bool(priority), "enabled": True}
-    save([*rows, row])
     return row
 
 
@@ -211,7 +224,8 @@ def read_in_browser(boards: list[dict[str, Any]], terms: list[str], keep: Callab
                                 rows.append({**r, "source": e["ref"]["key"], "company": e.get("name") or r.get("company", "")})
                 else:
                     rows = list(public.workday_in_page(page, host, tenant, site, search=search, keep=keep, company=e.get("name", "")))
-                out.append((list(intake.apply(iter(rows), stats)), stats, None))
+                stats["_filtered"] = []
+                out.append((list(intake.apply(iter(rows), stats, getattr(keep, "rules", None))), stats, None))
             except public.Challenged:
                 raise
             except (public.Resting, public.Refused) as err:
