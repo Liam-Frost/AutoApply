@@ -9,7 +9,7 @@ Needs the `gh` CLI, signed in. Read `delivery` in `docs/governance/workflow.conf
 
 ## Before opening anything
 
-1. Run `node scripts/workflow/lint-docs.mjs`. An open blocker in `review.md` stops here.
+1. Run `node scripts/workflow/lint-docs.mjs`. Any error stops here: an open blocker in `review.md`, a contract without its touchpoint or real-output section, a review by the implementer's own model family.
 2. Run `node scripts/workflow/verify.mjs`. It must pass.
 3. If the iteration already has pull requests (`prs` in `state.md`), run `node scripts/workflow/delivery-status.mjs --refresh` and continue from where things stand instead of starting over.
 4. Set `phase: delivering` in `state.md`.
@@ -19,7 +19,8 @@ Needs the `gh` CLI, signed in. Read `delivery` in `docs/governance/workflow.conf
 - Follow the contract's PR plan. One pull request at a time, in the planned order.
 - The title follows the commit convention (`commit` in the config), because a squash merge turns it into the commit subject and no local hook ever checks it. Check it before creating the pull request: `node scripts/workflow/lint-commit.mjs --title "<title>"`.
 - **The body.** If the project has its own pull request template (`.github/pull_request_template.md` or similar), that template is the base: keep every section and every checkbox in it, since CI may depend on them, and add below it the sections it lacks from `docs/workflow/templates/pull-request.md`. If the project has none, use the workflow's template as it is.
-- Fill the sections from the iteration's files: the verification report pasted as it is, every entry of `decisions.md` with the unreviewed ones marked, the contract's "Does not cover" lines, the review's must-read list.
+- Fill the sections from the iteration's files: the verification report pasted as it is, every entry of `decisions.md` with the unreviewed ones marked, the user touchpoints added and removed with the net count, the contract's "Does not cover" lines, the review's must-read list.
+- "What these checks do not cover" always says whether the real-output acceptance was done, on which scenarios and artefacts, and by whom (the owner, or which model). If it was not done, say so in the first line of that section; a pull request whose tests pass but whose real output nobody has looked at is not described as done.
 - Write the title and body in the language the project's pull requests already use, which is not necessarily `language` in the config.
 - Push the branch, create the pull request with `gh pr create`, and add its number to `prs` in `state.md`.
 
@@ -50,7 +51,7 @@ You may push fix commits to a pull request branch you opened without asking. The
 
 Give every item a disposition, by the same standard as the internal review: act on it only if it describes a failure that can really happen in this project. Do not apply a suggestion just because a tool made it, and do not add defensive code to quiet one.
 
-- A real problem inside the touch list: fix it.
+- A real problem inside the touch list: fix it. If the only fix you see adds a user touchpoint (a stop, a confirmation, a pending state, a setting), it is a tier C question for the owner, not a fix you push.
 - Not a problem here: say why. Reply directly to a bot's comment. For a comment written by a person, draft the reply and give it to the user to send.
 - A false positive in scanning: propose dismissing it with the reason. Dismissing is tier C.
 

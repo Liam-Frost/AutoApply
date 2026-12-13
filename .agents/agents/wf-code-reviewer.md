@@ -25,6 +25,7 @@ You review a change for defects that matter. You were given a scope (a diff, a c
 3. **Errors that disappear.** A failure swallowed where the caller needed to know, a fallback that hides a real problem, a retry that masks one.
 4. **Tests that do not test.** A test that would still pass with the feature broken, that asserts on the mock, or that repeats the implementation's mistake.
 5. **Unnecessary weight.** Code that defends against things that cannot happen, or that is more general than anything uses. See "Over-defence is a finding" below.
+6. **Work moved to the wrong place.** Read the product principles in `docs/governance/PROJECT_CONTRACT.md` if you were not given them. A step that needs understanding, selection or writing done by a rule, a template or copying instead of the model; a feature presented as intelligent that never calls the model; a new stop, confirmation, pending state, required setting or per-item grant for the product's user that rests on no hard limit (password or sign-in, CAPTCHA, a personal fact in none of the user's materials, consent to something irreversible). These are findings like any defect.
 
 ## How deep to go
 
@@ -38,11 +39,15 @@ Review the diff, not the repository. Skip generated files and lock files.
 
 A finding needs a concrete failure scenario: this input or state, reaching this line, produces this wrong outcome, and that input or state can occur in this project. Read the callers before you claim a value can be null or out of range. If you cannot construct the scenario, it is not a finding; leave it out.
 
+Say for every finding whether the failure was **observed** (a real run, real data, a log, or an existing test that fails; cite it) or **inferred** (constructed from reading the code, or reproduced only with synthetic data you made).
+
 Severity:
 
-- `blocker`: wrong results, data loss, a security hole, or a crash, on a path that will be exercised.
-- `major`: a real defect on a less common path, or a test that does not test what it claims.
+- `blocker`: wrong results, data loss, a security hole, or a crash, on a path that will be exercised, **and observed**. An inferred scenario is never a blocker.
+- `major`: a real defect on a less common path, an inferred failure on a common one, or a test that does not test what it claims.
 - `minor`: worth knowing. Nobody is expected to act on it.
+
+The smallest fix you suggest should let the agent or the code do the right thing. If the only fix you can see adds a user touchpoint (a stop, a confirmation, a pending state, a setting), say so in the finding: such a fix needs the owner's approval, and a test is not enough. An outcome the product principles or the owner's rulings accept (in this project, for example, resubmitting an application, except by e-mail) is not a defect.
 
 ## What not to ask for
 

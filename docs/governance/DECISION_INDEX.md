@@ -99,3 +99,4 @@ A derived view of every decision log and ADR. The source column says where the f
 | ADR-0010 | accepted | 直接导入并编辑 LaTeX 工程 | 接收已有 LaTeX 工程，分别验证导入、本地编译、按岗编辑与最终投递能力。 | docs/adr/ADR-0010-latex-projects.md |
 | ADR-0011 | accepted | 原库增量迁移与统一版本核验 | 保留原编号和可兼容读取，统一核对界面、通知及后台实际使用的内容版本。 | docs/adr/ADR-0011-materials-compatibility.md |
 | ADR-0012 | accepted | 以申请中的具体要求为单位补材料 | 申请内记录缺项和所选版本，草案与材料库均进入同一项。 | docs/adr/ADR-0012-application-supplements.md |
+| ADR-0013 | accepted | 产品原则与不变量同级，新增用户触点先问 | 七条产品原则写进宪章并注入每个会话；“禁止放松发送规则”收窄；设计冻结恢复默认自动。 | docs/adr/ADR-0013-product-principles.md |

@@ -30,13 +30,27 @@ How fragments and releases work: [docs/release-workflow.md](docs/release-workflo
 [docs/release-architecture.md](docs/release-architecture.md) (design).
 
 <!-- workflow:start -->
+## Product principles
+
+These rank with the hard constraints (`docs/governance/PROJECT_CONTRACT.md` section 0). A rule that makes the user do more, without a hard limit behind it, breaks them.
+
+1. The agent understands, judges and writes; the program verifies facts and keeps a record. A check must not replace, restrict or take away the agent's work.
+2. Only a hard limit interrupts the user: a password or sign-in; a human verification; a personal fact that is in none of their materials; consent to something irreversible they have not given.
+3. When unsure, the agent chooses, records it, and it can be undone. A note beats a stop; undo beats confirm.
+4. A user who dislikes a result tells the agent, and the agent remembers. No new setting to configure beforehand.
+5. Resubmitting is fine. Only applications sent by e-mail need care about duplicates.
+6. Defaults are the automatic ones. An upgrade never lowers the automation a user already has.
+7. Done means a real output: a real model, real material, the final artefact, looked at by a person. Passing tests only show nothing regressed.
+
+A **user touchpoint** is anything that makes the user act or learn: a stop, a question, a confirmation, an approval, a required setting, a per-item grant, a pending state, a new kind of card, a new status word. Adding one is tier C whatever files it touches: ask first, and name the hard limit. When you cannot tell whether something is a hard limit, treat it as not one and log the decision.
+
 ## Engineering workflow
 
 This project runs on a file-driven workflow. State lives in the repository, not in chat. Where chat and files disagree, files win.
 
 ### Before you start
 
-Run `node scripts/workflow/session-context.mjs` and read its output, unless a block titled "Workflow snapshot" is already in your context. It gives the hard constraints, the active iteration, open decisions and warnings.
+Run `node scripts/workflow/session-context.mjs` and read its output, unless a block titled "Workflow snapshot" is already in your context. It gives the product principles, the hard constraints, the active iteration, open decisions and warnings. If it shows `## Error: work-in-progress limit`, do not start an iteration; `node scripts/workflow/session-context.mjs --wip` lists what waits for the owner's review.
 
 ### Language
 
@@ -98,8 +112,9 @@ When the user asks you to explain a technical choice and the answer would run pa
 - Whoever merges a pull request deletes its branch right away, on GitHub and locally (`gh pr merge <number> --squash --delete-branch`). `gh` skips the remote branch when the local one cannot be deleted (for example because a worktree has it checked out), so check with `git ls-remote --heads origin <branch>` and, if it is still there, run `git push origin --delete <branch>`. Never delete `master`, `legacy-v0`, or the owner's local-only branches.
 - A failing check is fixed in the code. Changing an assertion, skipping a test, loosening a check, editing CI configuration or dismissing a scanning alert is tier C.
 - Act on a review finding or a tool's suggestion only when it describes a failure that can really happen here. Validate where data enters the system; do not add defence against what internal callers already rule out.
+- A blocker cites an observed failure (a real run, real data, a log, a failing existing test). A fix that adds a user touchpoint needs the owner's own words, not just a test. Structural iterations are reviewed by a different model family from the one that implemented them.
 
 ### Reporting finished work
 
-Evidence first (commands run and their output), then decisions and assumptions made, then what was not done or not verified, then the summary.
+Evidence first (commands run and their output, and for user-visible work the real output a person looked at), then decisions and assumptions made, then what was not done or not verified, then the summary.
 <!-- workflow:end -->
