@@ -327,13 +327,6 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
         return _budget_used(app_id, title, folder)
     applicant = brief.applicant_on_file(channel)
     _own_letter(applicant, job_id)
-    for name, (path, note) in run.made_files(folder).items():      # what earlier runs of this application put together
-        applicant.files.setdefault(name, path)
-        applicant.file_notes.setdefault(name, note)
-    from .pdf_redaction import restored
-    for name, (path, scope) in restored(folder, applicant.files).items():
-        applicant.files[name] = path
-        applicant.file_notes[name] = f"Verified image PDF for this application. Removed: {scope}."
     if mode != "verify":
         told = _resume(applicant, about_job, base)
         from . import approval
@@ -341,6 +334,13 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
             mode = "prepare"
         if told:
             answers["(the résumé for this application)"] = told
+    for name, (path, note) in run.made_files(folder, applicant.files).items():
+        applicant.files.setdefault(name, path)
+        applicant.file_notes.setdefault(name, note)
+    from .pdf_redaction import restored
+    for name, (path, scope) in restored(folder, applicant.files).items():
+        applicant.files[name] = path
+        applicant.file_notes[name] = f"Verified image PDF for this application. Removed: {scope}."
     checkpoint = None
     if task_id is not None:
         from ..models import Task

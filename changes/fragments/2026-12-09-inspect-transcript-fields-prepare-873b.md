@@ -10,3 +10,5 @@ summary:
 Review embedded images individually, locate academic session codes in transcript tables, and confirm unlocated fields before preparing an image copy.
 
 The review names the unlocated fields to check in the original and explains when a copy cannot be prepared.
+
+Merged PDFs are checked again before reuse. Rebuild a copy when its redaction requirements or source document change.

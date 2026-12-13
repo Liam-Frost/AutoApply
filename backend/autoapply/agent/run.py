@@ -93,14 +93,46 @@ class _Budget:
         return Stoppable(steps, seconds, "apply")
 
 
-def made_files(folder: Path) -> dict[str, tuple[str, str]]:
-    """The files earlier runs of this application made (``make_file``): name -> (path, what it holds). They are the
-    application's from then on: the run that sends what another run prepared uploads the same file."""
+def _made_records(folder):
     try:
-        notes = json.loads((folder / MADE / "made.json").read_text(encoding="utf-8"))
+        return json.loads((folder / MADE / "made.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    return {name: (str(folder / MADE / name), str(note)) for name, note in notes.items() if (folder / MADE / name).is_file()}
+
+
+def _made_sources(folder, files, name, record):
+    """Recheck the leaf documents even when several merges separate them from the upload."""
+    from . import pdf_redaction as pdf
+    if isinstance(record, str):
+        # Legacy notes cannot establish which version of a redacted file was used.
+        if not (folder / "pdf-requirements").exists():
+            return {name: "legacy"}
+    elif record and pdf.digest((folder / MADE / name).read_bytes()) == record["output"]:
+        for source, meta in record["sources"].items():
+            if pdf.requirement_path(folder, source).exists():
+                break
+            if meta == "legacy":
+                if (folder / "pdf-requirements").exists():
+                    break
+            elif meta and pdf.verified_source(folder, files, source) != meta:
+                break
+        else:
+            return record["sources"]
+    raise ValueError("Rebuild this attachment from the currently approved documents.")
+
+
+def made_files(folder: Path, files=None) -> dict[str, tuple[str, str]]:
+    """Return only composites that can still be used with the current application files."""
+    result = {}
+    for name, record in _made_records(folder).items():
+        path = folder / MADE / name
+        try:
+            if path.is_file():
+                _made_sources(folder, files or {}, name, record)
+                result[name] = str(path), record if isinstance(record, str) else record["note"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return result
 
 
 def _pages(spec: str, n: int) -> list[int]:
@@ -301,12 +333,7 @@ class Desk:
                     from . import verification
                     state = verification.probe(self.hands.page)
                     if state and state[0]:
-                        start = time.monotonic()
-                        try:
-                            result = verification.handoff(self.hands.page, self.write, pressed=False,
-                                                          checkpoint=self.on_checkpoint)
-                        finally:
-                            self.human_seconds += time.monotonic() - start
+                        result = self._verify(self.hands.page, self.write, pressed=False, checkpoint=self.on_checkpoint)
                         if result != "recheck":
                             self.send_blocked = True
                         raise ValueError("Verification handoff ended: " + result + ". Read the page again. Do not replay the action.")
@@ -322,7 +349,7 @@ class Desk:
                         raise
                 if self.sending_started and t.name == "click" and self.submission_observation is None:
                     from .submission import Observation
-                    self.submission_observation = Observation(self.hands.page, self.write)
+                    self.submission_observation = Observation(self.hands.page, self.write, handoff=self._verify)
                     self.submission_observation.checkpoint = self.on_checkpoint
                     self.submission_observation.start()
                     self.hands.final_observation = self.submission_observation
@@ -372,7 +399,15 @@ class Desk:
         if self.asked:
             return "A required question remains open. Do not submit."
         try:
-            approval.reserve(work._initial_draft.get(), self.hands.uploaded)
+            # A previously uploaded composite may outlive its redaction requirements
+            # when the same page is kept open between preparation and approval.
+            for name, uploaded in self.hands.uploaded.items():
+                if (self.folder / MADE / name).is_file():
+                    record = _made_records(self.folder).get(name)
+                    _made_sources(self.folder, self.hands.files, name, record)
+                    if isinstance(record, dict) and approval.content_digest(uploaded) != record["output"]:
+                        raise ValueError("The merged attachment was rebuilt. Upload the current copy.")
+            approval.reserve(work._initial_draft.get(), self.hands.uploaded, preflight=self.hands.page)
         except ValueError:
             self.send_blocked = True
             self.write("submission_diagnostic", state="local_block")
@@ -381,6 +416,20 @@ class Desk:
         self.before_send = self.heard
         self.write("sending", button=str(button)[:120], url=self.hands.page.url)
         return "noted. Press it now, then report what the site answers."
+
+    def _credit_wait(self, start):
+        waited = time.monotonic() - start
+        self.human_seconds += waited
+        if self.budget is not None:
+            self.budget.deadline += waited
+
+    def _verify(self, page, write, **kwargs):
+        from . import verification
+        start = time.monotonic()
+        try:
+            return verification.handoff(page, write, **kwargs)
+        finally:
+            self._credit_wait(start)
 
     def hand_window(self, minutes: float = 20) -> str:
         """The window is the applicant's: they look the application over and press the last button themselves. Waits
@@ -481,17 +530,8 @@ class Desk:
         tail = parts[2][end:]
         choices = decoder.raw_decode(tail.split(" options=", 1)[1])[0] if " options=" in tail else []
         if parts[1] == "radio":
-            group = self.hands.page.evaluate("""ref => {
-                const input = document.querySelector('[data-aa="' + ref + '"]');
-                const root = input?.closest('fieldset,[role=radiogroup]');
-                if (!root) return null;
-                const title = root.querySelector('legend')?.innerText || root.getAttribute('aria-label') ||
-                    document.getElementById(root.getAttribute('aria-labelledby'))?.innerText;
-                const choices = [...root.querySelectorAll('input[type=radio],[role=radio]')]
-                    .filter(e => e.name === input.name)
-                    .map(e => e.labels?.[0]?.innerText || e.getAttribute('aria-label') || e.innerText);
-                return title && choices.length > 1 && choices.every(Boolean) ? [title, choices] : null;
-            }""", str(ref))
+            from .approval import radio_question
+            group = radio_question(self.hands.page, ref)
             if not group:
                 return "Cannot identify the radio group. Report the missing field context, never assume consent."
             label, choices = group
@@ -760,14 +800,11 @@ class Desk:
         if self._pdf_requirement(file).exists():
             raise ValueError("This source requires redaction for this application. Select its verified copy.")
         path = Path(self.hands.files[file])
-        if path.parent != self.folder / "redacted":
-            return
-        meta = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
-        requirement = json.loads(self._pdf_requirement(meta["source"]).read_text(encoding="utf-8"))
-        if (requirement.get("allowed") != file or requirement["fields"] != meta["fields"]
-                or pdf.digest(Path(self.hands.files[meta["source"]]).read_bytes()) != meta["version"]
-                or pdf.digest(path.read_bytes()) != meta["output"]):
-            raise ValueError("This redacted attachment changed or is no longer approved. Inspect the current file.")
+        if path.parent == self.folder / MADE:
+            return _made_sources(self.folder, self.hands.files, file, _made_records(self.folder).get(file))
+        if path.parent == self.folder / "redacted":
+            return {file: pdf.verified_source(self.folder, self.hands.files, file)}
+        return {file: None}
 
     def _pdf_question(self, question, options, scope="", preview="", chosen=None, **display):
         question = " ".join(question.split())
@@ -886,17 +923,19 @@ class Desk:
             name += ".pdf"
         if not parts:
             raise ValueError("say which files go in: parts = [{file, pages}]")
-        mine = made_files(self.folder)
-        if name in self.hands.files and name not in mine:
+        from . import pdf_redaction as pdf
+        notes = _made_records(self.folder)
+        if name in self.hands.files and Path(self.hands.files[name]) != self.folder / MADE / name:
             raise ValueError(f"{name!r} is the name of one of the applicant's own files: choose another")
         out_dir = self.folder / MADE
         out_dir.mkdir(parents=True, exist_ok=True)
-        writer, held = PdfWriter(), []
+        writer, held, sources = PdfWriter(), [], {}
         for part in parts:
             file = str((part or {}).get("file") or "")
             if file not in self.hands.files:
                 raise ValueError(f"{file!r} is not one of the files ({', '.join(repr(f) for f in self.hands.files) or 'there are none'})")
-            self.check_attachment(file)
+            sources[file] = None
+            sources.update(self.check_attachment(file))
             path = Path(self.hands.files[file])
             kind = path.suffix.lower()
             if kind == ".pdf":
@@ -936,9 +975,8 @@ class Desk:
         with open(target, "wb") as f:
             writer.write(f)
         note = "made for this application from: " + "; ".join(held)
-        notes = {n: v[1] for n, v in mine.items()}
-        notes[name] = note
-        (out_dir / "made.json").write_text(json.dumps(notes, ensure_ascii=False, indent=1), encoding="utf-8")
+        notes[name] = dict(note=note, sources=sources, output=pdf.digest(target.read_bytes()))
+        pdf.atomic_write(out_dir / "made.json", json.dumps(notes, ensure_ascii=False, indent=1).encode())
         self.hands.files[name] = str(target)
         self.write("file_made", name=name, of=held, pages=len(writer.pages), bytes=target.stat().st_size)
         try:      # in the library too: what it is, for which posting, made of what
@@ -1092,10 +1130,7 @@ class Desk:
                 self._idle(2)
             return None
         finally:
-            waited = time.monotonic() - start
-            self.human_seconds += waited
-            if self.budget is not None:
-                self.budget.deadline += waited
+            self._credit_wait(start)
 
     def _close_card(self, todo_id: int) -> None:
         from .. import db

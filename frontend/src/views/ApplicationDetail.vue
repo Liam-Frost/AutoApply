@@ -143,7 +143,13 @@ const ACTIONS = {
 const mainKeys = computed(() => {
   const x = a.value
   if (!x) return []
-  if (x.recovery) return x.unknown ? ['check_mail', 'mark_submitted'] : []
+  if (x.recovery) {
+    if (x.unknown) return ['check_mail', 'mark_submitted']
+    if (pending.value && !d.value.locked && ['paused', 'ready', 'unavailable', 'reminder', 'network', 'cooldown', 'resume'].includes(x.recovery.phase)) {
+      return d.value.unresolved.length ? ['answer'] : ['approve']
+    }
+    return []
+  }
   let keys
   if (pending.value) keys = d.value.unresolved.length ? ['answer', 'rework'] : ['approve', 'rework']
   else if (x.act === 'budget') keys = ['budget', 'withdraw']
@@ -329,7 +335,7 @@ onMounted(async () => { await load(); tab.value = firstTab() })
     </div>
 
     <section v-if="tab === 'record'" id="record">
-      <RecordPanel v-if="d" :d="d" @update="d = $event" @reload="load" />
+      <RecordPanel v-if="d" :d="d" @update="d = $event; if (a.recovery) load()" @reload="load" />
       <AppPrepBlock :key="a.id" :application-id="a.id" :offer="!!a.sent && !a.recruitment?.rounds.length" :has-rounds="!!a.recruitment?.rounds.length" />
       <details v-if="a.timeline.length" class="card">
         <summary>{{ $t('application.tab.timeline') }}</summary>

@@ -428,9 +428,9 @@ class Page:
                         await changed.wait()
                 document = [r for r in responses if r.loader_id == loader and r.type_ == cdp.network.ResourceType.DOCUMENT]
                 if document:
-                    response = document[-1].response
-                    return SimpleNamespace(status=int(response.status), headers={
-                        "retry-after": next((v for k, v in (getattr(response, "headers", {}) or {}).items()
+                    received = document[-1].response
+                    return SimpleNamespace(status=int(received.status), headers={
+                        "retry-after": next((v for k, v in (getattr(received, "headers", {}) or {}).items()
                                              if k.lower() == "retry-after"), "")})
                 return None
             finally:

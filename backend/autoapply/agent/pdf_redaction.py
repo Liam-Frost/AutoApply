@@ -37,17 +37,24 @@ def requirement_path(folder, file):
     return folder / "pdf-requirements" / (digest(file.encode()) + ".json")
 
 
+def verified_source(folder, files, name):
+    target = folder / "redacted" / name
+    meta = json.loads(target.with_suffix(".json").read_text(encoding="utf-8"))
+    requirement = json.loads(requirement_path(folder, meta["source"]).read_text(encoding="utf-8"))
+    if (requirement.get("allowed") != name or requirement["fields"] != meta["fields"]
+            or digest(Path(files[meta["source"]]).read_bytes()) != meta["version"]
+            or digest(target.read_bytes()) != meta["output"]):
+        raise ValueError("This redacted attachment changed or is no longer approved. Inspect the current file.")
+    return meta
+
+
 def restored(folder, files):
     result = {}
     for manifest in (folder / "redacted").glob("Redacted-*.json"):
         target = manifest.with_suffix(".pdf")
         try:
-            meta = json.loads(manifest.read_text(encoding="utf-8"))
-            requirement = json.loads(requirement_path(folder, meta["source"]).read_text(encoding="utf-8"))
-            if (target.name not in files and requirement.get("allowed") == target.name
-                    and requirement["fields"] == meta["fields"]
-                    and digest(Path(files[meta["source"]]).read_bytes()) == meta["version"]
-                    and digest(target.read_bytes()) == meta["output"]):
+            if target.name not in files:
+                meta = verified_source(folder, files, target.name)
                 result[target.name] = str(target), ", ".join(meta["fields"])
         except (ValueError, OSError, KeyError, TypeError):
             continue

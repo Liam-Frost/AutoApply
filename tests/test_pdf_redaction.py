@@ -39,6 +39,39 @@ def desk(tmp_path):
     return obj
 
 
+def test_nested_merge_revalidates_redactions_on_restore_and_upload(tmp_path, app_env):
+    import json
+    from autoapply.agent.run import made_files
+
+    path = tmp_path / "sample.pdf"
+    transcript(path)
+    obj = desk(tmp_path)
+    obj.job_id = None
+    fields = ["student_id"]
+    info = json.loads(obj.inspect_pdf(path.name, fields, False, True, True))
+    obj.redact_pdf(path.name, info["version"], fields, [h["id"] for h in info["regions"]])
+    copy = next((tmp_path / "redacted").glob("*.pdf"))
+    obj.make_file("one", [{"file": copy.name}])
+    obj.make_file("two", [{"file": "one.pdf", "pages": "1"}])
+    originals = {path.name: str(path)}
+    assert set(made_files(tmp_path, originals)) == {"one.pdf", "two.pdf"}
+    obj.check_attachment("two.pdf")
+    original = path.read_bytes()
+    path.write_bytes(b"changed")
+    assert not made_files(tmp_path, originals)
+    path.write_bytes(original)
+    obj.inspect_pdf(path.name, ["student_id", "graduation_date"], False, True, True)
+    assert not made_files(tmp_path, originals)
+    with pytest.raises(ValueError):
+        obj.check_attachment("two.pdf")
+    with pytest.raises(ValueError):
+        obj.make_file("third", [{"file": "one.pdf"}])
+    obj.mode, obj.material_task = "send", None
+    obj.hands.uploaded = {"two.pdf": obj.hands.files["two.pdf"]}
+    with pytest.raises(ValueError, match="no longer approved"):
+        obj.sending()
+
+
 def test_verified_output_and_resume(tmp_path):
     import json
     import pypdfium2 as engine

@@ -100,7 +100,9 @@ def _goes_on(d: Draft) -> bool:
 
 def _settled(s: Any, d: Draft, draft_id: int) -> tuple[bool, bool, int, str]:
     """After a change: (every question has its answer now, the agent goes on, the posting, its deadline)."""
+    from . import verification_recovery
     resolved_all = not d.unresolved and d.application.status == "needs_input"
+    verification_recovery.edited(s, d.application)
     if resolved_all:
         lifecycle.move(d.application, "draft_ready", source="draft")
     return resolved_all, resolved_all and _goes_on(d), d.application.job_id, d.application.job.deadline
@@ -127,7 +129,9 @@ def _after(draft_id: int, resolved_all: bool, goes_on: bool, job_id: int, deadli
 def edit_answer(draft_id: int, qid: str, value: Any, *, save_rule: str = "", remember: bool = False) -> None:
     """The applicant answers a question or corrects an entry. Theirs from then on: the agent enters it as it stands.
     ``remember`` / ``save_rule``: also from now on - written to the profile as a rule."""
+    from sqlalchemy import text
     with db.session() as s:
+        s.execute(text("BEGIN IMMEDIATE"))
         d = s.get(Draft, draft_id)
         why = locked(d)
         if why:
@@ -244,9 +248,11 @@ def approve(draft_id: int) -> None:
         app, job = d.application, d.application.job
         from .agent.approval import authorization
         d.schema = {**(d.schema or {}), "submission_authorization": authorization(d)}
-        lifecycle.move(app, "approved", source="user")
-        s.add(Task(kind="apply", ref=f"job:{job.id}", priority=tasks.deadline_priority(job.deadline),
-                   payload={"job_id": job.id, "approved_draft": d.id, "_by_hand": True}))
+        from . import verification_recovery
+        if not verification_recovery.reapproved(s, app, d):
+            lifecycle.move(app, "approved", source="user")
+            s.add(Task(kind="apply", ref=f"job:{job.id}", priority=tasks.deadline_priority(job.deadline),
+                       payload={"job_id": job.id, "approved_draft": d.id, "_by_hand": True}))
     tasks._wake.set()
 
 

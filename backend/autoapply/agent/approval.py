@@ -10,6 +10,26 @@ from .. import config, db
 from ..models import Application, SENT, UNKNOWN
 
 
+# Both the question and final check must use the same group title and option text.
+RADIO_GROUP = """input => {
+    const root = input?.closest('fieldset,[role=radiogroup]');
+    if (!root) return null;
+    const title = root.querySelector('legend')?.innerText || root.getAttribute('aria-label') ||
+        document.getElementById(root.getAttribute('aria-labelledby'))?.innerText;
+    const items = [...root.querySelectorAll('input[type=radio],[role=radio]')]
+        .filter(e => e.name === input.name && e.closest('fieldset,[role=radiogroup]') === root);
+    const choices = items.map(e => e.labels?.[0]?.innerText || e.getAttribute('aria-label') || e.innerText);
+    return title && choices.length > 1 && choices.every(Boolean) ? {title, items, choices, root} : null;
+}"""
+
+
+def radio_question(page, ref):
+    return page.evaluate("""ref => {
+        const group = (""" + RADIO_GROUP + """)(document.querySelector('[data-aa="' + ref + '"]'));
+        return group && [group.title, group.choices];
+    }""", str(ref))
+
+
 def review_required(job_id, base=False):
     from .. import tailor
 
@@ -44,11 +64,29 @@ def check_page(page, draft):
     expected = draft.schema.get("url") or draft.application.job.apply_url
     if destination(page.url) != destination(expected):
         raise ValueError("The review page changed. Check the target posting.")
-    controls = page.evaluate("""() => Array.from(document.querySelectorAll('input,select,textarea'))
-        .filter(e => e.getClientRects().length && !['password','hidden','file','submit','button'].includes(e.type))
-        .map(e => [e.labels?.[0]?.innerText || e.getAttribute('aria-label') || e.name,
-                   ['radio','checkbox'].includes(e.type) ? (e.checked ? 'yes' : 'no') : e.selectedOptions?.[0]?.text || e.value,
-                   e.required])""")
+    controls = page.evaluate("""() => {
+        const groupOf = """ + RADIO_GROUP + """;
+        const rows = [], seen = new Set();
+        for (const e of document.querySelectorAll('input,select,textarea,[role=radio]')) {
+            const radio = e.matches('input[type=radio],[role=radio]');
+            if (seen.has(e) || (!radio && ['password','hidden','file','submit','button'].includes(e.type))) continue;
+            const group = radio && groupOf(e);
+            if (group) {
+                const {items, choices, root, title} = group;
+                items.forEach(i => seen.add(i));
+                if (!root.getClientRects().length && !items.some(i => i.getClientRects().length)) continue;
+                const selected = items.findIndex(i => i.checked || i.getAttribute('aria-checked') === 'true');
+                const required = root.getAttribute('aria-required') === 'true' ||
+                    items.some(i => i.required || i.getAttribute('aria-required') === 'true');
+                rows.push([title, choices[selected] ?? '', required]);
+            } else if (e.getClientRects().length) {
+                rows.push([e.labels?.[0]?.innerText || e.getAttribute('aria-label') || e.name,
+                    radio || e.type === 'checkbox' ? (e.checked ? 'yes' : 'no') : e.selectedOptions?.[0]?.text || e.value,
+                    e.required]);
+            }
+        }
+        return rows;
+    }""")
 
     def normalize(value):
         return " ".join(str(value).casefold().split()).rstrip(" *:")
@@ -62,7 +100,7 @@ def check_page(page, draft):
             raise ValueError("An answer on the website differs from the approved draft.")
 
 
-def reserve(token, uploaded, *, page=None):
+def reserve(token, uploaded, *, page=None, preflight=None):
     if token is None:
         return
     app_id, draft_id, status = token
@@ -91,5 +129,7 @@ def reserve(token, uploaded, *, page=None):
         if page is not None:
             check_page(page, latest)
         else:
+            if preflight is not None:
+                check_page(preflight, latest)
             latest.schema = {**latest.schema, "submission_authorization": {**permit, "pressed": True}}
         verification_recovery.guard(session, app, page is not None)

@@ -165,8 +165,9 @@ _STALL_SECONDS = 30
 
 
 class Observation:
-    def __init__(self, page, write):
+    def __init__(self, page, write, *, handoff=None):
         self.page = page
+        self.handoff = handoff
         self.write = write
         self.events = []
         self.stop = None
@@ -366,8 +367,8 @@ class Observation:
                 if not rejected and ((active and (terminal or denied or now - visible_since >= 2)) or stalled):
                     self.decision = "visible_challenge" if active else "stalled_challenge"
                     self.handed = True
-                    result = verification.handoff(self.page, self.write, pressed=True, stalled=not active,
-                                                  checkpoint=self.checkpoint)
+                    handoff = self.handoff or verification.handoff
+                    result = handoff(self.page, self.write, pressed=True, stalled=not active, checkpoint=self.checkpoint)
                     if result != "check_result":
                         self.outcome = result
                         break

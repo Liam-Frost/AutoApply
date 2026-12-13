@@ -168,6 +168,145 @@ def test_retry_header():
     assert not r.retry_seconds({"retry-after": "bad"})
 
 
+@pytest.mark.parametrize("with_reminder", [False, True])
+def test_edited_pause_requires_fresh_approval_and_keeps_retry_time(scenario, with_reminder):
+    from autoapply import drafts
+    from autoapply.models import Draft
+
+    ctx, clock = scenario
+    did = ctx["snapshot"]["draft"]
+    with db.session() as s:
+        d = s.get(Draft, did)
+        d.answers = [dict(id="q1", label="Availability", value="April")]
+        d.schema = dict(submission_authorization=approval.authorization(d))
+        ctx["snapshot"] = r.signature(d.application)
+    ctx["pinned"] = True
+    r.remember("cooldown", 7200)
+    due = state()["due"]
+    assert r.action(ctx["app_id"], state()["generation"], "pause")
+    stale = state()["generation"]
+    drafts.edit_answer(did, "q1", "May")
+    assert not state()["approved"] and not state()["can_continue"]
+    assert not r.action(ctx["app_id"], stale, "continue")
+    if with_reminder:
+        assert r.action(ctx["app_id"], state()["generation"], "remind")
+    drafts.approve(did)
+    with pytest.raises(drafts.AlreadyApproved):
+        drafts.approve(did)
+    assert state()["phase"] == "resume" and state()["due"] == due
+    assert state()["next_backend"] == "nodriver"
+    with db.session() as s:
+        task = s.query(Task).filter_by(kind="apply", status="queued").one()
+        assert task.payload["approved_draft"] == did and task.payload["_recovery"] == state()["generation"]
+        d = s.get(Draft, did)
+        assert d.schema["submission_authorization"] == approval.authorization(d)
+        assert d.answers[0]["value"] == "May"
+    assert not take(ctx)
+    clock[0] += timedelta(hours=2)
+    assert take(ctx)
+    approval.reserve((ctx["app_id"], did, "approved"), {})
+
+
+def test_radio_approval_matches_group_and_preserves_unused_permit(scenario):
+    # The page layout suite keeps a Playwright loop on the main thread.
+    with ThreadPoolExecutor(1) as pool:
+        pool.submit(_check_radio_approval, scenario[0]).result()
+
+
+def _check_radio_approval(ctx):
+    from playwright.sync_api import sync_playwright
+    from autoapply.models import Draft
+
+    did = ctx["snapshot"]["draft"]
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page()
+        page.set_content("""
+            <fieldset><legend>Available?</legend>
+              <label><input name=a type=radio data-aa="2" required>Yes</label>
+              <label><input name=a type=radio checked>No</label>
+            </fieldset>
+            <div role=radiogroup aria-label="Relocate?" aria-required=true>
+              <span role=radio aria-checked=true>Yes</span><span role=radio>No</span>
+            </div>""")
+        assert approval.radio_question(page, 2) == ["Available?", ["Yes", "No"]]
+        with db.session() as s:
+            d = s.get(Draft, did)
+            d.answers = [dict(label="Available?", value="No"), dict(label="Relocate?", value="Yes")]
+            d.schema = dict(url=page.url, submission_authorization=approval.authorization(d))
+            approval.check_page(page, d)
+        token = (ctx["app_id"], did, "approved")
+        page.locator('[data-aa="2"]').check()
+        with pytest.raises(ValueError, match="differs"):
+            approval.reserve(token, {}, preflight=page)
+        with db.session() as s:
+            assert not s.get(Draft, did).schema["submission_authorization"]["pressed"]
+        page.locator("input").last.check()
+        approval.reserve(token, {}, preflight=page)
+        approval.reserve(token, {}, page=page)
+        browser.close()
+
+
+def test_navigation_detaches_response_callback():
+    import asyncio
+    from collections import defaultdict
+    from types import SimpleNamespace
+    from nodriver import cdp
+    from autoapply.nodriver_backend import Page
+
+    handlers = defaultdict(list)
+
+    async def send(command):
+        if next(command)["method"] == "Page.navigate":
+            for callback in handlers[cdp.network.ResponseReceived]:
+                callback(SimpleNamespace(loader_id="doc", type_=cdp.network.ResourceType.DOCUMENT,
+                                         response=SimpleNamespace(status=429, headers={"Retry-After": "60"})))
+            return "frame", "doc", None
+
+    tab = SimpleNamespace(send=send, handlers=handlers, add_handler=lambda key, fn: handlers[key].append(fn))
+    with ThreadPoolExecutor(1) as pool:
+        worker = SimpleNamespace(call=lambda coro, timeout: pool.submit(asyncio.run, coro).result(timeout))
+        page = Page(SimpleNamespace(worker=worker), tab)
+        for _ in range(3):
+            result = page.goto("https://example.invalid", wait_until="commit")
+            assert result.status == 429 and result.headers["retry-after"] == "60"
+            assert not any(handlers.values())
+
+
+@pytest.mark.parametrize("pressed", [False, True])
+def test_verification_wait_credits_budget_on_both_sides_of_click(app_env, tmp_path, monkeypatch, pressed):
+    from types import SimpleNamespace
+    from autoapply.agent import run, verification
+    from autoapply.agent.hands import Hands
+
+    clock = [run.time.monotonic()]
+    monkeypatch.setattr(run, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(verification, "probe", lambda page: (True, False, False))
+
+    def wait(page, write, **options):
+        assert options["pressed"] is pressed
+        clock[0] += 45
+        return "timeout" if pressed else "recheck"
+
+    monkeypatch.setattr(verification, "handoff", wait)
+    page = SimpleNamespace(url="https://example.invalid", on=lambda *args: None, remove_listener=lambda *args: None,
+                           wait_for_timeout=lambda ms: None, evaluate=lambda js: (True, False, "unable to apply"))
+    hands = Hands(page)
+    desk = run.Desk(tmp_path, hands, site="local", mode="auto")
+    desk.budget = run._Budget(10, 3, tmp_path)
+    deadline = desk.budget.deadline
+    hands.click = lambda **kw: hands.final_observation.wait() or "done"
+    click = next(t.fn for t in desk.guard(hands.tools()) if t.name == "click")
+    if pressed:
+        desk.sending()
+        click(selector="button")
+    else:
+        with pytest.raises(ValueError, match="recheck"):
+            click(selector="button")
+    assert desk.human_seconds == 45 and desk.budget.deadline == deadline + 45
+    desk.budget.spend()
+
+
 @pytest.mark.parametrize("path,visible,status,body,expected", [
     ("/api/jobs/123/apply", False, 200, "{}", "awaiting_receipt"),
     ("/api/jobs/123/apply", True, 200, "{}", "visible_challenge"),

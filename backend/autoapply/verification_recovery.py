@@ -13,6 +13,7 @@ from .say import say as T
 
 current = ContextVar("verification_run", default=None)
 WAIT = ("network", "cooldown", "rejected", "reminder", "resume")
+REVIEWABLE = ("network", "cooldown", "resume", "ready", "paused", "unavailable")
 MESSAGES = {
     "network": T("server.recovery.network"),
     "cooldown": T("server.recovery.cooldown"),
@@ -133,7 +134,7 @@ def clear(s, app):
         s.delete(row)
 
 
-def transition(s, app, row, phase, delay=0, **fields):
+def transition(s, app, row, phase, delay=0, *, approved_draft=None, **fields):
     due = None
     if phase in WAIT:
         try:
@@ -154,6 +155,8 @@ def transition(s, app, row, phase, delay=0, **fields):
         payload = {"job_id": app.job_id, "_recovery": row.generation}
         if phase == "resume":
             payload["_by_hand"] = True
+            if approved_draft is not None:
+                payload["approved_draft"] = approved_draft
         s.add(Task(kind="apply", ref=ref, payload=payload, due_at=due, priority=30))
     if phase in ("running", "handoff", "idle"):
         return
@@ -169,18 +172,44 @@ def transition(s, app, row, phase, delay=0, **fields):
                        recovery=phase, due=row.state["due"], generation=row.generation)))
 
 
+def _reviewable(row):
+    phase = row.state.get("previous") if row.phase == "reminder" else row.phase
+    return phase in REVIEWABLE and not row.state.get("intent") and not row.state.get("all_rejected")
+
+
+def edited(s, app):
+    row = s.get(Recovery, app.id)
+    if row and _reviewable(row):
+        # Invalidate any outstanding claim without approving the new contents.
+        transition(s, app, row, "paused")
+
+
+def reapproved(s, app, draft):
+    row = s.get(Recovery, app.id)
+    if not row or row.phase == "idle":
+        return False
+    if not _reviewable(row):
+        raise ValueError(str(MESSAGES[row.phase]))
+    earliest = row.state.get("earliest")
+    delay = max(0, ceil((datetime.fromisoformat(earliest) - now()).total_seconds())) if earliest else 0
+    transition(s, app, row, "resume", delay, approved_draft=draft.id, snapshot=signature(app))
+    return True
+
+
 def view(s, app):
     row = s.get(Recovery, app.id)
     if not row or row.phase == "idle" or app.status in SENT or app.status == "withdrawn":
         return None
     data = row.state
+    snapshot = signature(app)
     return dict(phase=row.phase, generation=row.generation, due=data.get("due"),
                 message=MESSAGES[row.phase],
                 can_continue=row.phase in ("ready", "paused", "unavailable") and app.status != UNKNOWN
-                and not unsafe(app.job, now()) and signature(app) == data["snapshot"]
+                and snapshot["review"] != "pending"
+                and not unsafe(app.job, now()) and snapshot == data["snapshot"]
                 and (not data.get("earliest") or datetime.fromisoformat(data["earliest"]) <= now()),
                 backend=data.get("backend"), next_backend="nodriver" if data.get("pinned") else None,
-                approved=signature(app)["review"] == "approved", deadline_known=deadline(app.job) is not None)
+                approved=snapshot["review"] == "approved", deadline_known=deadline(app.job) is not None)
 
 
 def action(app_id, generation, command):
@@ -195,7 +224,8 @@ def action(app_id, generation, command):
         elif command == "remind" and row.phase in ("paused", "blocked", "unavailable", "ready"):
             transition(s, app, row, "reminder", 3600, previous=row.phase)
         elif command == "continue" and row.phase in ("ready", "paused", "unavailable"):
-            if signature(app) != row.state["snapshot"] or unsafe(app.job, now()):
+            snapshot = signature(app)
+            if snapshot["review"] == "pending" or snapshot != row.state["snapshot"] or unsafe(app.job, now()):
                 return False
             due = row.state.get("earliest")
             if due and datetime.fromisoformat(due) > now():

@@ -22,3 +22,5 @@ On Windows, open the waiting Chrome window from the application or task list. Re
 Submission diagnostics link each response to a redacted route and explain verification handoff decisions. Check for verification before the final click and when a rejection appears.
 
 After an application request completes without an error, background verification traffic alone no longer prompts a takeover. The agent checks for a receipt before marking the application as delivered.
+
+Radio selections are checked against the approved group question. Editing a paused draft allows a new approval without losing the site's waiting period. Time spent on verification is excluded from the agent's time budget.
