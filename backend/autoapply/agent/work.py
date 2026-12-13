@@ -1334,9 +1334,19 @@ def _verified(app_id: int, job_id: int, title: str, result: run.Result, *, began
             manifest_id = delivery_review.resolution(s, app).get("manifest_id")
             if not delivery_review.site_outcome(s, app, result.record or {}, sent=False, began=began):
                 return {"status": app.status, "steps": result.steps}
-            lifecycle.move(app, "approved" if any(d.review_status == "approved" for d in app.drafts) else "draft_ready", source="run", not_sent=True, note=T("server.agent.work.theSiteShowsThis"))
-            resume_verified(s, app, manifest_id, 30, payload=payload)
+            note = T("server.agent.work.theSiteShowsThis")
+            if payload.get("single_run"):
+                # The attempt is settled. An approved application would be queued again by chain.mend.
+                lifecycle.move(app, "failed", source="run", not_sent=True, note=note)
+                app.last_event = note
+            else:
+                resume = "approved" if any(d.review_status == "approved" for d in app.drafts) else "draft_ready"
+                lifecycle.move(app, resume, source="run", not_sent=True, note=note)
+                resume_verified(s, app, manifest_id, 30, payload=payload)
         notify.close_todos("failed", f"application:{app_id}")
+        if payload.get("single_run"):
+            notify.add_todo("failed", T("server.agent.work.couldNotBeDone", p0=title), body=note,
+                            ref=f"application:{app_id}", payload={"application_id": app_id, "job_id": job_id})
         return {"status": "not_sent", "steps": result.steps}
     return {"status": UNKNOWN, "note": str((result.record or {}).get("summary") or result.stopped)[:400]}
 

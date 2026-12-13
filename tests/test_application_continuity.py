@@ -365,3 +365,31 @@ def test_submission_comparison_before_reservation(app_env, tmp_path):
     assert "do-not-log" not in log
     event = json.loads(log.splitlines()[-1])
     assert (event["state"], event["position"], event["part"]) == ("local_block", 2, "value")
+
+
+@pytest.mark.parametrize("with_attempt", [False, True])
+def test_single_run_verifies_unsent_without_resuming(app_env, tmp_path, with_attempt):
+    from autoapply import chain
+    from autoapply.models import UNKNOWN, DeliveryAttempt, Task, Todo
+
+    with db.session() as s:
+        a, draft, _ = previous(s, tmp_path)
+        draft.review_status = "approved"
+        a.status = UNKNOWN
+        if with_attempt:
+            manifest = delivery_review.latest(s, draft)
+            s.add(DeliveryAttempt(application_id=a.id, manifest_id=manifest.id, channel="web",
+                                  operation_key="verify", attempt=1, state="unknown"))
+    record = {"url": "https://example.invalid/apply", "not_sent": "Listed as draft"}
+    result = work.settle(a.id, a.job_id, "Example", "example.invalid", "verify",
+                         run.Result("ready", record), work.folder_of(a.id),
+                         task_payload={"single_run": True, "background_only": True})
+    assert result["status"] == "not_sent"
+    chain.mend()
+    with db.session() as s:
+        if with_attempt:
+            assert s.query(DeliveryAttempt).one().state == "not_sent"
+        assert s.get(Application, a.id).status == "failed"
+        assert s.get(Draft, draft.id).review_status == "approved"
+        assert not s.query(Task).filter_by(kind="apply").count()
+        assert s.query(Todo).filter_by(ref=f"application:{a.id}", status="open", kind="failed").count() == 1
