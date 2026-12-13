@@ -7,6 +7,23 @@ A derived view of every decision log and ADR. The source column says where the f
 
 | ID | Date | Tier | Status | By | Reviewed | Decision | Source |
 |---|---|---|---|---|---|---|---|
+| D-20261213-interview-cards | 2026-12-13 | B | active | agent | true | 已排期的面试直接显示日程入口 | docs/iterations/2026-12-13-interview-scheduling/decisions.md |
+| D-20261213-interview-contract | 2026-12-13 | D | active | human | true | 确认执行合同 | docs/iterations/2026-12-13-interview-scheduling/decisions.md |
+| D-20261213-interview-evidence | 2026-12-13 | B | active | agent | true | 首次排期要求来信中可核对的时区和最近邀请 | docs/iterations/2026-12-13-interview-scheduling/decisions.md |
+| D-20261213-interview-order | 2026-12-13 | B | active | agent | true | 归入历史与更新当前时间分开 | docs/iterations/2026-12-13-interview-scheduling/decisions.md |
+| D-20261213-interview-review | 2026-12-13 | B | active | agent | true | 复核状态从现有邮件读取 | docs/iterations/2026-12-13-interview-scheduling/decisions.md |
+| D-20261213-interview-scheduling | 2026-12-13 | C | active | human | true | 面试确认自动关联、摘要与待复核信息的验收边界 | docs/iterations/2026-12-13-interview-scheduling/decisions.md |
+| D-20261213-mail-outcomes-contract | 2026-12-13 | D | active | human | true | 确认执行合同与本机更新 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-batch | 2026-12-13 | B | active | agent | false | 先处理同批邮件中的进展 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-boundary | 2026-12-13 | B | active | agent | false | 分类与证据核验共用当前正文 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-chronology | 2026-12-13 | B | active | agent | false | 已投递事实与投递日期分别核验 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-manual | 2026-12-13 | B | active | agent | false | 人工确认与更正保留来源 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-proof | 2026-12-13 | B | active | agent | false | 自动结案要求原文与唯一岗位同时成立 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-replay | 2026-12-13 | B | active | agent | false | 先核对全组选项再逐封提交 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-review | 2026-12-13 | B | active | agent | false | 预演、复核与撤销均检查当前记录 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-revision | 2026-12-13 | B | active | agent | false | 复核令牌保护已显示的决定 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-rejection-scope | 2026-12-13 | C | active | human | true | 如何区分申请被拒、单轮未通过与其他招聘结果 | docs/decisions/log.md |
+| D-20261213-remind-interval | 2026-12-13 | B | active | human | true | 验证恢复的稍后提醒可配置 | docs/decisions/log.md |
 | D-20261212-application-materials | 2026-12-12 | C | active | human | true | 一份申请如何选取事实、版式和附件，并保留用户批准的版本？ | docs/decisions/log.md |
 | D-20261212-latex-output | 2026-12-12 | C | active | human | true | 哪些申请材料应支持 LaTeX，导入与生成的边界在哪里？ | docs/decisions/log.md |
 | D-20261212-search-fields | 2026-12-12 | C | active | human | true | 多领域求职意向如何参与筛选、评分和向导设置？ | docs/decisions/log.md |
@@ -48,6 +65,7 @@ A derived view of every decision log and ADR. The source column says where the f
 
 | ID | Status | Title | Summary | File |
 |---|---|---|---|---|
+| ADR-0001 | accepted | 邮件结果统一判定 | 申请结果和轮次结果按原文范围分别执行，所有邮件入口遵循同一判定。 | docs/adr/ADR-0001-mail-outcomes.md |
 | ADR-0004 | accepted | 单独确认自动操作与隔离首次预览 | 首次预览不访问雇主。各项自动操作独立确认，升级只暂停缺少明确依据的自动项。 | docs/adr/ADR-0004-application-consent.md |
 | ADR-0005 | accepted | 申请按变更影响复核 | 能证明无关时继续，实质变更或无法确定时只暂停受影响范围，已外发先核实。 | docs/adr/ADR-0005-application-versions.md |
 | ADR-0006 | accepted | Windows 安装包携带独立 Python | Windows 正式安装包随包提供独立、经过校验的 Python。 | docs/adr/ADR-0006-windows-python.md |

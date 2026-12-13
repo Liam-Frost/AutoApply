@@ -1239,6 +1239,8 @@ def resolve_application_recruitment_signal(application_id: int, mail_id: int, bo
     except LookupError as e:
         raise HTTPException(404, "not found") from e
     except ValueError as e:
+        if body.get("decision") in {"reject", "undo_rejection"} or body.get("revision"):
+            raise HTTPException(409, T("server.recruitment.reviewChanged")) from e
         raise HTTPException(422, T("server.recruitment.invalidSignal")) from e
 
 
@@ -1362,19 +1364,26 @@ def link_application_mail(application_id: int, body: dict[str, Any] = Body(...))
 def unlink_application_mail(application_id: int, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     from .. import applications
 
-    if not applications.unlink_mail(application_id, str(body["message_id"])):
-        raise HTTPException(404, T("server.api.main.thisEMailIs"))
+    try:
+        if not applications.unlink_mail(application_id, str(body["message_id"]), revision=body.get("revision")):
+            raise HTTPException(404, T("server.api.main.thisEMailIs"))
+    except applications.NotAllowed as e:
+        raise HTTPException(409, T("server.recruitment.reviewChanged")) from e
     return {"ok": True}
 
 
 @app.get("/api/applications/{application_id}/mail-candidates")
 def application_mail_candidates(application_id: int) -> list[dict[str, Any]]:
     """Mails the program could not put on any application: one of them may be about this one."""
+    from .. import mail_outcomes
+
     with db.session() as s:
         _404(s.get(Application, application_id))
         return [{"message_id": m.message_id, "received_at": m.received_at.isoformat() if m.received_at else None, "sender": m.sender, "subject": m.subject,
-                 "label": messages.mail_label(m.category, m.event or "new")[1], "summary": m.summary}
-                for m in s.query(MailEvent).filter(MailEvent.application_id.is_(None), MailEvent.category != "other").order_by(MailEvent.id.desc()).limit(40)]
+                 "label": mail_outcomes.result_label(m) or messages.mail_label(m.category, m.event or "new")[1], "summary": m.summary}
+                for m in s.query(MailEvent).filter(MailEvent.application_id.is_(None),
+                    (MailEvent.category != "other") | (MailEvent.recruitment_signal["kind"].as_string() == "outcome")
+                ).order_by(MailEvent.id.desc()).limit(40)]
 
 
 @app.post("/api/applications/{application_id}/check-mail")
@@ -2275,8 +2284,11 @@ def _open_remote_windows() -> list[dict[str, Any]]:
 
 
 def _mail_row(s: Any, m: MailEvent) -> dict[str, Any]:
+    from .. import mail_outcomes
+
     a = s.get(Application, m.application_id) if m.application_id else None
-    return {"subject": m.subject, "category": m.category, "summary": m.summary, "label": messages.mail_label(m.category, m.event or "new")[1], "event": m.event or "new",
+    label = mail_outcomes.result_label(m) or messages.mail_label(m.category, m.event or "new")[1]
+    return {"subject": m.subject, "category": m.category, "summary": m.summary, "label": label, "event": m.event or "new",
             "received_at": m.received_at.isoformat() if m.received_at else None, "job": f"{a.job.company} · {a.job.title}" if a else ""}
 
 
@@ -3591,7 +3603,12 @@ def put_settings(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         agentbudget.validate(body.get("settings") or {})
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    reminders = (body.get("settings") or {}).get("calendar.reminders")
+    settings = body.get("settings") or {}
+    if "recovery.reminder_minutes" in settings:
+        minutes = settings["recovery.reminder_minutes"]
+        if type(minutes) is not int or not 1 <= minutes <= 10080:
+            raise HTTPException(400, T("server.recovery.reminderRange"))
+    reminders = settings.get("calendar.reminders")
     if reminders is not None:
         # The reminders each kind of calendar item gets by itself (alarms.py): whole minutes before it, from 0 to the
         # sixty days alarms.add keeps, for the kinds there are - checked before anything is written, and kept as one

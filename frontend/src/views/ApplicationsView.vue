@@ -21,7 +21,7 @@ import EntityCell from '../components/cells/EntityCell.vue'
 import Icon from '../components/Icon.vue'
 import Menu from '../components/Menu.vue'
 import Popover from '../components/Popover.vue'
-import { actionName, activeRounds, mainRound, nextAction, pipelineLink, roundMatchesDates, roundMatchesTiming, roundName, roundState, roundVisual, ROUND_TYPES, ROUND_STATES, ROUND_OUTCOMES, ROUND_TIMES } from '../recruitment'
+import { actionName, activeRounds, mainRound, nextAction, pipelineLink, reviewLink, roundMatchesDates, roundMatchesTiming, roundName, roundState, roundVisual, ROUND_TYPES, ROUND_STATES, ROUND_OUTCOMES, ROUND_TIMES } from '../recruitment'
 import PageHead from '../components/PageHead.vue'
 import SideDrawer from '../components/SideDrawer.vue'
 import Status from '../components/Status.vue'
@@ -279,7 +279,11 @@ onMounted(async () => {
         <Status v-else :tone="row.tone" :label="row.stage_label" />
       </template>
       <template #cell-next="{ row }">
-        <RouterLink v-if="nextAction(row)" class="recruitment-cell" :to="pipelineLink(row, nextAction(row))" @click.stop>
+        <RouterLink v-if="row.pending_recruitment_count" class="recruitment-cell" :to="reviewLink(row)" @click.stop>
+          <Trunc class="tag warn" :text="$t('recruitment.review.count', { n: row.pending_recruitment_count })" />
+          <Trunc v-if="nextAction(row)" class="t-secondary" :text="actionName(nextAction(row))" />
+        </RouterLink>
+        <RouterLink v-else-if="nextAction(row)" class="recruitment-cell" :to="pipelineLink(row, nextAction(row))" @click.stop>
           <Trunc :text="actionName(nextAction(row))" />
           <Trunc class="t-secondary" :text="$t('recruitment.owner.' + nextAction(row).owner)" />
         </RouterLink>

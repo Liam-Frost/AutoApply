@@ -2,7 +2,7 @@
   "recovery": {
     "next": "Next check · {time}",
     "pause": "Cancel wait",
-    "remind": "Remind me in an hour",
+    "remind": "Remind me in {minutes} min",
     "continue": "Resume application",
     "approved": "Draft approved",
     "unapproved": "No approved draft",
@@ -147,7 +147,7 @@
     "areYouSureThis": "Are you sure this application was not submitted? If it was, retrying sends the employer a second one.",
     "itWasNotSubmitted2": "Not submitted: retry",
     "theAgentHasStarted": "Agent restarted",
-    "linkedTheApplicationsStatus": "Linked; the application was updated from the email",
+    "linkedTheApplicationsStatus": "Message linked",
     "anotherBudgetIsGiven": "Budget added; the agent continues",
     "markedAsAppliedWell": "Recorded as submitted; the confirmation email is looked for later",
     "title": {
@@ -928,7 +928,10 @@
       "quiet": "Hold them until the quiet hours end too",
       "hint": "When this is off, a reminder due in the quiet hours goes out at its time: you set that time yourself.",
       "byKind": "Default reminders by kind",
-      "morningHelp": "Items that last the whole day (most application deadlines, follow-ups) are reminded at this time: “1 day before” is this time on the day before, “At the start” this time on the day itself. A reminder of less than a day before counts as the day before."
+      "morningHelp": "Items that last the whole day (most application deadlines, follow-ups) are reminded at this time: “1 day before” is this time on the day before, “At the start” this time on the day itself. A reminder of less than a day before counts as the day before.",
+      "recovery": "Reminder after a verification pause",
+      "recoveryHelp": "Applies the next time you request a reminder. No application is resubmitted.",
+      "invalidRecovery": "Enter a whole number of minutes from 1 to 10080 for the verification reminder."
     },
     "summary": {
       "on": "Send me a summary each morning at",
@@ -3067,7 +3070,7 @@
     "unlinkAsk": "\"{subject}\" is not about this application? It goes back to Action required for you to assign. This application’s status is not reverted; use Correct record if needed.",
     "unlinkOk": "Not about this application",
     "unlinked": "Unlinked",
-    "linked": "Linked; the application was updated from the email",
+    "linked": "Message linked",
     "noMail": "No email is linked to this application yet. Once it is submitted, confirmations, interview invitations and rejections appear here.",
     "otherMail": "Is an email about this application?",
     "otherMailList": "Emails not matched to an application (latest 40):",
@@ -5319,6 +5322,33 @@
       "activeCount": "{n} active round | {n} active rounds",
       "otherCount": "{n} other round | {n} other rounds",
       "scheduleUnknown": "Schedule not confirmed"
+    },
+    "review": {
+      "count": "Review mail ({n})",
+      "open": "Review hiring email",
+      "manual": "This conflicts with a manual edit.",
+      "closed": "The application or round has ended.",
+      "order": "The order of the emails is unclear.",
+      "session": "It is unclear which session this concerns.",
+      "evidence": "There is not enough information to confirm the change.",
+      "conflict": "The email conflicts with the round on file.",
+      "round": "It is unclear which round this concerns.",
+      "unchanged": "This email has not changed the hiring process or calendar.",
+      "history": "Earlier email linked, schedule unchanged",
+      "confirm": "The message says this application was declined. Confirm the outcome.",
+      "quote": "The original decision could not be verified in full.",
+      "scope": "It is unclear whether the decision concerns the application or one round.",
+      "other": "A change to a posting or process does not establish a rejection.",
+      "mixed": "The message contains conflicting information. Check the employer’s decision.",
+      "application": "This message could refer to another application.",
+      "status": "The message conflicts with the current status or submission record.",
+      "newer": "A more recent update is available.",
+      "reject": "Confirm rejection",
+      "rejectAsk": "Confirm rejection of this application? This ends the application and stops related recruitment reminders. Past rounds are kept.",
+      "excerpt": "Original excerpt",
+      "roundOnly": "Recording this round’s result leaves the application open.",
+      "undo": "Undo rejection",
+      "undoAsk": "Return the application to “{status}”? This message will be ignored. Check any stopped reminders."
     }
   },
   "deliveryReview": {

@@ -218,8 +218,12 @@ class MailInput:
 
     @classmethod
     def from_event(cls, e: MailEvent) -> "MailInput":
+        from . import mail_outcomes
+
         signal = e.recruitment_signal or {}
-        return cls(message_id=e.message_id, sender=e.sender or "", subject=e.subject or "", body=e.summary or "", received_at=e.received_at,
+        # The translated summary may name a role or number the message never supplied.
+        body = signal.get("evidence") if mail_outcomes.is_result(e) else e.summary
+        return cls(message_id=e.message_id, sender=e.sender or "", subject=e.subject or "", body=body or "", received_at=e.received_at,
                    thread_id=e.thread_id or "", company=e.company_guess or "", job_title=str(signal.get("job_title") or ""),
                    category=e.category or "", recruitment=bool(signal))
 
@@ -515,6 +519,13 @@ def _title_words(title: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
 
 def _title_base(title: str) -> str:
     return " ".join(re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", title or "").split())
+
+
+def compatible_titles(left: str, right: str) -> bool:
+    """One side may omit a qualifier. Never discard different qualifiers on both sides."""
+    whole, base = _title_words(left)
+    other, other_base = _title_words(right)
+    return bool(whole and other and (whole == other or whole == other_base or base == other))
 
 
 def _specific(words: tuple[str, ...]) -> bool:
