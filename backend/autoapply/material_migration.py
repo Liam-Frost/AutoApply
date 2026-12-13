@@ -111,6 +111,34 @@ def _relocate_attachments(data, entries, key="path"):
     return changed
 
 
+def _relocate_review(saved, did, original, moved):
+    """Move a matching record fingerprint only. Never mint approval, clear a press or replace any file hash."""
+    from .agent.approval import record_digest
+
+    row = saved.execute(
+        "SELECT a.id,j.id,j.apply_url,j.channel,d.answers,d.schema FROM drafts d "
+        "JOIN applications a ON a.id=d.application_id JOIN jobs j ON j.id=a.job_id WHERE d.id=?", (did,)
+    ).fetchone()
+    if not row:
+        return
+    aid, job_id, url, channel, answers, schema = row
+    parts = job_id, url, channel, json.loads(answers)
+    old = record_digest(*parts, original)
+    new = record_digest(*parts, moved)
+    body = json.loads(schema) or {}
+    permit = body.get("submission_authorization")
+    if permit and permit.get("record") == old:
+        permit["record"] = new
+        saved.execute("UPDATE drafts SET schema=? WHERE id=?", (json.dumps(body), did))
+    recovery = saved.execute("SELECT state FROM verification_recovery WHERE application_id=?", (aid,)).fetchone()
+    if recovery:
+        state = json.loads(recovery[0])
+        snapshot = state.get("snapshot") or {}
+        if snapshot.get("draft") == did and snapshot.get("digest") == old:
+            snapshot["digest"] = new
+            saved.execute("UPDATE verification_recovery SET state=? WHERE application_id=?", (json.dumps(state), aid))
+
+
 def verify_archive(staging: Path, *, relocating=False):
     """Inspect the restored DB, its version bytes and corresponding permissions before making it live."""
     data = staging / "data"
@@ -165,6 +193,8 @@ def verify_archive(staging: Path, *, relocating=False):
                 for row_id, raw in saved.execute(f"SELECT id,{column} FROM {table} WHERE {column} IS NOT NULL").fetchall():
                     attachments = json.loads(raw)
                     if _relocate_attachments(data, attachments):
+                        if table == "drafts" and "verification_recovery" in tables:
+                            _relocate_review(saved, row_id, json.loads(raw), attachments)
                         saved.execute(f"UPDATE {table} SET {column}=? WHERE id=?", (json.dumps(attachments), row_id))
         if relocating and "documents" in tables:
             for did, path in saved.execute("SELECT id,path FROM documents").fetchall():

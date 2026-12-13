@@ -38,11 +38,13 @@ def locked(d: Draft) -> str:
     """Why this record cannot be changed ('' when it can).
 
     The applicant can change anything in it for as long as the application has not gone out - before approving it and
-    after. An edit after approval always leaves the new contents pending review."""
+    after. A change to reviewed answers requires a new approval. It is closed when changing it could no
+    longer do what the applicant means: it is an old version, the application was sent (the record is then what was
+    sent), or the agent is working from it this moment."""
     if d.review_status not in ("pending", "approved"):
         return T("server.drafts.thisIsAnOld")
     status = d.application.status
-    if status in SENT or status == UNKNOWN:
+    if status in SENT or status == UNKNOWN or (d.schema or {}).get("submission_authorization", {}).get("pressed"):
         return T("server.drafts.thisApplicationHasBeen")
     if status == "executing" or _being_worked(d.application.job_id):
         # the run read the record when it began: a change made now would not reach it, and it may send what it read
@@ -104,17 +106,22 @@ def _shown(value: Any) -> str:
     return "" if value is None else str(value)
 
 
+def _goes_on(d: Draft) -> bool:
+    from .agent import work
+
+    return (not d.unresolved and d.review_status == "pending"
+            and work.mode_for(d.application.status, d, d.application.job.company) == "auto")
+
+
 def _settled(s: Any, d: Draft, seen: dict | None, scope: str, *, saving_rule: bool = False) -> bool:
     """A continuation and its final answer commit together. Only the first unmodified automatic
     form can continue without another review. A saved rule changes the profile after this transaction."""
     from . import consents, material_plans, tasks
-    from .agent import work
-
     if d.unresolved or d.application.status != "needs_input":
         return False
     lifecycle.move(d.application, "draft_ready", source="draft")
     job = d.application.job
-    if saving_rule or d.review_status != "pending" or work.policy(job.company) != "auto":
+    if saving_rule or not _goes_on(d):
         return True
     manifest = review.current(s, d)
     plan = review.plan_id(s, manifest)
@@ -130,7 +137,7 @@ def _settled(s: Any, d: Draft, seen: dict | None, scope: str, *, saving_rule: bo
 
 
 def _again(job_id: int, priority: int, manifest: Any, seen: dict | None, *,
-           review_only: bool = False, session: Any, scope: str, continuation: bool = False) -> int:
+           review_only: bool = False, session: Any, scope: str, continuation: bool = False, recovery_task: Task | None = None) -> int:
     """Queue the application's task because its record has changed. A run that is in progress has read the record as
     it was and cannot be told anything any more: this is a task of its own after it (the request says when the record
     changed, so that the queue does not take it for the request that run is carrying out)."""
@@ -155,6 +162,22 @@ def _again(job_id: int, priority: int, manifest: Any, seen: dict | None, *,
         payload["request_id"] = seen["request_id"]
     if review_only:
         payload["review_only"] = True
+    if not (review_only or continuation):
+        payload.update(approved_draft=manifest.draft_id, _by_hand=True)
+    if review_only:
+        from . import verification_recovery
+        draft = session.get(Draft, manifest.draft_id)
+        if verification_recovery.reschedule_review(session, draft.application, draft, prepare_only=True):
+            tid = verification_recovery.queued(session, draft.application)
+            if not tid:
+                return review.remember_task(session, scope, seen, 0)
+            recovery_task = session.get(Task, tid)
+    if recovery_task:
+        from . import material_inputs
+        bound = consents.bind(session, "apply", recovery_task.ref, payload)
+        recovery_task.payload = {**recovery_task.payload, **material_inputs.bind(session, "apply", bound)}
+        tasks._wake.set()
+        return review.remember_task(session, scope, seen, recovery_task.id)
     session.flush()
     task_id = tasks.enqueue("apply", ref=f"job:{job_id}", payload=payload, priority=priority, session=session)
     return review.remember_task(session, scope, seen, task_id)
@@ -174,6 +197,12 @@ def _edit(s: Any, draft_id: int, seen: dict | None) -> Draft:
 
 
 def _changed(s: Any, d: Draft, reason: str, affected: dict | None = None) -> Any:
+    from . import verification_recovery
+
+    verification_recovery.edited(s, d.application)
+    if d.review_status == "approved":
+        d.schema = {k: v for k, v in {**(d.schema or {}), "review_required": True}.items()
+                    if k != "submission_authorization"}
     for task in s.query(Task).filter_by(kind="apply", ref=f"job:{d.application.job_id}", status="queued"):
         task.status = "cancelled"
     return review.record(s, d, reason=reason, affected=affected)
@@ -192,6 +221,9 @@ def edit_answer(draft_id: int, qid: str, value: Any, *, save_rule: str = "", rem
         if not row:
             raise review.Conflict("question_changed")
         label = row.get("label", "")
+        pdf = row.get("pdf")
+        if pdf is not None and value not in row.get("options", []):
+            raise Locked("Choose one of the available attachment actions.")
         if d.review_status == "approved" and row.get("value") != value:
             before = next((a.get("value") for a in d.answers if a["id"] == qid), None)
             d.comments.append(DraftComment(comment=T("server.drafts.changedAfterTheApproval", p0=label.strip()[:120]), result=f"{_shown(before)} → {_shown(value)}"))
@@ -206,9 +238,13 @@ def edit_answer(draft_id: int, qid: str, value: Any, *, save_rule: str = "", rem
             if qid in affected and value not in ("", None, []) and review.digest(value) != affected[qid]:
                 affected.pop(qid)
             written = review.reference(_changed(s, d, "answer_changed", affected))
-        resolved = _settled(s, d, seen, f"draft:{draft_id}:edit", saving_rule=bool(remember or save_rule.strip()))
+        resolved = _settled(s, d, seen, f"draft:{draft_id}:edit", saving_rule=pdf is None and bool(remember or save_rule.strip()))
     if resolved:
         notify.close_todos("answer", f"draft:{draft_id}")
+    if pdf is not None:
+        if remember and pdf.get("scope"):
+            db.set_setting("pdf.choice." + pdf["scope"], value)
+        return written
     shown, note = _shown(value), save_rule.strip()
     if remember or note:
         # a rule is only usable later if it says what was asked; a bare "No" means nothing on the next form
@@ -268,6 +304,10 @@ def use_resume(draft_id: int, which: str, *, seen: dict | None = None) -> None:
             _changed(s, d, "resume_changed")
 
 
+class AlreadyApproved(ValueError):
+    """This version already has an approval and a queued or completed intent."""
+
+
 def approve(draft_id: int, *, seen: dict | None = None) -> int:
     """The applicant's word that this record is what is to be sent - this version of it. The agent then sends it."""
     from . import tasks
@@ -284,6 +324,10 @@ def approve(draft_id: int, *, seen: dict | None = None) -> int:
         review.check(m, seen)
         if seen is not None and d.review_status != "pending":
             raise review.Conflict("version_changed")
+        if d.review_status == "approved":
+            raise AlreadyApproved("This draft was already approved")
+        if d.application.status in SENT or d.application.status in ("withdrawn", UNKNOWN):
+            raise ValueError("This application is closed")
         if d.unresolved:
             raise Unanswered(len(d.unresolved))
         if d.review_status not in ("pending",):
@@ -293,9 +337,20 @@ def approve(draft_id: int, *, seen: dict | None = None) -> int:
         review.review(s, m, "approved")
         d.review_status, d.approved_at = "approved", now()
         app, job = d.application, d.application.job
+        from .agent.approval import authorization
+        from . import verification_recovery
+
+        d.schema = {**(d.schema or {}), "submission_authorization": authorization(d)}
+        if verification_recovery.reschedule_review(s, app, d):
+            # The recovery owns its deadline and generation. Bind that task to this approval.
+            s.flush()
+            tid = verification_recovery.queued(s, app)
+            if not tid:
+                return review.remember_task(s, scope, seen, 0)
+            return _again(job.id, tasks.deadline_priority(job.deadline), m, seen, session=s, scope=scope,
+                          recovery_task=s.get(Task, tid))
         lifecycle.move(app, "approved", source="user")
-        job_id, deadline = job.id, job.deadline
-        return _again(job_id, tasks.deadline_priority(deadline), m, seen, session=s, scope=scope)
+        return _again(job.id, tasks.deadline_priority(job.deadline), m, seen, session=s, scope=scope)
 
 
 def reject(draft_id: int, *, withdraw: bool = False, seen: dict | None = None) -> None:
@@ -346,13 +401,22 @@ def execute(draft_id: int, *, seen: dict) -> int:
             raise KeyError(draft_id)
         review.check(review.latest(s, d), seen)
         app, job = d.application, d.application.job
+        if d.review_status != "approved":
+            raise review.Conflict("approval_required")
+        if app.status in SENT:
+            raise review.Conflict("already_sent")
         if app.status == "executing" or _being_worked(app.job_id):
             raise review.Conflict("sending")
-        if app.status == UNKNOWN and seen.get("not_submitted") is True:
+        if app.status == UNKNOWN:
+            if seen.get("not_submitted") is not True:
+                raise review.Conflict("confirmation_required")
             review.resolve_unknown(s, app.id, seen={**(seen.get("resolution") or {}), "not_submitted": True,
                                                      "request_id": seen["request_id"]})
             lifecycle.move(app, "approved", source="user", not_sent=True, note=T("server.api.main.youConfirmedThatThe"))
         m = review.require_approved(s, d)
+        if (d.schema or {}).get("rebuild_required"):
+            m = _changed(s, d, "revision_requested")
+            return _again(job.id, tasks.deadline_priority(job.deadline), m, seen, review_only=True, session=s, scope=scope)
         lifecycle.move(app, "approved", source="user")
         return _again(job.id, tasks.deadline_priority(job.deadline), m, seen, session=s, scope=scope)
 

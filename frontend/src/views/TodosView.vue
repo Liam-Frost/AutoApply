@@ -5,6 +5,7 @@ import { computed, inject, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 import { reviewAction, reviewBatch } from '../materialReview'
+import VerificationRecovery from '../components/VerificationRecovery.vue'
 import EmptyState from '../components/EmptyState.vue'
 import HelpPop from '../components/HelpPop.vue'
 import Icon from '../components/Icon.vue'
@@ -53,7 +54,7 @@ const VIEW = {
     what: (t) => (t.application && t.application.status === 'submit_unknown' ? t.explained.message
       : T('todos.theAgentHasFilled')),
   },
-  failed: { icon: 'alert', tone: 'bad', title: (t) => t.title, what: (t) => t.explained.message },
+  failed: { icon: 'alert', tone: 'bad', title: (t) => t.title, what: (t) => t.payload?.recovery ? [t.body, t.payload.due && T('recovery.next', { time: new Date(t.payload.due).toLocaleString() })].filter(Boolean).join(' · ') : t.explained.message },
   config: { icon: 'settings', tone: '', title: (t) => t.title, what: (t) => t.explained.message },
   mail_unmatched: { icon: 'mail', tone: 'info', title: () => T('todos.anEmailDidntMatch'), what: (t) => (t.body ? T('todos.what.mail', { subject: t.title, body: t.body }) : T('todos.what.mailOnly', { subject: t.title })) },
   // something to do by a date, or about to get one: an offer to answer, documents to send, a contact to get back to,
@@ -171,6 +172,12 @@ async function read() {
   reloadOverview()
 }
 const act = (fn, ok) => runAction(fn, ok, load)
+function recover(t, command) {
+  return act(async () => {
+    try { await api.post('/applications/' + t.application.id + '/recovery', { command, generation: t.recovery.generation }) }
+    catch (error) { if (error.status === 409) await load(); throw error }
+  }, T('recovery.updated'))
+}
 async function submitResearchExcerpt(t) {
   researchSending.value = true
   try {
@@ -283,7 +290,9 @@ function acts(t) {
   const page = p.url ? [A(T('todos.openPage'), 'external', { href: p.url })] : []
   const goOn = (go) => A(T('todos.doneContinue'), 'check', { go })
   let main = null, beside = [], menu = [], more = {}
-  if (['takeover', 'login'].includes(t.kind) && p.tenant_key) {
+  if (p.recovery) {
+    main = openApp(T('recovery.detail'))[0]
+  } else if (['takeover', 'login'].includes(t.kind) && p.tenant_key) {
     main = A(p.provider ? T('todos.signInTo', { provider: p.provider }) : T('todos.signIn'), 'login', { go: () => takeover(t) })
     menu = [away]
     // what is kept of a sign-in is said where the button is; how to have the app sign in by itself is help
@@ -352,6 +361,8 @@ function acts(t) {
       beside = openApp()
       menu = [...other, ...draft, A(T('todos.skipThisOne'), 'x', { go: () => notApplying(t) })]
     }
+  } else if (t.kind === 'captcha' && p.window) {
+    main = A(T('remote.takeControl'), 'shield', { to: '/remote/' + p.window })
   } else if (t.kind === 'captcha') {
     main = page[0] || goOn(() => done(t)); beside = page.length ? [goOn(() => done(t))] : []; menu = [away]
   } else if (t.kind === 'research_access') {
@@ -463,7 +474,8 @@ onMounted(() => { load(); loadRang() })
         <Trunc :text="t.job.company + ' · ' + t.job.title" />
         <span v-if="left(t) && !t.due_at" class="meta small" :class="{ soon: t.days_left <= 3 }">{{ left(t) }}</span>
       </router-link>
-      <p v-if="view(t).what(t)" class="what">{{ view(t).what(t) }}</p>
+      <VerificationRecovery v-if="t.recovery" :state="t.recovery" :posting="t.posting" @command="recover(t, $event)" />
+      <p v-else-if="view(t).what(t)" class="what">{{ view(t).what(t) }}</p>
       <p v-if="t.kind === 'mail_unmatched' && t.payload && t.payload.site && t.payload.site.length" class="callout"><Icon name="info" /><span>{{ $t('todos.siteCouldNotTell', { shown: listed(t.payload.site) }) }}</span></p>
       <p v-else-if="t.kind === 'mail_unmatched' && t.candidates && !t.candidates_near" class="t-secondary">{{ $t('todos.theSendingEmployerWas') }}</p>
       <!-- (why the program did not place it by itself, as the case files said when it came) -->

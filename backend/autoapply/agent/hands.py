@@ -13,6 +13,7 @@ a script in the page, the mouse, the keyboard, a file for a file field.
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -47,7 +48,8 @@ _CONTROLS = r"""(opts) => {
       let lab = '';
       if (e.labels && e.labels.length) lab = [...e.labels].map(text).join(' ');
       if (!lab && e.closest) { const w = e.closest('label'); if (w) lab = text(w); }
-      const name = (e.getAttribute('aria-label') || by || lab || (['button', 'a', 'summary', 'label'].includes(tag) || e.getAttribute('role') ? text(e) : '') || e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('alt') || e.getAttribute('name') || e.id || text(e) || '').slice(0, 140);
+      const name = e.hasAttribute('data-aa-secret') && tag === 'textarea' ? 'private' :
+        (e.getAttribute('aria-label') || by || lab || (['button', 'a', 'summary', 'label'].includes(tag) || e.getAttribute('role') ? text(e) : '') || e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('alt') || e.getAttribute('name') || e.id || text(e) || '').slice(0, 140);
       const bits = [];
       if (tag === 'select') {
         const opt = [...e.options];
@@ -57,7 +59,7 @@ _CONTROLS = r"""(opts) => {
         bits.push(e.checked ? 'checked' : 'not checked');
       } else if (e.getAttribute('aria-checked')) {
         bits.push(e.getAttribute('aria-checked') === 'true' ? 'checked' : 'not checked');
-      } else if (tag === 'input' && (type === 'password' || e.hasAttribute('data-aa-secret'))) {
+      } else if ((tag === 'input' && type === 'password') || e.hasAttribute('data-aa-secret')) {
         // (a "show password" control turns the box into a text box: what it holds is still not the agent's to read)
         e.setAttribute('data-aa-secret', '');
         bits.push(e.value ? 'filled (hidden)' : 'empty');
@@ -104,11 +106,11 @@ _CONTROLS = r"""(opts) => {
     for (const e of every) {
       if (out.length >= limit) return;
       if (e.shadowRoot) walk(e.shadowRoot, dx, dy, depth);
-      if (e.tagName === 'IFRAME') { try { if (e.contentDocument) { const r = e.getBoundingClientRect(); walk(e.contentDocument, dx + r.left, dy + r.top, depth + 1); } } catch (err) {} }
+      if (e.tagName === 'IFRAME' && !e.hasAttribute('data-aa-verification')) { try { if (e.contentDocument) { const r = e.getBoundingClientRect(); walk(e.contentDocument, dx + r.left, dy + r.top, depth + 1); } } catch (err) {} }
     }
   };
   walk(document, 0, 0, 0);
-  const frames = [...document.querySelectorAll('iframe')].filter((f) => { try { return !f.contentDocument; } catch (e) { return true; } }).map((f) => f.src).filter(Boolean);
+  const frames = [...document.querySelectorAll('iframe:not([data-aa-verification])')].filter((f) => { try { return !f.contentDocument; } catch (e) { return true; } }).map((f) => f.src).filter(Boolean);
   return out.join('\n') + (out.length >= limit ? '\n… (more: narrow it with filter=…)' : '')
     + (frames.length ? '\nFrames from another site, not listed here (open one with goto to work in it): ' + frames.slice(0, 5).join(' , ') : '');
 }"""
@@ -147,6 +149,7 @@ class Hands:
         self.snapshot_upload: Any = None
         self.manifest_id: int | None = None
         self.job_id: int | None = None
+        self.final_observation = None
         self.uploaded: dict[str, str] = {}
         self.n_shots = 0
         self._seen: dict[str, str] = {}      # the controls as they were last told to the agent: number -> its line
@@ -183,7 +186,7 @@ class Hands:
     def read(self, max_chars: int = 20000, find: str = "") -> str:
         """The text of the page (and of its same-origin frames). ``find``: only the lines around this word."""
         js = r"""() => { const parts = [document.body ? document.body.innerText : ''];
-            for (const f of document.querySelectorAll('iframe')) { try { if (f.contentDocument && f.contentDocument.body) parts.push('[frame] ' + f.contentDocument.body.innerText); } catch (e) {} }
+            for (const f of document.querySelectorAll('iframe:not([data-aa-verification])')) { try { if (f.contentDocument && f.contentDocument.body) parts.push('[frame] ' + f.contentDocument.body.innerText); } catch (e) {} }
             return parts.join('\n'); }"""
         text = str(self.page.evaluate(js) or "")
         if find:
@@ -277,18 +280,27 @@ class Hands:
 
     def click(self, ref: str = "", selector: str = "", x: float = -1, y: float = -1, double: bool = False) -> str:
         """Click a control by its number or a selector, or a point of the picture."""
+        trace, self.final_observation = self.final_observation, None
         before = self._pages()
         if x >= 0 and y >= 0 and not ref and not selector:
             px, py, what = float(x) * self._per_pixel, float(y) * self._per_pixel, f"the point ({int(x)}, {int(y)})"      # (a point of the last picture: see look)
         else:
             at = self._at(ref, selector)
             px, py, what = at["x"], at["y"], f"[{at['ref']}]"
+            if trace and (at["w"] < 2 or at["h"] < 2):
+                raise ValueError("Submission target is not visible.")
             if at["w"] < 2 or at["h"] < 2:       # there without being seen (a file field, a styled checkbox): pressed through the page
                 self.page.evaluate("() => { window.__aaAt.click(); }")
                 return f"clicked {what} (it has no size on screen, so through the page)." + self._settle(before)
+        if trace:
+            trace.arm(px, py, bool(ref or selector))
         self.page.mouse.click(px, py)
         if double:
             self.page.mouse.click(px, py)
+        if trace:
+            trace.wait()
+            if getattr(self.page, "_verification_private", False):
+                return "Verification incomplete. Do not click again. Report the outcome as unknown."
         return f"clicked {what}." + self._settle(before)
 
     def type(self, text: str, ref: str = "", selector: str = "", keys: bool = False, enter: bool = False) -> str:  # noqa: A003
@@ -339,23 +351,74 @@ class Hands:
             raise LookupError(f"[{at['ref']}] has no entry like {option!r}: list the controls to see its entries")
         return f"chose {got!r} in [{at['ref']}]."
 
+    def _check_upload(self, file, path, *, alias=""):
+        from .. import delivery_review
+
+        if self.manifest_id:
+            return delivery_review.upload(self.manifest_id, file, path, alias=alias)
+        if self.job_id:
+            return delivery_review.prepare_upload(self.job_id, file, self.files[file], path, alias=alias)
+        return path
+
     def upload(self, file: str, ref: str = "", selector: str = "") -> str:
         """Give one of the applicant's files to a file field, or to the button that opens the file window."""
         if file not in self.files:
             raise LookupError(f"there is no file called {file!r}. The applicant's files: {sorted(self.files)}")
+        if check := getattr(self, "check_attachment", None):
+            check(file)
         path = self.files[file]
         at = self._at(ref, selector)
         before = self._pages()
         if self.snapshot_upload:
             path = self.snapshot_upload(path)
-        if self.manifest_id:
-            from .. import delivery_review
+        path = self._check_upload(file, path)
+        from .upload_recovery import attachment_state, listen, name_limit
 
-            path = delivery_review.upload(self.manifest_id, file, path)
-        elif self.job_id:
-            from .. import delivery_review
+        messages = []
+        stop = listen(self.page, messages)
+        original_page = self.page
+        try:
+            initial = attachment_state(original_page, start=True)
+            self._give_file(at, path)
+            settled = self._settle(before, 1.5)
+            current = attachment_state(original_page)
+            limit = name_limit(messages, current, initial)
+            if limit is not None:
+                if (not self.snapshot_upload or not initial or not current or initial["occupied"] or current["occupied"]
+                        or current["pending"] or self.page is not original_page):
+                    raise ValueError("Filename rejected. Check the attachment row before retrying.")
+                source = Path(path)
+                stem = "Resume" if re.search(r"resume|résumé|curriculum", file, re.I) else "Document"
+                alias = stem + source.suffix
+                if len(alias) > limit or len(source.name) <= limit:
+                    raise ValueError("Filename rejected. The stated limit cannot be resolved with this alias.")
+                path = self.snapshot_upload(path, alias)
+                if Path(path).read_bytes() != source.read_bytes():
+                    raise ValueError("The short-name copy differs from the selected attachment.")
+                messages.clear()
+                if check := getattr(self, "check_attachment", None):
+                    check(file)
+                self._at(at["ref"])
+                path = self._check_upload(file, path, alias=alias)
+                self._give_file(at, path)
+                settled = self._settle(before, 1.5)
+                current = attachment_state(original_page)
+                deadline = time.monotonic() + 12
+                if messages:
+                    raise ValueError("The site raised another dialog after the single retry. Check the attachment.")
+                while current and time.monotonic() < deadline:
+                    if not current["pending"] and not current["error"] and alias.casefold() in current["text"].casefold():
+                        break
+                    time.sleep(.25)
+                    current = attachment_state(original_page)
+                if not current or alias.casefold() not in current["text"].casefold() or current["pending"] or current["error"]:
+                    raise ValueError("The short filename was tried once. Verify the attachment row before another upload.")
+        finally:
+            stop()
+        self.uploaded[file] = path
+        return f"gave {Path(path).name!r} to [{at['ref']}]." + settled
 
-            path = delivery_review.prepare_upload(self.job_id, file, self.files[file], path)
+    def _give_file(self, at, path):
         if at["tag"] == "input" and at["type"] == "file" and hasattr(self.page, "set_files_of"):
             # the ordinary browser: the field is the one _at just found (window.__aaAt) - through frames and shadow
             # roots, as every other action reaches it. Its locators see the page itself only.
@@ -374,8 +437,6 @@ class Hands:
             with self.page.expect_file_chooser(timeout=15000) as chooser:
                 self.page.mouse.click(at["x"], at["y"])
             chooser.value.set_files(path)
-        self.uploaded[file] = path
-        return f"gave {file!r} to [{at['ref']}]." + self._settle(before, 1.5)
 
     def scroll(self, down: int = 600, ref: str = "") -> str:
         """Scroll the page (negative: up), or bring a numbered control into view."""

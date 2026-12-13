@@ -233,3 +233,54 @@ def test_relocated_draft_and_mail_remain_editable_with_pinned_attachments(app_en
     assert drafts.get(did)["can_act"]
     (target / "materials" / extra.name).write_bytes(b"different")
     assert "material_changed" in drafts.get(did)["reasons"]
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_relocated_approval_preserves_only_matching_review_and_recovery(app_env, monkeypatch, changed):
+    from autoapply import backup, config, db, delivery_review as review, verification_recovery as recovery
+    from autoapply.agent import approval
+    from autoapply.models import Application, Draft, VerificationRecovery
+    from test_onboarding_delivery import _app, _doc, _record
+
+    path = config.FILES / "record.docx"
+    _doc(path)
+    aid = _app()
+    mid = _record(aid, path)
+    with db.session() as s:
+        app = s.get(Application, aid)
+        draft = app.drafts[-1]
+        did = draft.id
+        permit = draft.schema["submission_authorization"]
+        before = review.reference(review.require_approved(s, draft))
+        state = {"snapshot": recovery.signature(app)}
+        s.add(VerificationRecovery(application_id=aid, generation=4, phase="paused", state=state))
+        if changed:
+            draft.answers = [{"label": "Changed later", "value": "Yes"}]
+
+    archive = backup.export()
+    db.reset_engine()
+    path.unlink()
+    target = app_env / "restored"
+    target.mkdir()
+    for key, location in {"DATA": target, "FILES": target / "files", "MATERIALS": target / "materials",
+                          "DB_PATH": target / "app.db", "KNOWLEDGE": app_env / "restored-notes",
+                          "PLAYBOOKS": app_env / "restored-notes/playbooks"}.items():
+        monkeypatch.setattr(config, key, location)
+    backup.restore(archive["path"])
+    db.init_db()
+    with db.session() as s:
+        draft = s.get(Draft, did)
+        restored = draft.schema["submission_authorization"]
+        row = s.get(VerificationRecovery, aid)
+        assert row.phase == "paused" and row.generation == 4
+        assert restored["files"] == permit["files"] and not restored["pressed"]
+        if changed:
+            assert restored == permit and row.state == state
+            assert approval.reviewed(draft) != restored["record"]
+            assert row.state["snapshot"] != recovery.signature(draft.application)
+            with pytest.raises(review.Conflict, match="version_changed"):
+                review.require_approved(s, draft, mid)
+        else:
+            assert restored == approval.authorization(draft)
+            assert row.state["snapshot"] == recovery.signature(draft.application)
+            assert review.reference(review.require_approved(s, draft, mid)) == before

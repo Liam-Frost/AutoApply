@@ -220,7 +220,7 @@ def ended(a: Any) -> bool:
 
 
 def register_made(path: Path, name: str, job_id: int | None, made_from: list[str], *,
-                  source_version_ids: list[int] | None = None) -> int:
+                  source_version_ids: list[int] | None = None, recipe: dict | None = None) -> int:
     """A file the agent put together from the applicant's own (make_file) - in the library, saying what it holds."""
     from . import delivery_review, material_inputs, material_versions
 
@@ -236,7 +236,17 @@ def register_made(path: Path, name: str, job_id: int | None, made_from: list[str
                   "source_version_ids": list(dict.fromkeys(source_version_ids or []))}
         d.active = 1
         s.flush()
-        material_versions.ensure(s, d, replace=replace)
+        version = material_versions.ensure(s, d, replace=replace)
+        if job_id and recipe and source_version_ids:
+            from .models import Application
+
+            app = s.query(Application).filter_by(job_id=job_id).one()
+            if recipe["output"] != version.sha256:
+                raise delivery_review.Conflict("material_changed")
+            # Keep the exact ingredients and redaction choices with this version. A later
+            # rebuild under the same filename must not replace their permissions.
+            version.capabilities_json = {**version.capabilities_json, "assembly": {
+                **recipe, "application_id": app.id, "versions": d.meta["source_version_ids"]}}
         return d.id
 
 

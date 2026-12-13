@@ -10,6 +10,7 @@ import logging
 import base64
 import concurrent.futures
 import json
+import os
 import re
 import threading
 import time
@@ -61,9 +62,23 @@ def text_spec(value, exact=False):
     return {"text": str(value), "exact": exact}
 
 
+def _background_loop():
+    """Scope Windows launch flags to the browser's own event loop."""
+    import subprocess
+
+    class BackgroundLoop(asyncio.ProactorEventLoop):
+        async def subprocess_exec(self, *args, **kwargs):
+            startup = subprocess.STARTUPINFO()
+            startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startup.wShowWindow = 7  # SW_SHOWMINNOACTIVE
+            return await super().subprocess_exec(*args, startupinfo=startup, **kwargs)
+
+    return BackgroundLoop()
+
+
 class Worker:
-    def __init__(self):
-        self.loop = asyncio.new_event_loop()
+    def __init__(self, background=False):
+        self.loop = _background_loop() if background else asyncio.new_event_loop()
         self.thread = threading.Thread(target=self._run, name="nodriver", daemon=True)
         self.thread.start()
 
@@ -113,16 +128,22 @@ def _behind(pid):
     def each(handle, _):
         owner = wintypes.DWORD()
         user.GetWindowThreadProcessId(handle, ctypes.byref(owner))
-        if owner.value == pid and not user.GetWindow(handle, 4) and user.GetWindowTextLengthW(handle) > 0:      # (4: GW_OWNER - top-level windows only)
-            found.append(handle)
+        if owner.value == pid and not user.GetWindow(handle, 4):  # GW_OWNER
+            name = ctypes.create_unicode_buffer(128)
+            user.GetClassNameW(handle, name, len(name))
+            if name.value == "Chrome_WidgetWin_1" and user.IsWindowVisible(handle):
+                found.append(handle)
         return True
 
     user.EnumWindows(each, 0)
     area = wintypes.RECT()
-    user.SystemParametersInfoW(0x0030, 0, ctypes.byref(area), 0)                 # SPI_GETWORKAREA
+    if not user.SystemParametersInfoW(0x0030, 0, ctypes.byref(area), 0):  # SPI_GETWORKAREA
+        return 0
     for handle in found:
         user.ShowWindow(wintypes.HWND(handle), 4)                                # SW_SHOWNOACTIVATE: back from minimized, not activated
-        user.SetWindowPos(wintypes.HWND(handle), wintypes.HWND(1), area.left, area.top, area.right - area.left, area.bottom - area.top, 0x0010)      # HWND_BOTTOM, SWP_NOACTIVATE
+        if not user.SetWindowPos(wintypes.HWND(handle), wintypes.HWND(1), area.left, area.top,
+                                 area.right - area.left, area.bottom - area.top, 0x0010):  # HWND_BOTTOM, SWP_NOACTIVATE
+            return 0
     return len(found)
 
 
@@ -229,14 +250,78 @@ class Page:
         # Minimizing first does two things: the window that has just opened in front gives the keyboard back to what
         # the person was doing, and a window coming back from minimized is the one way to bring it to the front later.
         put(states.MINIMIZED)
-        if state == "away":
+        if state == "away" and os.name == "nt":
             process = getattr(self.context.browser, "_process", None)
-            if not (os.name == "nt" and process is not None and _behind(process.pid)):
-                put(states.NORMAL)        # (no way to put it behind here: it is on the screen as before)
-            return
+            deadline = time.monotonic() + 3
+            while process is not None and time.monotonic() < deadline:
+                if _behind(process.pid):
+                    return
+                time.sleep(0.05)
+            raise RuntimeError("Could not position the Chrome window in the background")
         put(states.NORMAL)
+        if state == "away":
+            return
         put(states.MAXIMIZED)
         self.send(cdp.page.bring_to_front())
+
+    def observe_submission(self, observation):
+        from nodriver import cdp
+        tab = self.tab
+
+        async def request(event, _tab=None):
+            key = event.request_id
+            if event.redirect_response:
+                observation.headers(key, event.redirect_response.status, getattr(event.redirect_response, "headers", {}))
+                observation.complete(key)
+            observation.begin(key, event.request.method, event.request.url)
+
+        async def response(event, _tab=None):
+            key = event.request_id
+            observation.headers(key, event.response.status, getattr(event.response, "headers", {}))
+            if key in observation.pending:
+                observation.pending[key]["json"] = "json" in event.response.mime_type
+
+        async def finished(event, _tab=None):
+            key = event.request_id
+            info = observation.pending.get(key)
+            if not info:
+                return
+            body = ""
+            if event.encoded_data_length <= 65536 and (info.get("json") or info.get("status", 0) >= 400):
+                try:
+                    data, encoded = await tab.send(cdp.network.get_response_body(key))
+                    if not encoded:
+                        body = data
+                except Exception:
+                    pass
+            observation.complete(key, body)
+
+        async def failed(event, _tab=None):
+            observation.complete(event.request_id, failure="cancelled" if event.canceled else event.error_text)
+
+        handlers = [(cdp.network.RequestWillBeSent, request), (cdp.network.ResponseReceived, response),
+                    (cdp.network.LoadingFinished, finished), (cdp.network.LoadingFailed, failed)]
+        self.send(cdp.network.enable())
+        for event, handler in handlers:
+            tab.add_handler(event, handler)
+
+        def stop():
+            for event, handler in handlers:
+                tab.remove_handler(event, handler)
+        return stop
+
+    def listen_upload_dialog(self, callback):
+        from nodriver import cdp
+
+        async def opened(event, _tab=None):
+            kind = event.type_.value
+            callback(kind, event.message)
+            await self.tab.send(cdp.page.handle_java_script_dialog(accept=kind == "alert"))
+
+        event = cdp.page.JavascriptDialogOpening
+        self.tab.add_handler(event, opened)
+        self.send(cdp.page.enable())
+        return lambda: self.tab.remove_handler(event, opened)
 
     def set_files_of(self, expression, files):
         """Give files to the file field a script names (``expression``: JavaScript that evaluates to the element) -
@@ -342,7 +427,12 @@ class Page:
                         changed.clear()
                         await changed.wait()
                 document = [r for r in responses if r.loader_id == loader and r.type_ == cdp.network.ResourceType.DOCUMENT]
-                return SimpleNamespace(status=int(document[-1].response.status)) if document else None
+                if document:
+                    received = document[-1].response
+                    return SimpleNamespace(status=int(received.status), headers={
+                        "retry-after": next((v for k, v in (getattr(received, "headers", {}) or {}).items()
+                                             if k.lower() == "retry-after"), "")})
+                return None
             finally:
                 for event, callback in ((cdp.page.LifecycleEvent, lifecycle), (cdp.network.ResponseReceived, response)):
                     handlers = self.tab.handlers.get(event, [])
@@ -817,11 +907,23 @@ class Mouse:
     def __init__(self, page):
         self.page = page
 
-    def click(self, x, y):
+    def move(self, x, y):
         from nodriver import cdp
+        self.position = x, y
+        self.page.send(cdp.input_.dispatch_mouse_event("mouseMoved", x, y))
 
-        self.page.send(cdp.input_.dispatch_mouse_event("mousePressed", x, y, button=cdp.input_.MouseButton.LEFT, click_count=1))
-        self.page.send(cdp.input_.dispatch_mouse_event("mouseReleased", x, y, button=cdp.input_.MouseButton.LEFT, click_count=1))
+    def down(self):
+        from nodriver import cdp
+        self.page.send(cdp.input_.dispatch_mouse_event("mousePressed", *self.position, button=cdp.input_.MouseButton.LEFT, click_count=1))
+
+    def up(self):
+        from nodriver import cdp
+        self.page.send(cdp.input_.dispatch_mouse_event("mouseReleased", *self.position, button=cdp.input_.MouseButton.LEFT, click_count=1))
+
+    def click(self, x, y, *, button="left", click_count=1):
+        from nodriver import cdp
+        for action in ("mousePressed", "mouseReleased"):
+            self.page.send(cdp.input_.dispatch_mouse_event(action, x, y, button=cdp.input_.MouseButton(button), click_count=click_count))
 
     def wheel(self, x, y):
         from nodriver import cdp
@@ -865,24 +967,35 @@ def open_page(state, *, headless, executable, args, profile=None, away=False):
     import nodriver
     import tempfile
 
-    worker = Worker()
+    background = os.name == "nt" and away and not headless
+    worker = Worker(background)
     browser = None
     temporary = tempfile.TemporaryDirectory(prefix="autoapply-nodriver-") if profile is None else None
     profile = Path(temporary.name) if temporary else profile
     profile.mkdir(parents=True, exist_ok=True)
     try:
         async def create():
-            return nodriver.Browser(nodriver.Config(headless=headless, browser_executable_path=executable, browser_args=[*args, *(AWAKE_ARGS if away else [])],
+            flags = [*args, *(AWAKE_ARGS if away else [])]
+            # The verification viewer uses a desktop layout. Chrome's small headless
+            # default can switch the form to a different layout under the pointer.
+            if headless and not any(arg.startswith("--window-size=") for arg in flags):
+                flags.append("--window-size=1280,900")
+            if background:
+                flags.append("--start-minimized")
+            return nodriver.Browser(nodriver.Config(headless=headless, browser_executable_path=executable, browser_args=flags,
                                                     user_data_dir=str(profile)))
         browser = worker.call(create())
         worker.call(started(browser))
         context = Context(worker, browser, state)
+        context._native_handoff = os.name == "nt" and not headless
+        context._native_shown = context._native_handoff and not away
         if away and not headless:
-            # at once, before anything else: the window has just opened in front of what the person was doing (the
-            # browser has no way to start a window anywhere else on Windows)
+            # Restore without activation so drawing and screenshots work in the background.
             try:
                 context.pages[0].set_window("away")
-            except Exception as e:  # noqa: BLE001 - it stays where it opened: the work goes on
+            except Exception as e:
+                if background:
+                    raise
                 logging.getLogger("autoapply.nodriver").info("the window could not be put out of the way (%s)", type(e).__name__)
         # The profile keeps its own cookies from one start to the next, and they are the current ones: a saved copy
         # written over them would put an older session back (which a site reads as the session being replayed).

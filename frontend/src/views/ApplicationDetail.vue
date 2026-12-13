@@ -4,12 +4,13 @@ import { t as T } from '../i18n/catalog'
 // One application, its only home (plan §8.4): where it stands and whose move it is, with what can be done now - and
 // everything that can be done under "More"; then the record (every answer), the agent, the materials, the mail, the
 // whole story and the posting. What was the draft page is the record here (RecordPanel).
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 import { reviewAction, reviewReason, reviewRequest } from '../materialReview'
 import MaterialPlan from '../components/MaterialPlan.vue'
 import AgentJournal from '../components/AgentJournal.vue'
+import VerificationRecovery from '../components/VerificationRecovery.vue'
 import Icon from '../components/Icon.vue'
 import IconButton from '../components/IconButton.vue'
 import Menu from '../components/Menu.vue'
@@ -38,6 +39,22 @@ const a = ref(null)
 const inputId = ref(null)
 const mailedFile = (item) => `api/mail/out/${item.outgoing_id}/attachment/${encodeURIComponent(item.name)}?${new URLSearchParams(item.reference)}`
 watch(() => props.id, () => { inputId.value = null })
+const verification = ref(null)
+let verificationTimer
+async function checkWindow() {
+  try {
+    const windows = await api.get('/remote')
+    if (a.value?.recovery || verification.value || a.value?.running_task) {
+      const id = props.id
+      const latest = await api.get('/applications/' + id)
+      if (id === props.id && latest.recovery?.generation !== a.value?.recovery?.generation) await load()
+    }
+    verification.value = windows.find(w => w.mode === 'native' && String(w.application_id) === props.id)
+  } catch { verification.value = null }
+}
+onMounted(() => { checkWindow(); verificationTimer = setInterval(checkWindow, 3000) })
+onBeforeUnmount(() => clearInterval(verificationTimer))
+watch(() => props.id, () => { verification.value = null; checkWindow() })
 const d = ref(null)              // the record (the draft that counts), when there is one
 const failed = ref('')
 const panel = ref('')            // the form open under the status: outcome | note | fix
@@ -55,6 +72,13 @@ async function load() {
 // one action at a time: they all change where the application stands
 const act = (fn, ok, opts = {}) => run(fn, ok, load, { name: 'app', ...opts })
 const actOnRecord = (record, action, ok, fields = {}) => act(() => reviewAction(() => api.post(`/drafts/${record.id}/${action}`, reviewRequest(record, fields))), ok)
+function recover(command) {
+  const generation = a.value.recovery.generation
+  return act(async () => {
+    try { await api.post('/applications/' + props.id + '/recovery', { command, generation }) }
+    catch (error) { if (error.status === 409) await load(); throw error }
+  }, T('recovery.updated'))
+}
 
 // --- the tabs: the record, the agent, materials, mail, the story, the posting (the open one is in the address: #record)
 const TABS = ['record', 'agent', 'pipeline', 'materials', 'mail', 'timeline', 'job']
@@ -78,7 +102,7 @@ watch(() => route.hash, () => { const h = (route.hash || '').slice(1); if (TABS.
 const tabCount = (k) => (!a.value ? 0 : k === 'mail' ? a.value.mails.length : k === 'materials' ? a.value.materials.length : k === 'timeline' ? a.value.timeline.length : 0)
 
 // --- what can be done, and the few that matter now --------------------------------------------------------------------
-const pending = computed(() => !!d.value && d.value.review_status === 'pending')
+const pending = computed(() => !!d.value && d.value.review_status === 'pending' && !a.value?.unknown)
 const notOut = computed(() => !!a.value && !a.value.sent && !a.value.unknown && a.value.status !== 'withdrawn')
 const WHO = { me: 'applications.who.me', agent: 'applications.who.agent', them: 'applications.who.them' }      // (the list's words: one name for whose move it is)
 // a dated step of the hiring wears the calendar's colour of its kind, as in the list
@@ -129,6 +153,13 @@ const ACTIONS = {
 const mainKeys = computed(() => {
   const x = a.value
   if (!x) return []
+  if (x.recovery) {
+    if (x.unknown) return ['check_mail', 'mark_submitted']
+    if (pending.value && !d.value.locked && ['paused', 'ready', 'unavailable', 'reminder', 'network', 'cooldown', 'resume'].includes(x.recovery.phase)) {
+      return d.value.unresolved.length ? ['answer'] : ['approve']
+    }
+    return []
+  }
   let keys
   if (pending.value) keys = d.value.unresolved.length ? ['answer', 'rework'] : ['approve', 'rework']
   else if (x.act === 'budget') keys = ['budget', 'withdraw']
@@ -148,7 +179,7 @@ const mainKeys = computed(() => {
 const LAST = ['withdraw', 'discard']
 const menuItems = computed(() => {
   if (!a.value) return []
-  const keys = Object.keys(ACTIONS).filter((k) => ACTIONS[k].when() && !mainKeys.value.includes(k))
+  const keys = Object.keys(ACTIONS).filter((k) => (!a.value.recovery || ['stop','note','withdraw','open_job','archive'].includes(k)) && ACTIONS[k].when() && !mainKeys.value.includes(k))
   const item = (k) => ({ id: k, label: ACTIONS[k].label(), disabled: !!(ACTIONS[k].disabled && ACTIONS[k].disabled()), danger: LAST.includes(k) })
   const calm = keys.filter((k) => !LAST.includes(k)), last = keys.filter((k) => LAST.includes(k))
   return [...calm.map(item), ...(calm.length && last.length ? [{ divider: true }] : []), ...last.map(item)]
@@ -231,6 +262,11 @@ onMounted(async () => { await load(); tab.value = firstTab() })
       </template>
       <a v-if="a.apply_url" :href="a.apply_url" target="_blank" rel="noopener" class="btn ghost"><Icon name="external" />{{ $t('application.posting') }}</a>
     </PageHead>
+    <VerificationRecovery v-if="a.recovery" :state="a.recovery" :posting="a.apply_url" @command="recover" />
+    <div v-if="verification" class="callout warn" role="status">
+      <Icon name="shield" /><div>{{ verification.title }}</div>
+      <router-link class="btn primary" :to="'/remote/' + verification.id">{{ $t('remote.takeControl') }}</router-link>
+    </div>
 
     <!-- where it stands, whose move it is, and what can be done now -->
     <div class="card status-card">
@@ -243,11 +279,13 @@ onMounted(async () => { await load(); tab.value = firstTab() })
         <span v-if="a.submitted_at" class="t-meta atomic">{{ $t('application.sentOn', { day: stampDay(a.submitted_at) }) }}</span>
         <span v-if="a.auto_approved" class="t-meta atomic">{{ $t('application.autoApproved') }}</span>
       </div>
+      <template v-if="!a.recovery">
       <p v-if="nextAction(a) && nextAction(a).owner !== 'user'" class="status-next">{{ actionName(nextAction(a)) }}</p>
       <p v-else-if="!nextAction(a) && a.next && !mainKeys.some((k) => ACTIONS[k].label() === a.next)" class="status-next">{{ a.next }}</p>
       <p v-if="a.next_why" class="status-why">{{ a.next_why }}</p>
       <p v-if="a.explained.message" class="status-why">{{ a.explained.message }}</p>
       <TechDetails :text="a.explained.detail" />
+      </template>
       <div v-if="latestCard" class="status-cards application-notice">
         <Status class="application-notice-state" tone="warn" :label="$t('application.waitingForYou')" />
         <RouterLink :to="cardLink(latestCard.id)" class="application-notice-link">
@@ -307,7 +345,7 @@ onMounted(async () => { await load(); tab.value = firstTab() })
     </div>
 
     <section v-if="tab === 'record'" id="record">
-      <RecordPanel v-if="d" :d="d" :input-id="inputId" @update="d = $event" @reload="load" />
+      <RecordPanel v-if="d" :d="d" :input-id="inputId" @update="d = $event; if (a.recovery) load()" @reload="load" />
       <AppPrepBlock :key="a.id" :application-id="a.id" :offer="!!a.sent && !a.recruitment?.rounds.length" :has-rounds="!!a.recruitment?.rounds.length" />
       <details v-if="a.timeline.length" class="card">
         <summary>{{ $t('application.tab.timeline') }}</summary>

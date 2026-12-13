@@ -127,6 +127,16 @@ def _version(s: Any, path: str, entry: dict) -> MaterialVersion | None:
     return material_versions.ensure(s, doc) if doc else None
 
 
+def bind_upload(s: Any, entry: dict, source: str) -> None:
+    """An upload alias is evidence of the bytes, never a new source of permission."""
+    version = _version(s, str(source), {})
+    if version:
+        with Path(entry["path"]).open("rb") as copy:
+            if hashlib.file_digest(copy, "sha256").hexdigest() != version.sha256:
+                raise Conflict("material_changed")
+        entry.update(version_id=version.id, document_id=version.document_id)
+
+
 def _sources(s: Any, version: MaterialVersion) -> list[int]:
     """Flatten approved ingredients, so a second merge cannot discard the first merge's permissions."""
     checked = []
@@ -140,19 +150,24 @@ def _sources(s: Any, version: MaterialVersion) -> list[int]:
         document = s.get(Document, original.document_id) if original else None
         if not document:
             raise Conflict("material_missing")
-        queue.extend((document.meta or {}).get("source_version_ids") or [])
+        recipe = original.capabilities_json.get("assembly")
+        queue.extend(recipe["versions"] if recipe else (document.meta or {}).get("source_version_ids") or [])
         if original.source_version_id:
             queue.append(original.source_version_id)
     return checked[1:]
 
 
-def ingredient(path: Path) -> tuple[Path, list[int]]:
+def ingredient(path: Path, grants: dict[str, int]) -> tuple[Path, list[int]]:
     """Make composites from pinned source files. Carry the ingredients' permissions to the output."""
     with db.session() as s:
         version = _version(s, str(path), {})
         if version:
-            data(s, {"version_id": version.id, "sha256": version.sha256, "storage_key": version.storage_key})
-            return Path(version.storage_key), [version.id, *_sources(s, version)]
+            item = _items(s, [{"name": path.name, "version_id": version.id}])[0]
+            data(s, item)
+            for key, revision in item["permissions"].items():
+                # Repeated ingredients must retain their earliest permission.
+                grants.setdefault(key, revision)
+            return Path(version.storage_key), [version.id, *item["source_version_ids"]]
         return path, []
 
 
@@ -186,6 +201,40 @@ def _items(s: Any, attachments: list[dict], *, legacy: bool = False) -> list[dic
     return result
 
 
+def _check_assembly(s: Any, version: MaterialVersion, item: dict) -> bool:
+    """Verify every redaction against the application without exposing raw sources to an approved run."""
+    recipe = version.capabilities_json.get("assembly")
+    if not recipe:
+        return False
+    from . import material_versions
+    from .agent import pdf_redaction as pdf, work
+
+    folder = work.folder_of(recipe["application_id"])
+    versions = item.get("source_version_ids", [])
+    if recipe["output"] != version.sha256 or not recipe["versions"] or not set(recipe["versions"]).issubset(versions):
+        raise Conflict("unverified_attachment")
+    if any(not material_versions.grant_intact(s, source_id, recipe["permissions"][str(source_id)])
+           for source_id in recipe["versions"]):
+        raise Conflict("material_revoked")
+    masked = False
+    for name, meta in recipe["sources"].items():
+        if pdf.requirement_path(folder, name).exists():
+            raise Conflict("material_changed")
+        if not meta:
+            continue
+        if not isinstance(meta, dict) or meta.get("version_id") not in versions or Path(name).name != name:
+            raise Conflict("unverified_attachment")
+        original = s.get(MaterialVersion, meta["version_id"])
+        try:
+            proof = pdf.verified_source(folder, {meta["source"]: original.storage_key}, name)
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            raise Conflict("material_changed") from exc
+        if proof != meta:
+            raise Conflict("material_changed")
+        masked = True
+    return masked
+
+
 def data(s: Any, item: dict, *, historical: bool = False) -> bytes:
     """Return the same bytes that passed verification, without reopening the source at transport time."""
     from . import material_versions
@@ -201,6 +250,7 @@ def data(s: Any, item: dict, *, historical: bool = False) -> bytes:
                 raise Conflict("material_revoked")
             if not material_versions.valid(s, source_id):
                 raise Conflict("material_changed")
+            _check_assembly(s, s.get(MaterialVersion, source_id), item)
         for key, revision in item.get("permissions", {}).items():
             if not material_versions.grant_intact(s, int(key), revision):
                 raise Conflict("material_revoked")
@@ -209,7 +259,13 @@ def data(s: Any, item: dict, *, historical: bool = False) -> bytes:
             raise Conflict("material_revoked")
         if not material_versions.valid(s, vid):
             raise Conflict("material_changed")
-        if not material_versions.sendable(s, vid):
+        version = s.get(MaterialVersion, vid)
+        masked = _check_assembly(s, version, item)
+        # A PDF produced by the verified local redaction process is not an arbitrary
+        # image upload. Its exception is application-local and never grants a library role.
+        local_copy = (masked and version.capabilities_json.get("reasons") == ["image_only"]
+                      and material_versions.permission(s, vid).roles_json == ["scan"])
+        if not local_copy and not material_versions.sendable(s, vid):
             raise Conflict("unverified_attachment")
     try:
         blob = Path(item["storage_key"]).read_bytes()
@@ -240,9 +296,18 @@ def files(s: Any, m: ApplicationManifest) -> dict[str, str]:
 def _scope(s: Any, item: dict, job: Job | None, channel: str, application_id: int | None) -> None:
     from . import material_plans, material_versions
 
+    if application_id:
+        from .agent import pdf_redaction, work
+
+        if pdf_redaction.requirement_path(work.folder_of(application_id), item["name"]).exists():
+            raise Conflict("material_changed")
     for vid in [item.get("version_id"), *item.get("source_version_ids", [])]:
         if not vid:
             continue
+        version = s.get(MaterialVersion, vid)
+        recipe = version.capabilities_json.get("assembly") if version else None
+        if recipe and recipe["application_id"] != application_id:
+            raise Conflict("unverified_attachment")
         permission = material_versions.permission(s, vid)
         allowed = permission.allowed_for_json if permission else {}
         if allowed.get("channels") and channel not in allowed["channels"]:
@@ -262,7 +327,7 @@ def _web_channel(job: Job | None) -> str:
     return "portal" if job and (job.channel == "PD Portal" or job.ats == "pdportal") else "web"
 
 
-def prepare_upload(job_id: int, name: str, source: str, path: str) -> str:
+def prepare_upload(job_id: int, name: str, source: str, path: str, *, alias: str = "") -> str:
     from . import material_inputs
 
     with db.session() as s:
@@ -276,10 +341,10 @@ def prepare_upload(job_id: int, name: str, source: str, path: str) -> str:
             raise Conflict("unverified_attachment")
         _scope(s, item, app.job, _web_channel(app.job), app.id)
         blob = data(s, item)
-    return _upload_copy(item, name, path, blob)
+    return _upload_copy(item, alias or name, path, blob)
 
 
-def upload(manifest_id: int, name: str, path: str) -> str:
+def upload(manifest_id: int, name: str, path: str, *, alias: str = "") -> str:
     """Check the browser's actual upload copy after snapshotting and before giving it to the site."""
     from . import material_inputs
 
@@ -293,7 +358,7 @@ def upload(manifest_id: int, name: str, path: str) -> str:
         if not item:
             raise Conflict("unverified_attachment")
         blob = data(s, item)
-    return _upload_copy(item, name, path, blob)
+    return _upload_copy(item, alias or name, path, blob)
 
 
 def _upload_copy(item: dict, name: str, path: str, blob: bytes) -> str:
@@ -609,7 +674,7 @@ def reserve(s: Any, m: ApplicationManifest, channel: str) -> int:
     return attempt.id
 
 
-def start_web(app_id: int, manifest_id: int, *, uploaded: dict[str, str] | None = None) -> int:
+def start_web(app_id: int, manifest_id: int, *, uploaded: dict[str, str] | None = None, preflight=None) -> int:
     from . import consents
     from .agent import work
 
@@ -646,7 +711,16 @@ def start_web(app_id: int, manifest_id: int, *, uploaded: dict[str, str] | None 
                     raise Conflict("material_changed")
             except OSError as exc:
                 raise Conflict("material_missing") from exc
-        return reserve(s, m, "web")
+        # The live form check and the single delivery reservation must either both commit or both roll back.
+        attempt = reserve(s, m, "web")
+        if preflight is not None:
+            from .agent import approval
+
+            token = work._initial_draft.get()
+            if not token or token[0] != app_id or (m.draft_id and token[1] != m.draft_id):
+                raise Conflict("approval_required")
+            approval.reserve(token, actual, preflight=preflight, session=s)
+        return attempt
 
 
 def verify_attempt(s: Any, attempt_id: int) -> None:
@@ -698,7 +772,12 @@ def resolve_unknown(s: Any, application_id: int, *, seen: dict) -> None:
         raise Conflict("confirmation_required", 428)
     if request(s, f"resolve:{application_id}", seen):
         raise Conflict("attempt_closed")
-    expected = resolution(s, s.get(Application, application_id))
+    from . import verification_recovery
+
+    app = s.get(Application, application_id)
+    if verification_recovery.view(s, app):
+        raise Conflict("outcome_unknown")
+    expected = resolution(s, app)
     if not expected:
         raise Conflict("attempt_closed")
     if any(k not in seen for k in expected):
@@ -706,6 +785,15 @@ def resolve_unknown(s: Any, application_id: int, *, seen: dict) -> None:
     if any(expected[k] != seen[k] for k in expected):
         raise Conflict("version_changed")
     if attempt := _pending(s, application_id):
+        if attempt.channel == "web" and app.drafts:
+            draft = app.drafts[-1]
+            if (draft.schema or {}).get("submission_authorization", {}).get("pressed"):
+                from .agent import approval
+
+                manifest = latest(s, draft)
+                if (not manifest or manifest.id != attempt.manifest_id or draft.review_status != "approved"
+                        or not approval.rearm(draft)):
+                    raise Conflict("version_changed")
         finish(s, attempt.id, "not_sent", "user_verified")
 
 

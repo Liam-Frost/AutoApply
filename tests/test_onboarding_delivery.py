@@ -866,3 +866,460 @@ def test_matching_profile_review_never_restarts_automation_or_a_stale_task(app_e
         assert latest.previous_id == old.id and current.consent_ids_json == previous.consent_ids_json
         assert current.constraints_json["profile_digest"] == confirm["profile_digest"]
         assert not s.query(DeliveryAttempt).count() and s.query(ManifestReview).filter_by(action="profile_reviewed").count() == 1
+
+
+def test_upload_alias_retains_exact_version_and_its_revocation(app_env, tmp_path):
+    aid = _app()
+    path = tmp_path / "long-resume-name.docx"
+    doc_id, vid = _doc(path)
+    folder = work.folder_of(aid)
+    alias = Path(run.snapshot_upload(folder, str(path), "r.docx"))
+    record = {"files": [{"file": path.name, "field": "Resume"}],
+              "material_snapshots": [{"name": path.name, "upload": alias.relative_to(folder / run.UPLOADS).as_posix()}]}
+    did = work.keep_record(aid, record, {path.name: str(path)}, "https://example.invalid/job")
+    with db.session() as s:
+        draft = s.get(Draft, did)
+        item = review.latest(s, draft).items_json[0]
+        assert Path(draft.materials[0]["path"]) == alias
+        assert item["version_id"] == vid and item["document_id"] == doc_id
+        assert review.data(s, item) == path.read_bytes()
+        material_versions.permission(s, vid).state = "revoked"
+    with pytest.raises(review.Conflict, match="material_revoked"):
+        drafts.approve(did)
+    alias.write_bytes(b"wrong upload")
+    with pytest.raises(review.Conflict, match="material_changed"):
+        work.keep_record(aid, record, {path.name: str(path)}, "https://example.invalid/job")
+
+
+def test_preflight_and_reservation_fail_together_then_allow_one_confirmed_retry(app_env, monkeypatch):
+    from types import SimpleNamespace
+    from autoapply.agent import approval
+    from autoapply.models import VerificationRecovery
+
+    aid = _app()
+    mid = _record(aid)
+    with db.session() as s:
+        did = s.get(Application, aid).drafts[-1].id
+    token = (aid, did, "approved")
+    page = SimpleNamespace(url="https://example.invalid/job", evaluate=lambda script: [["New answer", "No", True]])
+    previous = work._initial_draft.set(token)
+    try:
+        with pytest.raises(ValueError, match="required field"):
+            review.start_web(aid, mid, preflight=page)
+        page.evaluate = lambda script: []
+        with monkeypatch.context() as patch:
+            def fail(*args):
+                raise review.Conflict("outcome_unknown")
+            patch.setattr(review, "reserve", fail)
+            with pytest.raises(review.Conflict, match="outcome_unknown"):
+                review.start_web(aid, mid, preflight=page)
+        with db.session() as s:
+            assert not s.get(Draft, did).schema["submission_authorization"]["pressed"]
+            assert not s.query(DeliveryAttempt).count()
+        first = review.start_web(aid, mid, preflight=page)
+        approval.reserve(token, {}, page=page)
+        review.recover_attempts()
+        with db.session() as s:
+            app = s.get(Application, aid)
+            seen = {**review.resolution(s, app), "request_id": "confirm-first", "not_submitted": True}
+            assert work.mode_for(app.status, app.drafts[-1]) == "verify"
+            assert s.get(DeliveryAttempt, first).state == "unknown"
+        with pytest.raises(review.Conflict, match="outcome_unknown"), db.session() as s:
+            s.add(VerificationRecovery(application_id=aid, generation=1, phase="paused", state={}))
+            s.flush()
+            review.resolve_unknown(s, aid, seen=seen)
+        with db.session() as s:
+            review.resolve_unknown(s, aid, seen=seen)
+            app = s.get(Application, aid)
+            lifecycle.move(app, "approved", source="user", not_sent=True)
+            assert work.mode_for(app.status, app.drafts[-1]) == "send"
+        second = review.start_web(aid, mid, preflight=page)
+        assert second != first
+        review.recover_attempts()
+        with pytest.raises(review.Conflict, match="version_changed"), db.session() as s:
+            review.resolve_unknown(s, aid, seen={**seen, "request_id": "late"})
+        with db.session() as s:
+            assert s.get(Draft, did).schema["submission_authorization"]["pressed"]
+            assert s.get(DeliveryAttempt, second).state == "unknown"
+    finally:
+        work._initial_draft.reset(previous)
+
+
+@pytest.fixture
+def delivery_flow(app_env, monkeypatch):
+    from contextlib import nullcontext
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from autoapply import browser, material_inputs, verification_recovery as recovery
+    from autoapply.models import Task
+
+    clock = [datetime(2030, 1, 1, tzinfo=timezone.utc)]
+    monkeypatch.setattr(recovery, "now", lambda: clock[0])
+    db.set_setting("agent.keep_window_minutes", 0)
+    db.set_setting("browser.nodriver_enabled", True)
+    aid = _app()
+    work.folder_of(aid).mkdir(parents=True, exist_ok=True)
+    mid = _record(aid)
+    with db.session() as s:
+        app = s.get(Application, aid)
+        did = app.drafts[-1].id
+        jid = app.job_id
+        page = SimpleNamespace(url=app.job.apply_url, evaluate=lambda script: [])
+        seen = {**review.reference(review.latest(s, app.drafts[-1])), "request_id": "next"}
+    monkeypatch.setattr(browser, "open_page", lambda *args, **kwargs: nullcontext(page))
+
+    def perform(action):
+        with db.session() as session:
+            task = session.query(Task).filter_by(kind="apply", status="queued").one()
+            task.status = "running"
+            session.flush()
+            session.expunge(task)
+        monkeypatch.setattr(run, "apply", action)
+        with material_inputs.running(task):
+            result = work.work(jid, task_id=task.id)
+        with db.session() as session:
+            session.get(Task, task.id).status = "done"
+        return result
+
+    return SimpleNamespace(clock=clock, aid=aid, did=did, mid=mid, seen=seen, perform=perform)
+
+
+@pytest.mark.parametrize("signal", ["rejected", "mixed", "wrong_receipt"])
+def test_interrupted_delivery_keeps_attempt_and_recovery_together(delivery_flow, signal):
+    from datetime import timedelta
+    from types import SimpleNamespace
+    from autoapply import verification_recovery as recovery
+    from autoapply.models import VerificationRecovery, Task
+
+    flow = delivery_flow
+    if signal == "wrong_receipt":
+        with db.session() as s:
+            task = s.query(Task).filter_by(kind="apply").one()
+            app = s.get(Application, flow.aid)
+            row = VerificationRecovery(application_id=app.id, generation=0, phase="idle", state={})
+            s.add(row)
+            recovery.transition(s, app, row, "network", owner=task.id, snapshot=recovery.signature(app))
+
+    def site(page, *args, **kwargs):
+        assert kwargs["mode"] == "send"
+        mid, reserve, check = run._guards.get()
+        assert mid == flow.mid
+        reserve(SimpleNamespace(hands=SimpleNamespace(uploaded={}, page=page)))
+        check()
+        if signal == "wrong_receipt":
+            url = "https://elsewhere.invalid/done"
+            return run.Result("submitted", {"url": url, "confirmation": {
+                "words": "Received", "url": url, "ties_to_posting": "Position"}})
+        writes = [dict(role="possible_submission", state="finished", reason="verification", status=401,
+                       error_code="CAPTCHA_FAILED", retry_after=4500)]
+        if signal == "mixed":
+            writes.append(dict(role="possible_submission", state="pending"))
+        recovery.current.get()["diagnostic"] = dict(click_seen=True, writes=writes)
+        return run.Result("needs_you", {})
+
+    result = flow.perform(site)
+    with db.session() as s:
+        app = s.get(Application, flow.aid)
+        attempt = s.query(DeliveryAttempt).one()
+        row = s.get(VerificationRecovery, app.id)
+        if signal != "rejected":
+            assert app.status == UNKNOWN and attempt.state == row.phase == "unknown"
+            assert review.resolution(s, app)["manifest_id"] == flow.mid
+            assert not recovery.action(app.id, row.generation, "continue")
+            return
+        assert attempt.state == "not_sent" and result["status"] == row.phase == "rejected"
+        assert row.state["due"] == (flow.clock[0] + timedelta(seconds=4500)).isoformat()
+        assert app.drafts[-1].schema["submission_authorization"]["pressed"]
+        generation = row.generation
+    assert not recovery.action(flow.aid, generation, "continue")
+    flow.clock[0] += timedelta(seconds=4500)
+    assert "skipped" in flow.perform(site)
+    assert recovery.action(flow.aid, generation + 1, "continue")
+    with db.session() as s:
+        task = s.query(Task).filter_by(kind="apply", status="queued").one()
+        assert task.payload["manifest_id"] == flow.mid and task.payload["approved_draft"] == flow.did
+        assert not s.get(Draft, flow.did).schema["submission_authorization"]["pressed"]
+
+
+@pytest.mark.parametrize("action", ["comment", "reanswer", "changed_form"])
+def test_review_rebuild_uses_only_preparation_and_obeys_recovery_deadline(delivery_flow, action):
+    from datetime import timedelta
+    from autoapply import verification_recovery as recovery
+    from autoapply.models import Task, VerificationRecovery
+
+    flow = delivery_flow
+    if action == "changed_form":
+        result = flow.perform(lambda *a, **kw: run.Result("needs_you", {"review_change": True}))
+        assert result["status"] == "drifted"
+        from autoapply.api.main import execute_again
+        tid = drafts.execute(flow.did, seen=flow.seen)
+        assert execute_again(flow.did, flow.seen) == {"task_id": tid}
+    else:
+        with db.session() as s:
+            app = s.get(Application, flow.aid)
+            original = s.query(Task).filter_by(kind="apply", status="queued").one()
+            row = VerificationRecovery(application_id=app.id, generation=0, phase="idle", state={})
+            s.add(row)
+            earliest = flow.clock[0] + timedelta(seconds=3600)
+            recovery.transition(s, app, row, "cooldown", 3600, owner=original.id, earliest=earliest.isoformat(),
+                                snapshot=recovery.signature(app))
+        assert recovery.action(flow.aid, 1, "pause")
+        tid = (drafts.comment(flow.did, "Please revise.", seen=flow.seen) if action == "comment"
+               else drafts.reanswer(flow.did, seen=flow.seen))
+    with db.session() as s:
+        task = s.get(Task, tid)
+        draft = s.get(Draft, flow.did)
+        assert draft.review_status == "pending" and "submission_authorization" not in draft.schema
+        assert task.payload["review_only"] and "approved_draft" not in task.payload
+        assert task.payload["manifest_id"] == review.latest(s, draft).id
+        if action != "changed_form":
+            row = s.get(VerificationRecovery, flow.aid)
+            assert task.payload["_recovery"] == row.generation
+            assert row.state["due"] == earliest.isoformat()
+            flow.clock[0] = earliest
+
+    def prepare(*args, **kwargs):
+        assert kwargs["mode"] == "prepare"
+        return run.Result("ready", {"mode": "prepare", "files": [], "url": "https://example.invalid/job"})
+
+    result = flow.perform(prepare)
+    assert result["status"] == "ready" and result["draft_id"] != flow.did
+    with db.session() as s:
+        assert s.get(Draft, result["draft_id"]).review_status == "pending"
+        assert not s.query(DeliveryAttempt).count()
+
+
+def test_browser_change_consumes_recovery_once_and_preserves_approval(delivery_flow):
+    from autoapply import verification_recovery as recovery
+    from autoapply.models import Task, VerificationRecovery
+
+    flow = delivery_flow
+    with db.session() as s:
+        app = s.get(Application, flow.aid)
+        original = s.query(Task).filter_by(kind="apply", status="queued").one()
+        grants = original.payload["consent_ids"]
+        row = VerificationRecovery(application_id=app.id, generation=0, phase="idle", state={})
+        s.add(row)
+        recovery.transition(s, app, row, "network", owner=original.id, snapshot=recovery.signature(app))
+    result = flow.perform(lambda *a, **kw: run.Result("other_browser", {"browser": "playwright"}))
+    assert result["status"] == "other_browser"
+    with db.session() as s:
+        assert s.get(VerificationRecovery, flow.aid).phase == "idle"
+        next_task = s.query(Task).filter_by(kind="apply", status="queued").one()
+        assert "_recovery" not in next_task.payload and next_task.payload["consent_ids"] == grants
+        assert next_task.payload["manifest_id"] == flow.mid
+    assert flow.perform(lambda *a, **kw: run.Result("ready", {}))["status"] == "approved"
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_only_the_verified_redaction_can_travel_with_its_own_application(app_env, nested):
+    import json
+    from types import SimpleNamespace
+    from autoapply import config
+    from test_pdf_redaction import transcript
+
+    aid = _app()
+    folder = work.folder_of(aid)
+    folder.mkdir(parents=True, exist_ok=True)
+    source = config.FILES / "sample.pdf"
+    transcript(source)
+    with db.session() as s:
+        doc = Document(name=source.name, path=str(source), kind="transcript", active=1)
+        s.add(doc)
+        original = material_versions.ensure(s, doc)
+        vid, location = original.id, original.storage_key
+        jid = s.get(Application, aid).job_id
+    desk = run.Desk(folder, SimpleNamespace(files={source.name: location}), job_id=jid, site="local", mode="prepare")
+    fields = ["student_id"]
+    info = json.loads(desk.inspect_pdf(source.name, fields, False, True, True))
+    assert info["ready"]
+    desk.redact_pdf(source.name, info["version"], fields, [h["id"] for h in info["regions"]])
+    copy = next((folder / "redacted").glob("*.pdf"))
+    if nested:
+        desk.make_file("one", [{"file": copy.name}])
+        desk.make_file("two", [{"file": "one.pdf", "pages": "1"}])
+        copy = folder / run.MADE / "two.pdf"
+    stored = run.snapshot_upload(folder, str(copy))
+    assert review.prepare_upload(jid, copy.name, str(copy), stored) == stored
+    with pytest.raises(review.Conflict, match="material_changed"):
+        review.prepare_upload(jid, source.name, location, run.snapshot_upload(folder, location))
+    # Byte-identical, user-uploaded scans have no application-local evidence.
+    scan = config.FILES / "scan.pdf"
+    scan.write_bytes(copy.read_bytes())
+    with db.session() as s:
+        bare = Document(name=scan.name, path=str(scan), kind="transcript", active=1)
+        s.add(bare)
+        assert not material_versions.sendable(s, material_versions.ensure(s, bare).id)
+    with pytest.raises(review.Conflict, match="unverified_attachment"):
+        review.prepare_upload(jid, scan.name, str(scan), run.snapshot_upload(folder, str(scan)))
+    mid = _record(aid, copy)
+    with db.session() as s:
+        draft = s.get(Application, aid).drafts[-1]
+        m = review.require_approved(s, draft, mid)
+        assert list(review.files(s, m)) == [copy.name]
+        item = m.items_json[0]
+        assert vid in item["source_version_ids"]
+        assert not material_versions.sendable(s, item["version_id"])
+        with pytest.raises(review.Conflict, match="unverified_attachment"):
+            review._scope(s, item, None, "web", aid + 1)
+    assert review.upload(mid, copy.name, stored) == stored
+    with db.session() as s:
+        material_versions.permission(s, vid).state = "revoked"
+    with pytest.raises(review.Conflict, match="material_revoked"):
+        review.upload(mid, copy.name, stored)
+    with db.session() as s:
+        material_versions.permission(s, vid).state = "active"
+    desk.inspect_pdf(source.name, ["student_id", "graduation_date"], False, True, True)
+    with pytest.raises(review.Conflict, match="material_changed"):
+        review.start_web(aid, mid, uploaded={copy.name: stored})
+
+
+@pytest.mark.parametrize("change,reason", [("role", "material_revoked"), ("new_requirement", "material_changed")])
+def test_redaction_of_merged_original_checks_every_source_before_and_after_review(app_env, change, reason):
+    import json
+    from types import SimpleNamespace
+    from autoapply import config
+    from test_pdf_redaction import transcript
+
+    aid = _app()
+    folder = work.folder_of(aid)
+    folder.mkdir(parents=True, exist_ok=True)
+    source = config.FILES / "sample.pdf"
+    transcript(source)
+    with db.session() as s:
+        doc = Document(name=source.name, path=str(source), kind="transcript", active=1)
+        s.add(doc)
+        original = material_versions.ensure(s, doc)
+        source_id, location = doc.id, original.storage_key
+        jid = s.get(Application, aid).job_id
+    desk = run.Desk(folder, SimpleNamespace(files={source.name: location}), job_id=jid, site="local", mode="prepare")
+    desk.make_file("combined", [{"file": source.name}])
+    fields = ["student_id"]
+    info = json.loads(desk.inspect_pdf("combined.pdf", fields, False, True, True))
+    desk.redact_pdf("combined.pdf", info["version"], fields, [h["id"] for h in info["regions"]])
+    copy = next((folder / "redacted").glob("*.pdf"))
+    stored = run.snapshot_upload(folder, str(copy))
+    assert review.prepare_upload(jid, copy.name, str(copy), stored) == stored
+    mid = _record(aid, copy)
+    assert review.upload(mid, copy.name, stored) == stored
+    if change == "role":
+        with db.session() as s:
+            material_versions.update(s, s.get(Document, source_id), {"role": "example"})
+    else:
+        desk.inspect_pdf(source.name, ["graduation_date"], False, True, True)
+    with pytest.raises(review.Conflict, match=reason):
+        review.prepare_upload(jid, copy.name, str(copy), stored)
+    with pytest.raises(review.Conflict, match=reason):
+        review.upload(mid, copy.name, stored)
+    with pytest.raises(review.Conflict, match=reason):
+        review.start_web(aid, mid, uploaded={copy.name: stored})
+    with db.session() as s:
+        assert not s.query(DeliveryAttempt).count()
+
+
+@pytest.mark.parametrize("checkpoint", [True, False])
+def test_worker_consumes_recovery_before_model_retry_or_upgrade(delivery_flow, checkpoint, monkeypatch):
+    from autoapply import tasks, verification_recovery as recovery
+    from autoapply.models import Task, VerificationRecovery
+
+    flow = delivery_flow
+    with db.session() as s:
+        app = s.get(Application, flow.aid)
+        original = s.query(Task).filter_by(kind="apply", status="queued").one()
+        row = VerificationRecovery(application_id=app.id, generation=0, phase="idle", state={})
+        s.add(row)
+        recovery.transition(s, app, row, "network", owner=original.id, snapshot=recovery.signature(app))
+        jid = app.job_id
+
+    def invoke(task):
+        return work.work(jid, task_id=task.id)
+
+    monkeypatch.setitem(tasks._handlers, "apply", invoke)
+    first = run.Result("upgrade_checkpoint") if checkpoint else run.Result(stopped="LLMUnavailable: service offline")
+    monkeypatch.setattr(run, "apply", lambda *a, **kw: first)
+    with db.session() as s:
+        task = s.query(Task).filter_by(kind="apply", status="queued").one()
+        task.status = "running"
+        s.flush()
+        s.expunge(task)
+    tasks._run_one(task)
+    with db.session() as s:
+        follow = s.query(Task).filter_by(kind="apply", status="queued").one()
+        assert "_recovery" not in follow.payload
+        assert follow.payload["manifest_id"] == flow.mid
+        assert (follow.id == task.id) if checkpoint else follow.payload["_model_retries"] == 1
+    assert flow.perform(lambda *a, **kw: run.Result("ready", {}))["status"] == "approved"
+
+
+@pytest.mark.parametrize("receipt", ["matched", "mismatched", "absent"])
+def test_mail_confirmation_retains_only_compatible_receipts(delivery_flow, receipt):
+    from types import SimpleNamespace
+    from autoapply import verification_recovery as recovery
+    from autoapply.models import Task, VerificationRecovery
+
+    flow = delivery_flow
+    if receipt == "mismatched":
+        with db.session() as s:
+            app = s.get(Application, flow.aid)
+            task = s.query(Task).filter_by(kind="apply").one()
+            row = VerificationRecovery(application_id=app.id, generation=0, phase="idle", state={})
+            s.add(row)
+            recovery.transition(s, app, row, "network", owner=task.id, snapshot=recovery.signature(app))
+    conf = {"url": "https://example.invalid/success", "words": "Received", "ties_to_posting": "Position"}
+
+    def site(page, *args, **kwargs):
+        mid, reserve, check = run._guards.get()
+        reserve(SimpleNamespace(hands=SimpleNamespace(uploaded={}, page=page)))
+        check()
+        lifecycle.move(flow.aid, "confirmed", source="mail", evidence={"mail_id": "confirmation"})
+        if receipt == "absent":
+            return run.Result("needs_you")
+        if receipt == "mismatched":
+            return run.Result("submitted", {"confirmation": {**conf, "url": "https://elsewhere.invalid/done"}})
+        return run.Result("submitted", {"confirmation": conf})
+
+    assert flow.perform(site) == {"already_applied": True}
+    with db.session() as s:
+        app = s.get(Application, flow.aid)
+        assert app.status == "confirmed"
+        assert app.evidence["mail_id"] == "confirmation"
+        attempt = s.query(DeliveryAttempt).one()
+        assert attempt.state == "sent"
+        if receipt == "matched":
+            assert app.evidence["url"] == conf["url"] and attempt.evidence_ref == review.digest(conf)
+        else:
+            assert "url" not in app.evidence and attempt.evidence_ref == "already_confirmed"
+    assert review.recover_attempts() == 0
+
+
+@pytest.mark.parametrize("approved", [True, False])
+def test_retry_with_shorter_upload_name_rechecks_revocation(app_env, tmp_path, monkeypatch, approved):
+    from autoapply.agent import upload_recovery
+    from autoapply.agent.hands import Hands
+
+    aid = _app()
+    target = tmp_path / ("Resume" + "x" * 45 + ".docx")
+    document_id, _ = _doc(target)
+    hands = Hands(object(), files={target.name: str(target)})
+    if approved:
+        hands.manifest_id = _record(aid, target)
+    with db.session() as s:
+        hands.job_id = s.get(Application, aid).job_id
+    hands.snapshot_upload = lambda path, alias="": run.snapshot_upload(tmp_path, path, alias)
+    sent = []
+
+    def upload(at, path):
+        sent.append(path)
+        with db.session() as s:
+            material_versions.update(s, s.get(Document, document_id), {"state": "revoked"})
+
+    monkeypatch.setattr(hands, "_give_file", upload)
+    monkeypatch.setattr(hands, "_at", lambda *a: {"ref": "1"})
+    monkeypatch.setattr(hands, "_pages", lambda: [])
+    monkeypatch.setattr(hands, "_settle", lambda *a: "")
+    monkeypatch.setattr(upload_recovery, "listen", lambda *a: lambda: None)
+    monkeypatch.setattr(upload_recovery, "attachment_state", lambda *a, **kw: {"occupied": False, "pending": False})
+    monkeypatch.setattr(upload_recovery, "name_limit", lambda *a: 44)
+    with pytest.raises(review.Conflict, match="material_revoked"):
+        hands.upload(target.name, "1")
+    assert len(sent) == 1 and not hands.uploaded

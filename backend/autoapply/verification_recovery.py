@@ -1,0 +1,467 @@
+"""Durable, application-scoped scheduling. Browser ownership stays with the forms worker."""
+import json
+from contextvars import ContextVar
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from math import ceil
+
+from sqlalchemy import text
+
+from . import db, lifecycle
+from .models import Application, SENT, UNKNOWN, Task, Todo, VerificationRecovery as Recovery, now
+from .say import say as T
+
+current = ContextVar("verification_run", default=None)
+WAIT = ("network", "cooldown", "rejected", "reminder", "resume")
+REVIEWABLE = ("network", "cooldown", "resume", "ready", "paused", "unavailable")
+MESSAGES = {
+    "network": T("server.recovery.network"),
+    "cooldown": T("server.recovery.cooldown"),
+    "rejected": T("server.recovery.rejected"),
+    "reminder": T("server.recovery.reminder"),
+    "resume": T("server.recovery.resume"),
+    "ready": T("server.recovery.ready"),
+    "paused": T("server.recovery.paused"),
+    "blocked": T("server.recovery.blocked"),
+    "unavailable": T("server.recovery.unavailable"),
+    "unknown": T("server.recovery.unknown"),
+    "deadline": T("server.recovery.deadline"),
+    "running": T("server.recovery.running"),
+    "handoff": T("server.recovery.handoff"),
+}
+
+
+def retry_seconds(headers):
+    value = next((str(v).strip() for k, v in (headers or {}).items() if k.lower() == "retry-after"), "")
+    if not value:
+        return 0
+    try:
+        return int(value) if value.isdecimal() else max(0, ceil((parsedate_to_datetime(value) - now()).total_seconds()))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def deadline(job):
+    try:
+        date = datetime.fromisoformat(job.deadline)
+    except (ValueError, TypeError):
+        return None
+    if date.tzinfo is None:
+        if job.source != "pdportal" or len(job.deadline) < 16:
+            return None
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+        try:
+            date = date.replace(tzinfo=ZoneInfo("America/Vancouver"))
+        except ZoneInfoNotFoundError:
+            return None
+    return date.astimezone(timezone.utc)
+
+
+def unsafe(job, at):
+    end = deadline(job)
+    return not job.online or job.status == "closed" or job.archived_at or (end and end < at + timedelta(minutes=30))
+
+
+def signature(app):
+    from .agent import approval, work
+    draft = app.drafts[-1] if app.drafts else None
+    return dict(draft=draft.id if draft else None, policy=work.policy(app.job.company),
+                review=draft.review_status if draft else None,
+                digest=approval.reviewed(draft) if draft else None)
+
+
+def history(folder, settled=None):
+    """A clean current failure cannot settle an earlier click."""
+    path = folder / "journal.jsonl"
+    if not path.exists():
+        return bool(settled and settled["size"])
+    try:
+        import hashlib
+        raw = path.read_bytes()
+        if settled:
+            end = settled["size"]
+            if hashlib.sha256(raw[:end]).hexdigest() != settled["hash"]:
+                return True
+            raw = raw[end:]
+        for line in raw.decode("utf-8").splitlines():
+            e = json.loads(line)
+            if e.get("kind") in ("sending", "handed") or (e.get("kind") == "verification_handoff"
+                    and (e.get("pressed") or e.get("state") == "native_control")):
+                return True
+    except (OSError, ValueError, AttributeError):
+        return True
+    return False
+
+
+def evidence(event):
+    writes = event.get("writes", [])
+    relevant = [w for w in writes if w.get("role") not in ("auxiliary", "verification", "session")]
+    blocked = any(w.get("reason") == "verification" for w in relevant)
+    rejected = bool(blocked and event.get("click_seen") is True and not event.get("dropped")
+                    and event.get("handoff_decision") != "receipt_signal" and not event.get("receipt_seen")
+                    and event.get("page_reason") not in ("duplicate", "closed")
+                    and all(w.get("role") == "possible_submission" and w.get("state") == "finished"
+                            and w.get("status") in (400, 401, 403, 422) and w.get("reason") == "verification"
+                            and w.get("error_code") in {"INVALID_CAPTCHA", "CAPTCHA_REQUIRED", "CAPTCHA_FAILED",
+                                "CAPTCHA_VALIDATION_FAILED", "VERIFICATION_FAILED", "INVALID_TURNSTILE_TOKEN"}
+                            for w in relevant))
+    return blocked, rejected, max((w.get("retry_after", 0) for w in writes), default=0)
+
+
+def matches(confirmation, page_url, job_id):
+    from urllib.parse import urlsplit
+    if not all(str(confirmation.get(k) or "").strip() for k in ("words", "url", "ties_to_posting")):
+        return False
+    if page_url and page_url != confirmation["url"]:
+        return False
+    with db.session() as s:
+        from .models import Job
+        job = s.get(Job, job_id)
+        target = urlsplit(job.apply_url)
+        receipt = urlsplit(confirmation["url"])
+        if receipt.scheme not in ("https", "http") or receipt.hostname != target.hostname:
+            return False
+        if target.path.rstrip("/") == receipt.path.rstrip("/") and target.query == receipt.query:
+            return True
+        tie = str(confirmation["ties_to_posting"]).casefold()
+        return bool(job.title and job.title.casefold() in tie or
+                    len(job.source_id) >= 5 and job.source_id.casefold() in tie)
+
+
+def clear(s, app):
+    row = s.get(Recovery, app.id)
+    if row:
+        s.delete(row)
+
+
+def transition(s, app, row, phase, delay=0, *, approved_draft=None, **fields):
+    due = None
+    if phase in WAIT:
+        try:
+            due = now() + timedelta(seconds=delay)
+        except OverflowError:
+            phase = "blocked"
+        if due and unsafe(app.job, due):
+            phase, due = "deadline", None
+    row.phase = phase
+    row.generation = (row.generation or 0) + 1
+    row.state = dict(row.state or {}, **fields, due=due.isoformat() if due else None)
+    ref = f"job:{app.job_id}"
+    for task in s.query(Task).filter(Task.kind == "apply", Task.ref == ref, Task.status.in_(("queued", "held"))):
+        task.status = "cancelled"
+    for card in s.query(Todo).filter_by(ref=f"recovery:{app.id}", status="open"):
+        card.status, card.done_at = "done", now()
+    if due:
+        payload = {"job_id": app.job_id, "_recovery": row.generation}
+        # Keep the interrupted task's inputs, including its manual-only restriction. A newer
+        # queued request for the same job cannot donate a selection or a grant to this one.
+        owner = s.get(Task, row.state["owner"]) if row.state.get("owner") and not approved_draft else None
+        if owner and owner.kind == "apply" and owner.ref == ref:
+            for key in ("consent_ids", "input_id", "auto_prepare", "manifest_id", "expected_revision",
+                        "profile_revision", "read_manifest_id", "review_only", "continuation",
+                        "verified_manifest_id", "approved_draft", "instructions"):
+                if key in owner.payload:
+                    payload[key] = owner.payload[key]
+        if phase == "resume":
+            payload["_by_hand"] = True
+            if approved_draft is not None:
+                payload["approved_draft"] = approved_draft
+        s.add(Task(kind="apply", ref=ref, payload=payload, due_at=due, priority=30))
+    if phase in ("running", "handoff", "idle"):
+        return
+    if phase == "unknown":
+        lifecycle.move(app, UNKNOWN, source="recover")
+    elif app.status != UNKNOWN:
+        lifecycle.move(app, "needs_human", source="run")
+    if phase == "unknown":
+        s.add(Task(kind="mail", ref=f"confirm:{app.id}", payload={}, priority=10))
+    if phase != "resume":
+        s.add(Todo(kind="failed", ref=f"recovery:{app.id}", title=T("server.recovery.title", p0=app.job.company),
+                   body=MESSAGES[phase], payload=dict(application_id=app.id, job_id=app.job_id,
+                       recovery=phase, due=row.state["due"], generation=row.generation)))
+
+
+def _reviewable(row):
+    phase = row.state.get("previous") if row.phase == "reminder" else row.phase
+    return phase in REVIEWABLE and not row.state.get("intent") and not row.state.get("all_rejected")
+
+
+def edited(s, app):
+    row = s.get(Recovery, app.id)
+    if row and _reviewable(row):
+        # Invalidate any outstanding claim without approving the new contents.
+        transition(s, app, row, "paused")
+
+
+def reschedule_review(s, app, draft, *, prepare_only=False):
+    """A correction or approval keeps the original cooldown and gets its own bound task."""
+    row = s.get(Recovery, app.id)
+    if not row or row.phase == "idle":
+        return False
+    if not _reviewable(row):
+        raise ValueError(str(MESSAGES[row.phase]))
+    earliest = row.state.get("earliest")
+    delay = max(0, ceil((datetime.fromisoformat(earliest) - now()).total_seconds())) if earliest else 0
+    transition(s, app, row, "resume", delay, owner=None,
+               approved_draft=None if prepare_only else draft.id, snapshot=signature(app))
+    s.flush()
+    task_id = queued(s, app)
+    if task_id:
+        row.state = dict(row.state, owner=task_id)
+    return True
+
+
+def view(s, app):
+    row = s.get(Recovery, app.id)
+    if not row or row.phase == "idle" or app.status in SENT or app.status == "withdrawn":
+        return None
+    data = row.state
+    snapshot = signature(app)
+    return dict(phase=row.phase, generation=row.generation, due=data.get("due"),
+                message=MESSAGES[row.phase],
+                can_continue=row.phase in ("ready", "paused", "unavailable") and app.status != UNKNOWN
+                and snapshot["review"] != "pending"
+                and not unsafe(app.job, now()) and snapshot == data["snapshot"]
+                and (not data.get("earliest") or datetime.fromisoformat(data["earliest"]) <= now()),
+                backend=data.get("backend"), next_backend="nodriver" if data.get("pinned") else None,
+                approved=snapshot["review"] == "approved", deadline_known=deadline(app.job) is not None)
+
+
+def action(app_id, generation, command):
+    with db.session() as s:
+        s.execute(text("BEGIN IMMEDIATE"))
+        app = s.get(Application, app_id)
+        row = s.get(Recovery, app_id)
+        if not app or not row or not view(s, app) or row.generation != generation or app.status == UNKNOWN:
+            return False
+        if command == "pause" and row.phase in ("cooldown", "network", "reminder", "resume"):
+            transition(s, app, row, row.state["previous"] if row.phase == "reminder" else "paused")
+        elif command == "remind" and row.phase in ("paused", "blocked", "unavailable", "ready"):
+            transition(s, app, row, "reminder", 3600, previous=row.phase)
+        elif command == "continue" and row.phase in ("ready", "paused", "unavailable"):
+            snapshot = signature(app)
+            if snapshot["review"] == "pending" or snapshot != row.state["snapshot"] or unsafe(app.job, now()):
+                return False
+            due = row.state.get("earliest")
+            if due and datetime.fromisoformat(due) > now():
+                return False
+            if row.state.get("all_rejected"):
+                from .agent.work import folder_of
+                if history(folder_of(app.id), row.state.get("settled")):
+                    return False
+                draft = app.drafts[-1] if app.drafts else None
+                if draft and draft.review_status == "approved":
+                    from .agent import approval
+                    if not approval.rearm(draft):
+                        return False
+            transition(s, app, row, "resume", all_rejected=False, intent=False)
+        else:
+            return False
+    return True
+
+
+def claim(s, app, task, mode):
+    ctx = current.get()
+    row = s.get(Recovery, app.id)
+    generation = (task.payload or {}).get("_recovery") if task else None
+    ctx.update(app_id=app.id, snapshot=signature(app), task=task.id if task else None, mode=mode)
+    if not row:
+        return generation is None
+    data = row.state
+    ctx["pinned"] = data.get("pinned")
+    ctx["prior_handoff"] = data.get("handed")
+    ctx["settled"] = data.get("settled")
+    if row.phase == "idle":
+        if generation is not None:
+            return False
+    elif row.phase not in WAIT or generation != row.generation or now() < datetime.fromisoformat(data["due"]):
+        return False
+    elif row.phase in ("reminder", "rejected"):
+        if row.phase == "rejected":
+            s.add(Task(kind="mail", ref=f"confirm:{app.id}", payload={}, priority=10))
+        transition(s, app, row, "ready" if row.phase == "rejected" else data["previous"])
+        ctx["alert"] = row.phase
+        return False
+    elif data["snapshot"] != ctx["snapshot"]:
+        transition(s, app, row, "paused", snapshot=ctx["snapshot"])
+        ctx["alert"] = row.phase
+        return False
+    if app.status == UNKNOWN or mode == "verify":
+        transition(s, app, row, "unknown")
+        return False
+    if unsafe(app.job, now()):
+        transition(s, app, row, "deadline")
+        ctx["alert"] = row.phase
+        return False
+    if data.get("pinned") and not db.get_setting("browser.nodriver_enabled"):
+        transition(s, app, row, "unavailable")
+        ctx["alert"] = row.phase
+        return False
+    ctx["scheduled"] = row.phase in ("network", "cooldown")
+    ctx["check"] = row.phase == "cooldown" or (row.phase == "resume" and data.get("checked"))
+    ctx["claimed"] = generation
+    transition(s, app, row, "running", owner=ctx["task"], snapshot=ctx["snapshot"])
+    ctx["phase"] = "running"
+    ctx.pop("intent", None)
+    ctx["generation"] = row.generation
+    return True
+
+
+def remember(phase, delay=0, *, attempt_id=None, **fields):
+    ctx = current.get()
+    with db.session() as s:
+        s.execute(text("BEGIN IMMEDIATE"))
+        app = s.get(Application, ctx["app_id"])
+        if not app or app.status in SENT or app.status == "withdrawn":
+            return False
+        row = s.get(Recovery, app.id)
+        if row is None:
+            if ctx.get("generation"):
+                return False
+            row = Recovery(application_id=app.id, phase=phase, state={})
+            s.add(row)
+        elif row.generation != ctx.get("generation"):
+            return False
+        if phase == "rejected":
+            import hashlib
+            from .agent.work import folder_of
+            path = folder_of(app.id) / "journal.jsonl"
+            raw = path.read_bytes() if path.exists() else b""
+            fields["settled"] = dict(size=len(raw), hash=hashlib.sha256(raw).hexdigest())
+        if phase == "network":
+            count = row.state.get("net", 0)
+            if count >= 2:
+                phase = "paused"
+            else:
+                delay = max(delay, (900, 3600)[count])
+                fields["net"] = count + 1
+        if phase == "cooldown" and row.state.get("checked"):
+            phase = "blocked"
+        if phase == "cooldown":
+            fields["checked"] = True
+        if phase in ("network", "cooldown", "rejected"):
+            try:
+                fields["earliest"] = (now() + timedelta(seconds=delay)).isoformat()
+            except OverflowError:
+                phase = "blocked"
+        if attempt_id:
+            from . import delivery_review
+
+            # Only a complete, unambiguous rejection is evidence of non-delivery.
+            # All other post-click interruptions keep both records awaiting verification.
+            if phase == "rejected":
+                delivery_review.finish(s, attempt_id, "not_sent", "verification_rejected")
+            else:
+                phase = "unknown"
+                delivery_review.finish(s, attempt_id, "unknown")
+        if phase == "idle" and ctx.get("claimed") is not None:
+            # A checkpoint or waiting task can reuse the same database row on its next run.
+            owner = s.get(Task, ctx["task"])
+            if owner and owner.status == "running" and owner.payload.get("_recovery") == ctx["claimed"]:
+                owner.payload = {key: val for key, val in owner.payload.items() if key != "_recovery"}
+        transition(s, app, row, phase, delay, snapshot=ctx["snapshot"], owner=ctx["task"],
+                   pinned=ctx.get("pinned", False), backend=ctx.get("backend"), **fields)
+        ctx["generation"] = row.generation
+        ctx["phase"] = row.phase
+        if row.phase not in ("idle", "running", "handoff"):
+            ctx["alert"] = row.phase
+    return True
+
+
+def handoff(pressed, stalled):
+    ctx = current.get()
+    if not ctx:
+        return True
+    ctx["pinned"] = True
+    if ctx.get("check") or ctx.get("handoff") or ctx.get("prior_handoff"):
+        ctx["handoff"] = "repeat"
+        return False
+    ctx["handoff"] = "waiting"
+    return remember("handoff", intent=pressed or ctx.get("intent", False), handed=True)
+
+
+def guard(s, app, clicking):
+    ctx = current.get()
+    row = s.get(Recovery, app.id)
+    if not row:
+        # Ordinary submissions keep their existing approval and bounded retry policy.
+        if ctx and not clicking:
+            ctx["intent"] = True
+        return
+    if ctx and (ctx["app_id"] != app.id or ctx["snapshot"] != signature(app)
+                or app.job.status == "closed" or not app.job.online or app.job.archived_at
+                or (deadline(app.job) and deadline(app.job) <= now())):
+        raise ValueError("The target or submission policy changed.")
+    if (not ctx or ctx.get("generation") != row.generation or row.phase != "running"
+            or unsafe(app.job, now()) or row.state["snapshot"] != signature(app)):
+        raise ValueError("Recovery is paused or approval changed.")
+    if ctx and not clicking:
+        if ctx.get("intent") or ctx.get("exposed") or (ctx.get("pinned") and ctx.get("prior")):
+            raise ValueError("A previous send needs verification.")
+        ctx["intent"] = True
+        row.state = dict(row.state, intent=True)
+
+
+def finish(*, attempt_id=None):
+    ctx = current.get()
+    if not ctx or ctx["mode"] == "verify":
+        return None
+    diagnostic = ctx.get("diagnostic", {})
+    blocked, rejected, delay = evidence(diagnostic)
+    if diagnostic.get("handoff_decision") == "awaiting_receipt":
+        if remember("unknown", attempt_id=attempt_id):
+            return {"status": ctx["phase"]}
+        return {"skipped": "recovery superseded"}
+    if blocked:
+        ctx["pinned"] = True
+    result = ctx.get("handoff")
+    if blocked or result or ctx.get("network") or ctx.get("unavailable") or (ctx.get("intent") and ctx.get("pinned")):
+        if (ctx.get("prior") and ctx.get("pinned")) or ctx.get("exposed") or ctx.get("missing"):
+            phase = "unknown"
+        elif rejected and ctx.get("intent") and ctx.get("settled"):
+            phase = "blocked"
+        elif rejected and ctx.get("intent"):
+            phase = "rejected"
+        elif ctx.get("intent") or blocked:
+            phase = "unknown"
+        elif ctx.get("unavailable"):
+            phase = "unavailable"
+        elif ctx.get("network"):
+            phase = "blocked" if ctx.get("check") else "network"
+        elif result == "recheck":
+            return None
+        elif result == "timeout":
+            phase = "cooldown"
+        else:
+            phase = "blocked"
+        if phase in ("rejected", "cooldown"):
+            delay = max(3600, delay)
+        if remember(phase, max(ctx.get("retry_after", 0), delay), attempt_id=attempt_id, all_rejected=phase == "rejected"):
+            return {"status": ctx["phase"]}
+        return {"skipped": "recovery superseded"}
+    return None
+
+
+def notify_result(ctx):
+    from . import notify
+    if ctx.get("alert") and ctx["alert"] != "idle":
+        notify.send("todo", MESSAGES[ctx["alert"]], ref=f"application:{ctx['app_id']}",
+                    path="/applications/" + str(ctx["app_id"]))
+
+
+def interrupted(s, app, task):
+    row = s.get(Recovery, app.id)
+    if not row or row.phase not in ("running", "handoff") or row.state["owner"] != task.id:
+        return False
+    transition(s, app, row, "unknown" if row.state.get("intent") or row.phase == "handoff" else "paused")
+    task.status = "failed"
+    return True
+
+
+def queued(s, app):
+    row = s.get(Recovery, app.id)
+    if row and row.phase in WAIT:
+        for t in s.query(Task).filter_by(kind="apply", ref=f"job:{app.job_id}", status="queued"):
+            if t.payload.get("_recovery") == row.generation:
+                return t.id
+    return None

@@ -89,6 +89,12 @@ def enqueue(kind: str, *, ref: str = "", payload: dict[str, Any] | None = None, 
         if session is None:
             from sqlalchemy import text
             s.execute(text("BEGIN IMMEDIATE"))
+        if kind == "apply" and ref:
+            from . import verification_recovery
+            app = application_of(s, ref)
+            scheduled = verification_recovery.queued(s, app) if app else None
+            if scheduled:
+                return scheduled
         from . import consents, material_inputs
 
         payload = consents.bind(s, kind, ref, payload or {})
@@ -282,7 +288,16 @@ def _run_one(t: Task) -> None:
         from .browser_policy import task_backend
         from . import material_inputs
         with task_backend(t.payload.get("browser_backend")), material_inputs.running(t):
-            result = fn(t) or {}
+            try:
+                result = fn(t) or {}
+            finally:
+                # A model or network error may enqueue a retry from this detached task.
+                # Inherit only the generation that still belongs to the running row.
+                if t.kind == "apply" and t.payload.get("_recovery"):
+                    with db.session() as s:
+                        active = s.get(Task, t.id)
+                        if active and active.attempts == t.attempts and "_recovery" not in active.payload:
+                            t.payload = active.payload
     except NeedsHuman as e:
         status, error = "waiting_human", e.reason
         waits_for = getattr(e, "waits_for", "")
@@ -459,6 +474,15 @@ def cancel(task_id: int) -> None:
             raise NotNow(T("server.tasks.thisTaskIsRunning"))
         if t.status not in ("queued", "waiting_human", "held"):
             raise NotNow(T("server.tasks.thisTaskHasAlready"))
+        if t.kind == "apply" and (t.payload or {}).get("_recovery"):
+            from . import verification_recovery as recovery
+            a = application_of(s, t.ref)
+            row = s.get(recovery.Recovery, a.id) if a else None
+            if row and row.generation == t.payload["_recovery"]:
+                if row.phase == "rejected":
+                    raise NotNow(T("server.recovery.rejected"))
+                recovery.transition(s, a, row, row.state["previous"] if row.phase == "reminder" else "paused")
+                return
         t.status, t.error, t.finished_at = "cancelled", T("server.tasks.youCancelledThisTask"), now()
         s.flush()
         if t.kind == "prep_research":       # (cancelled from the work plan: its round does not stay "being researched" for ever)
@@ -519,7 +543,9 @@ def first(task_id: int) -> None:
         if t.status not in ("queued", "held"):
             raise NotNow(T("server.tasks.onlyATaskThat2"))
         lowest = min([x.priority for x in s.query(Task).filter(Task.status == "queued")] or [0])
-        t.status, t.priority, t.due_at = "queued", min(lowest, t.priority) - 1, None
+        t.status, t.priority = "queued", min(lowest, t.priority) - 1
+        if not (t.payload or {}).get("_recovery"):
+            t.due_at = None
         t.payload = {**(t.payload or {}), "_by_hand": True}
     _wake.set()
 
@@ -612,6 +638,9 @@ def recover(owner: str | None = None) -> None:
         for t in interrupted:
             if t.kind == "apply":
                 app = application_of(s, t.ref)
+                from . import verification_recovery
+                if app and app.status not in SENT and verification_recovery.interrupted(s, app, t):
+                    continue
                 if app is not None and app.status not in SENT and work._was_sending(work.folder_of(app.id), None, recovering=True):
                     lifecycle.move(app, UNKNOWN, source="recover")
                     app.last_event = T("server.tasks.theProgramWasInterrupted")
