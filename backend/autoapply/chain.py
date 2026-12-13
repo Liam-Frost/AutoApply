@@ -84,7 +84,12 @@ def look(settled: int | None = None) -> list[dict[str, Any]]:
                 if not mine:
                     say("unknown_and_not_looked_into")
             elif app.status == "needs_input":
-                if latest is None or not latest.unresolved:
+                from . import supplements
+                sheet = supplements.pending(s, app.id)
+                if sheet and latest:
+                    if not waiting and f"draft:{latest.id}" not in open_refs:
+                        say("missing_documents_card", draft_id=latest.id)
+                elif latest is None or not latest.unresolved:
                     say("asks_nothing")
                 elif f"draft:{latest.id}" not in open_refs:
                     say("question_without_card", draft_id=latest.id)
@@ -159,7 +164,17 @@ def mend(settled: int | None = None) -> list[dict[str, Any]]:
                         tasks.enqueue("apply", ref=f"job:{app.job_id}", payload={"job_id": app.job_id, "_chain_retries": 1}, priority=last.priority)
                         done.append({**f, "did": "queued again"})
                         continue
-                    if what == "question_without_card":
+                    if what == "missing_documents_card":
+                        from . import supplements
+                        sheet = supplements.pending(s, app.id)
+                        if sheet and app.drafts and app.drafts[-1].id == f["draft_id"]:
+                            if sheet.phase == "queued":
+                                task = s.get(Task, sheet.task_id)
+                                if task and task.status in LIVE:
+                                    continue
+                                supplements.update(sheet, sheet.items, "waiting", "check")
+                            supplements.sync_card(s, app.drafts[-1], sheet)
+                    elif what == "question_without_card":
                         n = len(app.drafts[-1].unresolved or [])
                         notify.add_todo("answer", title, body=T("server.chain.questionSForYou", p0=n), ref=f"draft:{f['draft_id']}", payload={"draft_id": f["draft_id"]}, push=False)
                     elif what == "asks_nothing":

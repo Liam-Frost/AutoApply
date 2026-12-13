@@ -144,7 +144,7 @@ def enqueue(kind: str, *, ref: str = "", payload: dict[str, Any] | None = None, 
 # drafting a debrief - writing and reading the web, never an application's form. One at a time as well; it never takes
 # a forms slot and is never counted among the applications being worked.
 BACKGROUND = ("discover", "score", "mail")
-DESK = ("profile_init", "cover_letter", "mail_reply")
+DESK = ("supplement", "profile_init", "cover_letter", "mail_reply")
 PREPARATION = ("prep_research", "prep_generate", "prep_evaluate", "prep_reflect")
 LANES = ("forms", "background", "desk", "preparation")
 OWN_LANE = BACKGROUND + DESK + PREPARATION      # every kind that has a lane of its own: the rest is the forms'

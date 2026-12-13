@@ -21,6 +21,24 @@ from typing import Any, Callable
 from .. import llm
 from ..errors import tolerated
 
+def attachment_script(reader: str) -> str:
+    """Look up attachment controls and rows across the same open roots as numbered controls."""
+    return """args => {
+        const parentOf = e => e.parentElement || e.getRootNode().host || e.ownerDocument.defaultView?.frameElement;
+        function matches(selector, root = document) {
+            const hits = [...root.querySelectorAll(selector)];
+            for (const el of root.querySelectorAll('*')) {
+                if (el.shadowRoot) hits.push(...matches(selector, el.shadowRoot));
+                if (el.tagName === 'IFRAME' && el.contentDocument && el.getClientRects().length)
+                    hits.push(...matches(selector, el.contentDocument));
+            }
+            return hits;
+        }
+        const visible = selector => matches(selector).filter(e => e.getClientRects().length);
+        return (""" + reader + """)(args);
+    }"""
+
+
 # The controls of the page, numbered. Run in the page; returns lines of text.
 _CONTROLS = r"""(opts) => {
   const want = (opts && opts.filter || '').toLowerCase(), all = !!(opts && opts.all), limit = (opts && opts.limit) || 300;
@@ -368,6 +386,25 @@ class Hands:
             check(file)
         path = self.files[file]
         at = self._at(ref, selector)
+        targets = getattr(self, "supplement_targets", {})
+        if targets:
+            import hashlib
+            from .. import supplements
+
+            label, control, duplicates = self.page.evaluate(attachment_script("""() => {
+                const e = window.__aaAt;
+                const name = node => node.labels?.[0]?.innerText || node.getAttribute('aria-label') || node.innerText || '';
+                const count = matches('input[type=file]').filter(n => name(n) === name(e)).length;
+                return [name(e), e.id || e.name || '', count > 1];
+            }"""))
+            selected = targets.get(file, [])
+            matching = [i for entries in targets.values() for i in entries if supplements.matches_slot(i, label)
+                        and (i.get("control") == control if i.get("control") else not duplicates)]
+            if selected:
+                if matching != selected or hashlib.sha256(Path(path).read_bytes()).hexdigest() != selected[0]["choice"]["sha256"]:
+                    raise ValueError("The document or its attachment slot changed. Request the exact field.")
+            elif matching or any(i["kind"] == supplements.classify(label) != "other" for entries in targets.values() for i in entries):
+                raise ValueError("Use only the selected version for this attachment slot.")
         before = self._pages()
         if self.snapshot_upload:
             path = self.snapshot_upload(path)
@@ -379,6 +416,8 @@ class Hands:
         original_page = self.page
         try:
             initial = attachment_state(original_page, start=True)
+            if targets.get(file) and (file in self.uploaded or initial and (initial["occupied"] or initial["pending"])):
+                raise ValueError("Check the existing attachment. Do not overwrite or duplicate it.")
             self._give_file(at, path)
             settled = self._settle(before, 1.5)
             current = attachment_state(original_page)

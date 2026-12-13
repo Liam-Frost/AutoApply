@@ -28,6 +28,25 @@ const folder = ref('base') // base | generated | all | kind:<k> | job:<id>
 const q = ref('')
 const showInactive = ref(false)
 const cur = ref(null)
+const applications = ref(null)
+async function chooseApp() {
+  const { applications: list } = await api.get('/applications')
+  applications.value = list.filter(a => !a.sent && !a.unknown && a.draft_id && !a.archived && a.status !== 'withdrawn')
+}
+const requests = ref([])
+const matchError = ref(false)
+watch(() => cur.value?.version_id, async (version, _, cleanup) => {
+  let stale = false
+  cleanup(() => { stale = true })
+  applications.value = null
+  requests.value = []
+  matchError.value = false
+  if (!version || cur.value.job_id) return
+  try {
+    const found = await api.get('/documents/' + cur.value.id + '/supplements')
+    if (!stale) requests.value = found.filter(x => x.version_id === version)
+  } catch { if (!stale) matchError.value = true }
+})
 // where a file went: one line, the rest on request - the preview is what the panel is for
 const wentOpen = ref(false)
 watch(() => cur.value && cur.value.id, () => { wentOpen.value = false })
@@ -297,6 +316,25 @@ onMounted(load)
     <!-- preview -->
     <div class="card fm-view" :class="{ idle: !cur }">
       <template v-if="cur">
+        <div v-if="requests.length" class="callout">
+          <div class="t-primary">{{ $t('supplement.related') }}</div>
+          <p class="t-secondary">{{ $t('supplement.libraryHint') }}</p>
+          <div v-for="r in requests" :key="r.item">
+            <RouterLink :to="{ path: '/applications/' + r.aid, query: { item: r.item, version: r.version_id }, hash: '#materials' }">
+              {{ r.job }} · {{ r.label }}
+            </RouterLink>
+          </div>
+        </div>
+        <RouterLink v-if="matchError" to="/applications">{{ $t('supplement.matchError') }}</RouterLink>
+        <div v-if="cur.active && !cur.job_id && cur.version_id">
+          <button class="sm ghost" @click="chooseApp">{{ $t(requests.length ? 'supplement.more' : 'supplement.useFor') }}</button>
+          <div v-if="applications">
+            <RouterLink v-if="!applications.length" to="/applications">{{ $t('supplement.chooseApp') }}</RouterLink>
+            <div v-for="a in applications" :key="a.id">
+              <RouterLink :to="{ path: '/applications/' + a.id, query: { version: cur.version_id }, hash: '#materials' }">{{ a.company }} · {{ a.title }}</RouterLink>
+            </div>
+          </div>
+        </div>
         <div class="fm-view-head">
           <div class="grow">
             <form v-if="renaming" class="actions" @submit.prevent="rename"><input v-model="newName" v-focus class="grow" :aria-label="$t('files.page.rename')" /><button type="submit" class="primary sm">{{ $t('files.page.save') }}</button><button type="button" class="sm ghost" @click="renaming = false">{{ $t('files.page.cancel') }}</button></form>

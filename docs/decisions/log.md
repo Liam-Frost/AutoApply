@@ -158,3 +158,15 @@
 - why: **全部通过**，11项提醒时间改成可配置
 
 仅替代 D-20261213-recovery-evidence 中固定一小时的提醒间隔。投递依据、重试冷却和已安排的提醒保持原有规则。
+
+### D-20261213-application-supplements 申请缺材料时，用户如何选用或生成文件并交给 Agent 继续准备？
+- tier: C
+- status: active
+- decided_by: human
+- reviewed: true
+- decision: 那就选C，保留 A 和 B 作为通往同一项要求的入口，开始执行
+- why: 对普通用户来说没有明确的补充材料的路径，就算在材料库里上传了材料也不知道怎么通知Agent上传，而且也没有让Agent生成材料的功能
+- rejected: 仅靠草案选件无法处理无题的缺件，仅靠入库重试无法确定材料去向。
+- brief: docs/decisions/briefs/D-20261213-application-supplements.md
+- adr: docs/adr/ADR-0012-application-supplements.md
+- paths: backend/autoapply/agent/**, backend/autoapply/supplements*.py, backend/autoapply/api/supplements.py, backend/autoapply/drafts.py, backend/autoapply/models.py, frontend/src/views/ApplicationDetail.vue, frontend/src/views/FilesView.vue, frontend/src/views/TodosView.vue

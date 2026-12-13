@@ -306,6 +306,10 @@ def todo(kind: str, title: str, body: str = "", *, payload: dict[str, Any] | Non
     icon, heading, hint = TODO.get(kind, ("🔔", T("server.messages.needsYourAction"), ""))
     did = (payload or {}).get("draft_id")
     path, link = (f"/drafts/{did}", T("server.messages.openDraft")) if kind in ("answer", "review") and did else ("/todos", T("server.messages.openToDo"))
+    if (payload or {}).get("supplements") and payload.get("application_id"):
+        path = f"/applications/{payload['application_id']}#materials"
+        icon, heading, hint = "📎", T("server.supplements.title"), ""
+        link = heading
     return Card(icon, heading, title, detail=_cut(body, 500) if body else "", hint=hint, path=path, link=link)
 
 
