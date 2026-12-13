@@ -351,7 +351,11 @@ def approve(draft_id: int, *, seen: dict | None = None) -> int:
         from .agent.approval import authorization
         from . import verification_recovery
 
-        d.schema = {**(d.schema or {}), "submission_authorization": authorization(d)}
+        permit = authorization(d)
+        for item in m.items_json:
+            if item.get("recovered") and permit["files"].get(item["name"]) is None:
+                permit["files"][item["name"]] = item["sha256"]
+        d.schema = {**(d.schema or {}), "submission_authorization": permit}
         if verification_recovery.reschedule_review(s, app, d):
             # The recovery owns its deadline and generation. Bind that task to this approval.
             s.flush()

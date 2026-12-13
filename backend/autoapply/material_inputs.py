@@ -63,6 +63,12 @@ def bind(s, kind, payload):
             app = job.application
             prior = delivery_review.latest(s, app.drafts[-1]) if app and app.drafts else None
             result.setdefault("read_manifest_id", prior.id if prior else 0)
+            if prior and prior.items_json and all(i.get("recovered") for i in prior.items_json) and not result.get("input_id"):
+                result["restore_files"] = prior.id
+                from . import material_plans
+                if not result.get("manifest_id"):
+                    result.setdefault("expected_revision", material_plans.job_revision(job))
+                return result
     if kind == "apply" and not (result.get("input_id") or result.get("manifest_id")) and result.get("job_id"):
         from . import material_plans
         from .models import UNKNOWN, Document

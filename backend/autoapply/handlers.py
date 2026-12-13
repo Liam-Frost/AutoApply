@@ -86,7 +86,7 @@ def _apply(t: Task) -> dict[str, Any]:
         with db.session() as s:
             job = s.get(Job, t.payload["job_id"])
             verifying = job and job.application and job.application.status == UNKNOWN
-            if job and not verifying and not t.payload.get("manifest_id"):
+            if job and not verifying and not t.payload.get("manifest_id") and not t.payload.get("restore_files"):
                 channel = "mail" if job.channel == "email" else "portal" if job.channel == "PD Portal" or job.ats == "pdportal" else "web"
                 files = material_plans.files_for_job(s, job, t.payload.get("input_id"), channel=channel)
         if files and files["reason"] == "tie":

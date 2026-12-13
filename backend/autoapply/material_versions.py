@@ -140,7 +140,7 @@ def sendable(s, version_id: int) -> bool:
         return False
     role = perm.roles_json[0]
     caps = v.capabilities_json
-    if caps.get("role") != role:
+    if caps.get("role") != role or (v.format == "pdf" and caps.get("reasons") == ["unreadable"]):
         caps = material_selection.inspect_file(Path(v.storage_key), doc.kind, role)
     if role == "reviewed":
         if not perm.allowed_for_json.get("reviewed"):
@@ -156,7 +156,7 @@ def describe(s, doc: Document) -> dict:
     opts = perm.allowed_for_json
     role = perm.roles_json[0]
     caps = v.capabilities_json
-    if role != caps.get("role") and v.storage_key:
+    if v.storage_key and (role != caps.get("role") or (v.format == "pdf" and caps.get("reasons") == ["unreadable"])):
         caps = material_selection.inspect_file(Path(v.storage_key), doc.kind, role)
     rev = hashlib.sha256(json.dumps([doc.id, doc.kind, doc.name, doc.active, v.id, v.sha256, perm.revision,
                                      (doc.meta or {}).get("archived", False)], ensure_ascii=False).encode()).hexdigest()

@@ -31,12 +31,20 @@ def identity():
         for line in sec["body"].splitlines():
             if fact_review.SKIP.search(line) or material_selection.PLACEHOLDER.search(line):
                 continue
+            form_name = re.fullmatch(r"[-* ]*name on forms\s*[:：]\s*\*\*([^*]+)\*\*(?:\s+.*)?", line, re.I)
+            if form_name and form_name[1].strip() and line.count("**") == 2:
+                names.add(form_name[1].strip())
+                continue
             key, _, value = line.replace("**", "").lstrip("-* ").replace("\uff1a", ":").partition(":")
             key, value = key.casefold().strip(), value.strip()
             if value and re.fullmatch(r"(?:full )?name|nom(?: complet)?|\u59d3\u540d", key):
                 names.add(value)
             if value and re.fullmatch(r"contact|e-?mail|courriel|(?:t[eé]l[eé])?phone|\u90ae\u7bb1|"
                                       r"\u7535\u8bdd|\u8054\u7cfb\u65b9\u5f0f", key):
+                if re.fullmatch(r"e-?mail|courriel|\u90ae\u7bb1", key):
+                    address = re.fullmatch(r"([^\s@]+@[^\s@]+)\s+\(.*\)", value)
+                    if address:
+                        value = address[1]
                 contacts.append(value)
     return {"name": next(iter(names)) if len(names) == 1 else "", "contact": " · ".join(dict.fromkeys(contacts))}
 

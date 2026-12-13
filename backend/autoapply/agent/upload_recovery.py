@@ -1,25 +1,61 @@
-"""Browser validation around a single file chooser."""
+"""Browser dialogs during application runs and uploads."""
 import re
 
 
-def listen(page, messages):
-    def record(kind, message):
-        messages.append((kind, message[:500]))
+class Dialogs:
+    """Route each dialog once, across all tabs controlled by the agent."""
+    def __init__(self):
+        self.queue = []
+        self.clean = lambda text: text
+        self.listeners = {}
+        self.uploads = {}
 
-    if hasattr(page, "listen_upload_dialog"):
-        return page.listen_upload_dialog(record)
-    if not hasattr(page, "on"):
-        return lambda: None
+    def watch(self, page):
+        if id(page) in self.listeners:
+            return
+        def record(kind, message):
+            if getattr(page, "_verification_private", False) or getattr(page, "_person_controls", False):
+                return False
+            active = self.uploads.get(id(page))
+            if active is None:
+                self.queue.append((kind, message))
+            else:
+                active.append((kind, self.clean(message)[:500]))
+            return True
 
-    def opened(dialog):
-        record(dialog.type, dialog.message)
-        if dialog.type == "alert":
-            dialog.accept()
+        if hasattr(page, "listen_upload_dialog"):
+            stop = page.listen_upload_dialog(record)
+        elif hasattr(page, "on"):
+            def opened(dialog):
+                if record(dialog.type, dialog.message):
+                    dialog.accept() if dialog.type == "alert" else dialog.dismiss()
+            page.on("dialog", opened)
+            stop = lambda: page.remove_listener("dialog", opened)
         else:
-            dialog.dismiss()
+            return
+        self.listeners[id(page)] = stop
 
-    page.on("dialog", opened)
-    return lambda: page.remove_listener("dialog", opened)
+    def check(self):
+        if self.queue:
+            kind, message = self.queue.pop(0)
+            message = self.clean(message)[:500]
+            raise ValueError(f"Site {kind}: {message}. Check the form before continuing. Do not repeat submission.")
+
+    def close(self):
+        for stop in self.listeners.values():
+            stop()
+        self.listeners.clear()
+
+
+def listen(page, messages, dialogs=None):
+    if dialogs is None:
+        dialogs = Dialogs()
+        stop = dialogs.close
+    else:
+        stop = lambda: dialogs.uploads.pop(id(page), None)
+    dialogs.watch(page)
+    dialogs.uploads[id(page)] = messages
+    return stop
 
 
 def attachment_state(page, *, start=False):
@@ -41,8 +77,14 @@ def attachment_state(page, *, start=False):
     return state if isinstance(state, dict) and "occupied" in state else None
 
 
+def upload_errors(messages):
+    # An informational alert does not prove the site accepted the file. Still verify its row.
+    return [(kind, text) for kind, text in messages
+            if kind != "alert" or text.strip().casefold() != "your file has been successfully attached."]
+
+
 def name_limit(messages, state, previous):
-    errors = list(messages)
+    errors = upload_errors(messages)
     if state and state["error"] and state["error"] != (previous or {}).get("error"):
         errors.append(("alert", state["error"]))
     if not errors:

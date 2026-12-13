@@ -465,7 +465,7 @@ def idle(page: Any, seconds: float) -> None:
 @contextmanager
 def open_page(tenant_key: str | None = None, *, headless: bool = True, downloads: Path | None = None,
               url: str = "", operation: str = "apply", backend: str | None = None,
-              native_profile_only: bool = False) -> Iterator[Page]:
+              native_profile_only: bool = False, background_only: bool = False) -> Iterator[Page]:
     """Yield a page in a fresh context, restoring the tenant's saved session if any.
 
     headless=False asks for a window a person can see and use. Where there is a screen that is a browser window on
@@ -475,6 +475,8 @@ def open_page(tenant_key: str | None = None, *, headless: bool = True, downloads
     from . import browser_policy, db, net, remote
     import logging
 
+    if background_only:
+        headless = True
     for_person = not headless          # as asked for, before a site that refuses the hidden window changes it
 
     selected = browser_policy.select(tenant_key, url, operation, backend)
@@ -483,7 +485,7 @@ def open_page(tenant_key: str | None = None, *, headless: bool = True, downloads
     logging.getLogger("autoapply.browser").info("Browser backend %s (%s)", selected.backend, selected.reason)
     from . import sites
 
-    if headless and tenant_key and sites.fact(sites.account(tenant_key), "needs_window"):
+    if headless and not background_only and tenant_key and sites.fact(sites.account(tenant_key), "needs_window"):
         headless = False
     if selected.backend == "nodriver":
         from . import nodriver_backend
@@ -493,7 +495,7 @@ def open_page(tenant_key: str | None = None, *, headless: bool = True, downloads
         # university portal's firewall did, for every scan. So a sign-in made in a window is used in a window; where
         # nobody has to look, the window simply opens and closes by itself (on a server: on the virtual screen).
         # (AUTOAPPLY_ORDINARY_HIDDEN=1 keeps it hidden - for the tests, which open hundreds.)
-        if not os.environ.get("AUTOAPPLY_ORDINARY_HIDDEN"):
+        if not background_only and not os.environ.get("AUTOAPPLY_ORDINARY_HIDDEN"):
             headless = False
 
         executable = db.get_setting("browser.executable") or find_chrome()

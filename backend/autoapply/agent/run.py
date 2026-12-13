@@ -185,7 +185,8 @@ def approval_instructions(approved):
             "In prepare mode report ready with all answers and files once complete, even for a rewritten resume. "
             + ("The applicant subsequently approved this record. That resolves an earlier instruction to "
                "wait before sending. Do not turn this authorization into a form question. "
-               "Report material changes or later instructions from the applicant." if approved else ""))
+               "Call check_submission first with every answer in the approved order and its exact label. "
+               "Preserve punctuation and full text. Report material changes or later instructions from the applicant." if approved else ""))
 
 
 class Desk:
@@ -350,6 +351,9 @@ class Desk:
         if len(stored) >= 6:
             self.hidden.add(stored)
 
+        if getattr(self.hands, "dialogs", None):
+            self.hands.dialogs.clean = self._clean
+
         def check_action(name):
             if self.check_access:
                 self.check_access()
@@ -367,6 +371,9 @@ class Desk:
             def run(**kw: Any) -> Any:
                 if getattr(self.hands.page, "_verification_private", False) and t.name not in ("log", "report"):
                     raise ValueError("Verification incomplete. Stop and report without another action.")
+                dialogs = getattr(self.hands, "dialogs", None)
+                if dialogs and t.name not in ("log", "report", "done"):
+                    dialogs.check()
                 if self.mode == "verify" and t.name not in ("read", "look", "controls", "log", "report", "wait", "tabs", "mail", "scroll"):
                     raise ValueError("Verification is read-only. Report the available evidence.")
                 if t.name in ("click", "press", "type", "choose", "upload", "script", "goto", "type_password", "back",
@@ -412,6 +419,8 @@ class Desk:
                     kw["actions"] = checked(kw.get("actions"))
                 try:
                     out = self.clean(self._picture(lambda: t.fn(**kw)) if t.name == "look" else t.fn(**kw))
+                    if dialogs and t.name not in ("report", "done"):
+                        dialogs.check()
                     return out if t.name in ("report", "done") else self._with_words(out)
                 except Exception as e:  # noqa: BLE001 - told to the agent as it is, without what is hidden
                     if any(pw in str(e) for pw in self.hidden):
@@ -428,7 +437,7 @@ class Desk:
             self.write("log", text="(the conversation grew long" + (f", about {int(n):,} tokens" if n else "") + ": the model's program summarized its older part here. "
                                    "What the run was told at its start is unchanged; what pages showed earlier may need to be looked at again.)")
             return
-        if step.get("tool") in ("mail", "sign_in_by_hand", "ask_code"):      # (what these answer is a code, or a mail)
+        if step.get("tool") in ("mail", "sign_in_by_hand", "ask_code", "check_submission"):      # (what these answer is a code, or a mail)
             self.write("tool", tool=step.get("tool"), ok=step.get("ok"), ms=step.get("ms"))
             return
         inp = {k: (v if len(str(v)) < 300 else str(v)[:300] + "…") for k, v in (step.get("input") or {}).items()}
@@ -449,12 +458,32 @@ class Desk:
                 return False
         return True
 
+    def check_submission(self, answers, files):
+        """Read-only comparison before requesting the one allowed submission."""
+        from .. import delivery_review
+
+        if not self.manifest_id or self.mode != "send" or self.send_requested:
+            raise delivery_review.Conflict("approval_required")
+        try:
+            delivery_review.compare_submission(self.manifest_id, answers, files)
+        except delivery_review.Conflict as exc:
+            detail = getattr(exc, "mismatch", None)
+            if not detail:
+                raise
+            self.write("review_difference", **detail)
+            raise ValueError(f"Answer {detail['position']} differs ({detail['part']}). "
+                             f"Expected {detail['expected_count']} answers, got {detail['actual_count']}. "
+                             "Check the site against the approved record. Use the original order and labels. "
+                             "If the form itself differs, stop for review.") from exc
+        return "Report matches the record. Check the actual page before requesting submission."
+
     def sending(self, button: str = "", answers: list[dict] | None = None, files: list[dict] | None = None) -> str:
         """Called immediately before the press that sends the application. If the run is cut off after this and
         before its report, the application may be out: the program then finds that out before anything is pressed
         again (work.py)."""
         if self.send_requested:
             raise ValueError("The submission was already requested. Stop and verify its outcome.")
+        from .. import delivery_review
         self.send_requested = True
         if getattr(self, "supplements", None) or not self._attachments_ready():
             return "Missing documents. Stop for the applicant without sending."
@@ -479,8 +508,6 @@ class Desk:
                     if isinstance(record, dict) and approval.content_digest(uploaded) != record["output"]:
                         raise ValueError("The merged attachment was rebuilt. Upload the current copy.")
             if self.before_send:
-                from .. import delivery_review
-
                 if self.asked or self.mailed or self.email_delivery or answers is None or files is None:
                     raise delivery_review.Conflict("approval_required")
                 if any(pw in json.dumps(answers, ensure_ascii=False) for pw in self.hidden):
@@ -496,9 +523,9 @@ class Desk:
                     self.reported = prior
             else:
                 approval.reserve(work._initial_draft.get(), self.hands.uploaded, preflight=self.hands.page)
-        except ValueError:
+        except (ValueError, delivery_review.Conflict) as exc:
             self.send_blocked = True
-            self.write("submission_diagnostic", state="local_block")
+            self.write("submission_diagnostic", state="local_block", **getattr(exc, "mismatch", {}))
             raise
         self.sending_started = True
         self.heard_at_send = self.heard
@@ -526,8 +553,13 @@ class Desk:
             return "Missing documents. Stop without handing over."
         start = time.monotonic()
         try:
+            if getattr(getattr(self.hands.page, "context", None), "_background_only", False):
+                self._stops_for("window", "The applicant needs to open the window for the final step.")
+                return "Background run. Report needs_you and stop without opening a window."
+            self.hands.page._person_controls = True
             return self._hand_window(minutes)
         finally:
+            self.hands.page._person_controls = False
             self.human_seconds += time.monotonic() - start
 
     def _hand_window(self, minutes: float) -> str:
@@ -1410,7 +1442,7 @@ class Desk:
                 return f"Nothing was asked of the applicant: the page went on by itself within a few seconds. The window is on {at} now. Look at it and go on."
             self._idle(0.5)
         self.write("needs_applicant", need="window" if window else "confirm", why=why, url=self.hands.page.url)
-        if window and not browser.in_use()[1]:
+        if window and (getattr(getattr(self.hands.page, "context", None), "_background_only", False) or not browser.in_use()[1]):
             self._stops_for("window", why)
             return ("The applicant cannot see this window: it is hidden. This run is over: call report with outcome needs_you. When they are ready, the application is "
                     "taken up again in a window they can see; get back to this point and call wait_for_applicant again.")
@@ -1420,7 +1452,13 @@ class Desk:
         if window:
             browser.show_window(self.hands.page)      # (opened out of the way: what they are asked to do is in it)
         todo = self.card("confirm", why, {"window": bool(window)})
-        got = self._wait_for_card(todo, left=lambda: self._place_now() != was)
+        if window:
+            self.hands.page._person_controls = True
+        try:
+            got = self._wait_for_card(todo, left=lambda: self._place_now() != was)
+        finally:
+            if window:
+                self.hands.page._person_controls = False
         if got is not None and got.get("went_on"):
             self._close_card(todo)      # (they did it; the card has nothing left to ask)
             self.write("applicant_done", went_on=True)
@@ -1569,6 +1607,11 @@ class Desk:
 
         return [
             llm.Tool("log", "Write a line in this application's journal: a milestone, what you worked around.", spec(["text"], text=s), self.log),
+            *([llm.Tool("check_submission", "Before sending, compare the answers and attachment slots read from the page to the approved record in its exact order. "
+                       "No click or reservation. Correct transcription mistakes only. Stop on real changes.",
+                       spec(["answers", "files"], answers={"type": "array", "items": answer},
+                            files={"type": "array", "items": gave}), self.check_submission)]
+              if self.mode == "send" and self.manifest_id else []),
             llm.Tool("sending", "Call immediately before the one click that sends the application. Give the final answers and uploaded files, "
                                 "in review order, as in report. Omit credentials. Verify selected uploads on the final page. Reuse an existing attachment only after a verified readback. If this fails, stop without pressing.",
                      spec(["answers", "files"], button=s, answers={"type": "array", "items": answer}, files={"type": "array", "items": gave}), self.sending),
@@ -1718,10 +1761,26 @@ def journal_text(folder: Path) -> str:
     return "\n".join(out)
 
 
+def _watch_dialogs(fn):
+    from functools import wraps
+    from .upload_recovery import Dialogs
+
+    @wraps(fn)
+    def watched(page, *args, **kwargs):
+        dialogs = Dialogs()
+        try:
+            dialogs.watch(page)
+            return fn(page, *args, **kwargs, _dialogs=dialogs)
+        finally:
+            dialogs.close()
+    return watched
+
+
+@_watch_dialogs
 def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder: Path, *, mode: str = "prepare", answers: dict[str, str] | None = None,
           job_id: int | None = None, record: dict[str, Any] | None = None, budget: dict[str, float] | None = None, on_hand: Any = None, heard: int | None = None, on_checkpoint: Any = None, email_delivery: bool = False, card: Any = None,
           changed_browser: bool = False, mail_out: Any = None, manifest_id: int | None = None,
-          before_send: Any = None, check_access: Any = None) -> Result:      # noqa: PLR0913
+          before_send: Any = None, check_access: Any = None, _dialogs=None) -> Result:      # noqa: PLR0913
     """Run the agent on one application, on ``page``. Everything it leaves behind is in ``folder``."""
     from .. import agentbudget, sites
 
@@ -1736,6 +1795,7 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
         applicant = brief.applicant_on_file(job_id=job_id)
     site = brief.site_key(posting.url)
     hands = Hands(page, files=applicant.files, shots=folder / "shots")
+    hands.dialogs = _dialogs
     hands.manifest_id = manifest_id
     previous = getattr(page, "_review_uploads", None)
     if mode == "send" and previous:
