@@ -1207,7 +1207,7 @@
  "server.careers.failed": "failed",
  "server.careers.matched": "matching postings found",
  "server.careers.partial": "partially completed",
- "server.careers.pending": "Posting needs verification. Automatic applications are paused.",
+ "server.careers.pending": "Posting needs verification. Applying is not blocked.",
  "server.careers.restricted": "access restricted",
  "server.careers.succeeded": "completed",
  "server.careers.summary": "Preview {p2}. Read {p0} · Matched {p1}. See Sources.",

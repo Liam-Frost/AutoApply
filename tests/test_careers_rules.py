@@ -62,19 +62,39 @@ def test_frame_pagination_structure_and_loop_limit(app_env, monkeypatch):
     assert watch._sid(rows[0]["href"]) != watch._sid(rows[1]["href"])
 
 
+def fake_stream(body, status=200, calls=None):
+    import httpx
+    from contextlib import contextmanager
+
+    @contextmanager
+    def stream(method, url, **kw):
+        if calls is not None:
+            calls.append((method, url, kw))
+        yield httpx.Response(status, content=body)
+
+    return stream
+
+
 def test_sitemap_rejects_cross_site_and_expansion_has_separate_cache(app_env, monkeypatch):
     import httpx
     from unittest.mock import Mock
+    from autoapply.sources import public
 
     page = Mock()
     page.locator.return_value.count.return_value = 0
-    response = httpx.Response(200, text="""<urlset>
+    calls = []
+    monkeypatch.setattr(httpx, "stream", fake_stream(b"""<urlset>
       <url><loc>https://demo.test/jobs/42</loc></url>
-      <url><loc>https://other.test/jobs/1</loc></url></urlset>""")
-    get = Mock(return_value=response)
-    monkeypatch.setattr(httpx, "get", get)
-    assert watch._sitemap(page, "https://demo.test/jobs") == [{"href": "https://demo.test/jobs/42", "text": "42"}]
-    get.assert_called_once_with("https://demo.test/sitemap.xml", timeout=8, follow_redirects=False)
+      <url><loc>https://demo.test/jobs/43?utm_source=feed</loc></url>
+      <url><loc>https://demo.test/jobs/44;jsessionid=private</loc></url>
+      <url><loc>https://other.test/jobs/1</loc></url></urlset>""", calls=calls))
+    assert watch._sitemap(page, "https://demo.test/jobs") == [{"href": "https://demo.test/jobs/42", "text": "42"},
+                                                              {"href": "https://demo.test/jobs/43", "text": "43"}]
+    assert calls == [("GET", "https://demo.test/sitemap.xml", {"timeout": 8, "follow_redirects": False, "headers": public.UA})]
+    # A sitemap larger than the limit is not read at all.
+    monkeypatch.setattr(watch, "SITEMAP_BYTES", 100)
+    monkeypatch.setattr(httpx, "stream", fake_stream(b"<urlset>" + b"<url><loc>https://demo.test/jobs/42</loc></url>" * 10 + b"</urlset>"))
+    assert watch._sitemap(page, "https://demo.test/jobs") == []
     watch.db.set_setting("sources.search_terms", ["intern"])
     expand = Mock(return_value={"keywords": ["co-op", "https://other.test"]})
     monkeypatch.setattr(watch.llm, "json", expand)
@@ -101,18 +121,22 @@ def site(app_env, chromium, monkeypatch):
     pages = {}
 
     @contextmanager
-    def open_site(url):
+    def open_site(url, clues=None, *, blocked=None, **kw):
         context = chromium.new_context(service_workers="block")
 
         def respond(route):
             data = pages.get(route.request.url, 404)
-            if isinstance(data, int):
+            if data == "abort":
+                route.abort()
+            elif isinstance(data, int):
                 route.fulfill(status=data, content_type="text/html", body="Error")
             else:
                 route.fulfill(content_type="text/html", body=data)
 
         context.route("**/*", respond)
         page = context.new_page()
+        if blocked is not None:
+            page.on("requestfailed", lambda request: blocked.append(request.url))
         # All synthetic listings update synchronously. Only iframe navigations need to finish.
         page.wait_for_timeout = lambda _: page.wait_for_load_state("load")
         try:
@@ -122,6 +146,7 @@ def site(app_env, chromium, monkeypatch):
 
     monkeypatch.setattr(careers_readers, "public_page", open_site)
     monkeypatch.setattr(httpx, "get", lambda *a, **kw: httpx.Response(404))
+    monkeypatch.setattr(httpx, "stream", fake_stream(b"", 404))
     return pages, {"url": "https://demo.test/careers", "id": "demo", "name": "Demo"}
 
 
@@ -338,3 +363,94 @@ def test_category_or_conflicting_id_is_never_an_implicit_job_target(site, path, 
     with careers_readers.public_page(url) as page:
         page.goto(url)
         assert not watch._structured(page)
+
+
+def test_a_learned_shape_does_not_take_new_pages_of_the_site_for_postings(app_env, monkeypatch):
+    asked = []
+
+    def model(prompt, schema, **kw):
+        asked.append(prompt)
+        # Only the postings are postings; the site's own pages are not.
+        lines = prompt.split("Links:\n", 1)[1].splitlines()
+        return {"postings": [{"n": n, "title": line.split(". ", 1)[1].split(" [", 1)[0], "location": ""}
+                             for n, line in enumerate(lines) if "Intern" in line or "Co-op" in line]}
+
+    monkeypatch.setattr(watch.llm, "json", model)
+    site = "https://acme.test/careers/"
+    day1 = [{"href": site + "software-engineer-intern-2027", "text": "Software Engineer Intern"},
+            {"href": site + "data-analyst-co-op", "text": "Data Analyst Co-op"},
+            {"href": "https://acme.test/about", "text": "About"}]
+    assert [p["n"] for p in watch.pick(day1, "Acme", "acme")[0]] == [0, 1]
+    day2 = [day1[0],
+            {"href": site + "life-at-acme", "text": "Life at Acme"},
+            {"href": site + "benefits-and-perks", "text": "Benefits and perks"},
+            {"href": site + "hardware-intern-r12345", "text": "Hardware Intern"},
+            day1[2]]
+    picked, method = watch.pick(day2, "Acme", "acme")
+    # The posting taken before and the one with a posting number are taken by the rule; only the two new pages
+    # without a number are put to the model, which leaves them out.
+    assert [p["n"] for p in picked] == [0, 3] and method == "model"
+    assert len(asked) == 2 and "Life at Acme" in asked[1] and "Software Engineer Intern" not in asked[1]
+    # Its answer is remembered: the next scan asks nothing.
+    assert [p["n"] for p in watch.pick(day2, "Acme", "acme")[0]] == [0, 3] and len(asked) == 2
+
+
+def test_three_scans_with_rotating_numbered_postings_need_no_model(app_env, monkeypatch):
+    calls = []
+    monkeypatch.setattr(watch.llm, "json", lambda *a, **kw: calls.append(1) or {
+        "postings": [{"n": n, "title": "Intern", "location": ""} for n in range(2)]})
+    for scan in range(4):
+        links = [{"href": f"https://acme.test/careers/intern-jr{scan * 1000 + n}", "text": "Intern"} for n in range(2)]
+        links.append({"href": "https://acme.test/about", "text": "About"})
+        picked, method = watch.pick(links, "Acme", "acme.ids")
+        assert [p["n"] for p in picked] == [0, 1] and method == ("model" if scan == 0 else "rule")
+    assert len(calls) == 1
+
+
+def test_a_page_that_lost_its_scripts_is_never_an_empty_list(site, monkeypatch):
+    pages, employer = site
+    pages[employer["url"]] = '<main>No open positions</main><script src="/app.js"></script>'
+    pages["https://demo.test/app.js"] = "abort"
+    with pytest.raises(RuntimeError):
+        list(watch.scan(employer))
+    assert employer["unrecognized"] and employer["partial"]
+    pages[employer["url"]] = '<a href="/jobs/1">Intern</a><script src="/app.js"></script>'
+    monkeypatch.setattr(watch.llm, "json", lambda *a, **k: {"postings": [dict(n=0, title="Intern", location="")]})
+    row, = watch.scan(employer, lambda *_: False)
+    assert employer["partial"]
+
+
+def test_session_links_are_dropped_and_tracking_does_not_make_a_new_posting(site, monkeypatch):
+    pages, employer = site
+    monkeypatch.setattr(watch.llm, "json", lambda *a, **k: {"postings": [dict(n=0, title="Intern", location="")]})
+    stored = "https://demo.test/jobs/1?utm_source=board"
+    with watch.db.session() as s:      # (stored with its tracking parameter, as before)
+        s.add(watch.Job(source="page", source_id=watch._sid(stored), apply_url=stored, tenant="demo", jd_text="Text"))
+    pages[employer["url"]] = f'<a href="{stored}">Intern</a><a href="/jobs/2;jsessionid=abc">Intern</a><a href="/jobs/3?sid=abc">Intern</a>'
+    row, = watch.scan(employer, lambda *_: True)
+    assert (row["source_id"], row["apply_url"]) == (watch._sid(stored), stored)
+    pages[employer["url"]] = '<a href="/jobs/4?utm_campaign=a&amp;id=4">Intern</a>'
+    first, = watch.scan(employer, lambda *_: False)
+    pages[employer["url"]] = '<a href="/jobs/4?utm_campaign=b&amp;id=4">Intern</a>'
+    second, = watch.scan(employer, lambda *_: False)
+    assert first["source_id"] == second["source_id"] and first["apply_url"] == "https://demo.test/jobs/4?id=4"
+
+
+def test_sitemap_is_read_only_when_the_page_shows_no_postings_and_expired_postings_are_left_out(site, monkeypatch):
+    import httpx
+
+    pages, employer = site
+    calls = []
+    monkeypatch.setattr(httpx, "stream", fake_stream(b"<urlset><url><loc>https://demo.test/jobs/9</loc></url></urlset>", calls=calls))
+    monkeypatch.setattr(watch.llm, "json", lambda *a, **k: {"postings": [dict(n=0, title="Intern", location="")]})
+    pages[employer["url"]] = '<a href="/jobs/1">Intern</a>'
+    assert [r["apply_url"] for r in watch.scan(employer, lambda *_: False)] == ["https://demo.test/jobs/1"]
+    assert not calls
+    pages[employer["url"]] = """<main>Careers</main><script type="application/ld+json">[
+        {"@type":"JobPosting","title":"Old","url":"/jobs/5","validThrough":"2020-01-31"},
+        {"@type":"JobPosting","title":"Open","url":"/jobs/6","validThrough":"2999-01-31T00:00:00Z"}]</script>"""
+    assert [r["apply_url"] for r in watch.scan(employer, lambda *_: False)] == ["https://demo.test/jobs/6"]
+    assert not calls
+    pages[employer["url"]] = "<main>Careers</main>"
+    assert [r["apply_url"] for r in watch.scan(employer, lambda *_: False)] == ["https://demo.test/jobs/9"]
+    assert len(calls) == 1

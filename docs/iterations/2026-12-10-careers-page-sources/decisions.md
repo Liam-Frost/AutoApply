@@ -231,3 +231,23 @@
 - why: 大型公开招聘页的总数可能超过 80 轮能显示的数量。取代 D-20261213-careers-owner 中的滚动上限，保留归属条件。按首屏总数停止，最多 320 轮，只提取新增链接的卡片。跳过字体、图像和音视频，仅在已授权静态资源传输中断时补试一次。可见空结果和列表总数矛盾时不得当作空列表。
 - rejected: 不限制循环会在滚动异常时持续占用浏览器。对拒绝响应反复加载或直接访问内部接口会超出访问约定。
 - paths: backend/autoapply/sources/careers_readers.py
+
+### D-20261213-careers-hints 待确认、疑似重复和来源停用是拦截申请，还是只作提示？
+- tier: C
+- decided_by: human
+- reviewed: true
+- status: active
+- why: 负责人 2026-12-13 的话：“按你的建议改合同，前三道闸改成提示”。此前的长期规定：申请整个交给 agent，没有硬性理由不加闸；重复提交没关系，只有邮件申请要小心。
+- rejected: 保留三道拦截。独立审查发现它们没有非拦不可的理由，却带来出不去的待确认状态、空转的申请队列和升级后卡死的已批准申请。
+- paths: backend/autoapply/careers_review.py, backend/autoapply/careers.py, backend/autoapply/agent/work.py, backend/autoapply/agent/run.py, backend/autoapply/scoring.py, backend/autoapply/discover.py
+- decision: 岗位待确认、疑似重复且对方已有申请、来源或站点停用，这三种情况只在界面提示，不阻止评分、起草、排队、执行或发送，也不打断进行中的申请。无结论的核实保持原结论。待确认必须有出口。来源在草稿获批后改了申请入口时仍需重新批准，用户自己改入口不触发。提交结果不明只核实原提交，保持不变。本决定取代 D-20261212-careers-identity 中“暂停第二份自动申请”和 D-20261212-careers-closure 中“暂停自动申请，执行和发送前复核”两处。
+
+### D-20261213-careers-intake-assertion 受保护测试里检查旧拦截规则的断言怎么处理？
+- tier: C
+- decided_by: human
+- reviewed: true
+- status: active
+- why: 负责人 2026-12-13 的话：“同意改那条断言并删掉函数”。
+- rejected: 保留断言。它检查的是 D-20261213-careers-hints 已取代的规则，并迫使代码留着一个没有任何地方调用的函数。
+- paths: tests/test_intake.py, tests/test_careers_identity.py, backend/autoapply/careers.py, backend/autoapply/careers_review.py
+- decision: tests/test_intake.py 中“对方已有申请时第二条被拦”的断言改为“疑似重复仍记录在案，第二条既不合并也不待确认”，其余断言和四条原输入不变。删除 careers.blocked 和 careers_review.applied_peer。

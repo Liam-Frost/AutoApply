@@ -275,10 +275,9 @@ def _unconfirmed_attempt(app_id: int, attempt_id: int, title: str) -> dict:
 def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> dict[str, Any]:
     """Run the agent on the application for this posting, and settle what came of it. Returns the task's result.
     ``instructions``: what the applicant said when they asked for this application; kept for every run of it."""
-    from .. import browser, careers, careers_review, consents, delivery_review, material_inputs, material_plans
+    from .. import browser, careers_review, consents, delivery_review, material_inputs, material_plans
 
     with db.session() as s:
-        # Reserve the application and mark any possible peers in the same writer transaction.
         s.execute(text("BEGIN IMMEDIATE"))
         job = s.get(Job, job_id)
         if job is None or not job.apply_url:
@@ -288,18 +287,10 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
             return {"already_applied": True}
         if app and app.status == UNKNOWN and not careers_review.original_target(job):
             return {"status": UNKNOWN, "skipped": "original posting required for verification"}
-        if not (app and app.status == UNKNOWN) and careers_review.blocked(s, job):
-            if app is None and job.status == "queued":
-                job.status = "scored" if job.score is not None else "new"
-            return {"skipped": "posting needs verification"}
         if app is None:
             app = Application(job_id=job.id, status="recon", channel=job.channel)
             s.add(app)
             s.flush()
-            for jid in careers_review.possible(job):
-                peer = s.get(Job, jid)
-                if peer and not peer.career_pending:
-                    peer.career_pending = "duplicate"
         from .. import tasks as _tasks
 
         if app.status == "withdrawn" and not _tasks.running_by_hand():
@@ -337,6 +328,8 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
             try:
                 approved = delivery_review.require_approved(s, draft, task_payload.get("manifest_id"))
                 allowed_files = delivery_review.files(s, approved)
+                if job.career_pending == "target":
+                    job.career_pending = None      # approved again for the address the source gives now
             except delivery_review.Conflict as exc:
                 if task_payload.get("manifest_id"):
                     return {"skipped": exc.reason}
@@ -437,8 +430,6 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
             return {"id": oid, "sent": False, "why": "they have set that they look at a mail before it goes"}
         if not _mail.can_send():
             return {"id": oid, "sent": False, "why": "the program has not been allowed to send from their mailbox yet"}
-        if careers.blocked(job_id, posting.url):
-            return {"id": oid, "sent": False, "why": "posting needs verification"}
         try:
             outbox.send(oid, by="auto")
         except Exception as e:  # noqa: BLE001 - the mail is on record: the applicant can send it
@@ -1174,8 +1165,6 @@ def same_forms(only: int | None = None) -> list[int]:
                         continue
                     for left, right in ((a, b), (b, a)):
                         left.career_pairs = {**(left.career_pairs or {}), str(right.id): "possible"}
-                        if not left.career_pending:
-                            left.career_pending = "duplicate"
                     continue
                 keep, drop = (one, two) if rank(one) > rank(two) else (two, one)
                 if drop.status in SENT or drop.status == UNKNOWN:

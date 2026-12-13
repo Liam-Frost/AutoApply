@@ -573,6 +573,23 @@ def test_rate_limited_discovery_keeps_one_cancellable_batch(app_env, monkeypatch
         assert task.id == tid
         tasks.run_one(task)
     row = careers.listing()[0]
-    assert row["rediscover"]["status"] == ("failed" if next_step == "exhaust" else "succeeded")
-    assert len(row["sites"]) == (1 if next_step == "exhaust" else 2)
+    assert len(row["sites"]) == 2
+    assert row["preview"]["status"] == "queued"
+    if next_step == "recover":
+        assert row["rediscover"]["status"] == "succeeded" and row["sites"][1]["reason"] == "verified"
+        return
+    # the rate-limited board is kept and read again later on its own
+    with db.session() as s:
+        assert s.query(CareerBatch).filter_by(task_id=tid).one().status == "failed"
+        retry = s.query(CareerBatch).filter(CareerBatch.task_id != tid, CareerBatch.operation == "rediscover").one()
+        assert retry.site_id == row["sites"][1]["id"] and retry.status == "queued"
+        assert s.get(Task, retry.task_id).due_at.replace(tzinfo=timezone.utc) > now() + timedelta(minutes=29)
+        s.get(Task, retry.task_id).due_at = now() - timedelta(seconds=1)
+        retry_task = retry.task_id
+    assert row["sites"][1]["reason"] == "deferred" and not row["sites"][1]["active"]
+    starts = []
+    monkeypatch.setattr(careers, "inspect_site", lambda start, *a, **kw: starts.append(start) or [Candidate(url, "verified")])
+    assert careers.execute(retry_task)["status"] == "succeeded" and starts == [url]
+    row = careers.listing()[0]
+    assert [a["reason"] for a in row["sites"]] == ["configured", "verified"] and row["sites"][1]["active"]
     assert row["preview"]["status"] == "queued"

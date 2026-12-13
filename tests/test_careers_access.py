@@ -130,7 +130,6 @@ def test_oracle_static_resource_boundary(monkeypatch):
     for url in (static + "?token=private", static.replace("fa/", "other/"), static.replace("demo", ".."),
                 static.replace("oracle.com", "oracle.com.example.test"), static.replace("main.js", "api")):
         visit(url).abort.assert_called_once()
-    visit(static, oracle=False).abort.assert_called_once()
     visit(static, method="POST").abort.assert_called_once()
     visit(static, resource="document").abort.assert_called_once()
     get.assert_not_called()
@@ -139,6 +138,49 @@ def test_oracle_static_resource_boundary(monkeypatch):
     get.return_value = httpx.Response(302, headers={"location": HOME})
     visit(static).abort.assert_called_once()
     assert get.call_count == 2
+
+
+def test_other_sites_get_their_cdn_files_without_cookies_and_count_what_was_refused(monkeypatch):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from autoapply.sources import careers_readers as readers, public
+
+    cdn = "https://cdn.example.net/app/main.js"
+    page = Mock()
+    monkeypatch.setattr(readers.browser, "open_page", lambda *a, **kw: nullcontext(page))
+    get = Mock(return_value=httpx.Response(200, content=b"code", headers={
+        "content-type": "text/javascript", "set-cookie": "a=b", "access-control-allow-origin": "*"}))
+    monkeypatch.setattr(httpx, "get", get)
+    blocked = []
+
+    def visit(url, method="GET", resource="script"):
+        route = Mock()
+        route.request.url, route.request.method, route.request.resource_type = url, method, resource
+        route.request.headers = {"cookie": "local-only"}
+        page.context.route.call_args.args[1](route)
+        route.fetch.assert_not_called()
+        return route
+
+    with readers.public_page(HOME, blocked=blocked):
+        fetched = visit(cdn)
+        fetched.fulfill.assert_called_once()
+        assert fetched.fulfill.call_args.kwargs["headers"] == {"content-type": "text/javascript",
+                                                              "access-control-allow-origin": "*"}
+        get.assert_called_once_with(cdn, timeout=15, follow_redirects=False, headers=public.UA)
+        visit(cdn.replace("main.js", "style.css"), resource="stylesheet").fulfill.assert_called_once()
+        # Another site's data, a page of another site, a form sent anywhere, a file with a token: refused.
+        for url, method, resource in [("https://api.example.net/jobs", "GET", "fetch"),
+                                      ("https://api.example.net/jobs", "GET", "xhr"),
+                                      ("https://other.example.net/", "GET", "document"),
+                                      (HOME + "/search", "POST", "fetch"),
+                                      (cdn + "?token=private", "GET", "script")]:
+            visit(url, method, resource).abort.assert_called_once()
+        get.return_value = httpx.Response(404)
+        visit(cdn).abort.assert_called_once()
+    assert get.call_count == 3
+    # Every refused script, XHR or fetch is counted, so that the page is never read as a complete list.
+    assert blocked == ["https://api.example.net/jobs", "https://api.example.net/jobs", HOME + "/search",
+                       cdn + "?token=private", cdn]
 
 
 @pytest.mark.parametrize("mode", ["scroll", "timeout", "empty"])
@@ -495,32 +537,104 @@ def test_workday_department_needs_its_own_contact_and_independent_owner(mode):
     }
 
 
-def test_discovery_defers_all_boards_on_first_limit_even_after_restart(app_env, monkeypatch):
+@pytest.fixture
+def workday_clock(app_env, monkeypatch):
+    """Fresh pacing state for Workday and a clock that only moves when the program waits."""
+    from autoapply.sources import public
+
+    for attr in ("_last", "_refused", "_strikes", "_pace", "_rest", "_answered"):
+        monkeypatch.setattr(public, attr, {})
+    now = [1000.0]
+    monkeypatch.setattr("time.monotonic", lambda: now[0])
+    monkeypatch.setattr("time.sleep", lambda s: now.__setitem__(0, now[0] + s))
+    return now
+
+
+def answers(monkeypatch, reply):
+    """Every request of the program's HTTP clients goes to ``reply(url)``; returns the (time, url, user agent) sent."""
+    import time
+
+    sent = []
+
+    def request(client, method, url, **kw):
+        sent.append((time.monotonic(), str(url), client.headers.get("user-agent")))
+        response = reply(str(url))
+        response.request = httpx.Request(method, url)
+        return response
+
+    monkeypatch.setattr(httpx.Client, "request", request)
+    return sent
+
+
+def test_discovery_waits_out_a_short_limit_and_asks_once_more(workday_clock, monkeypatch):
+    from autoapply.sources import public
+
+    replies = iter([httpx.Response(429, headers={"Retry-After": "5"}),
+                    httpx.Response(200, text='<meta property="og:site_name" content="Demo">')])
+    sent = answers(monkeypatch, lambda url: next(replies))
+    hit, = inspect_site("https://demo.wd3.myworkdayjobs.com/Staff", "Demo")
+    assert hit.reason != "restricted" and not hit.retry_after
+    assert len(sent) == 2 and sent[1][0] - sent[0][0] >= 5
+    assert {agent for *_, agent in sent} == {public.UA["User-Agent"]}
+    assert not public._kept("myworkdayjobs.com") and not public._probe_kept("myworkdayjobs.com")
+
+
+def test_a_long_discovery_limit_keeps_scans_and_the_browser_free(workday_clock, monkeypatch):
     from datetime import datetime, timedelta, timezone
     from email.utils import format_datetime
     from unittest.mock import Mock
     from autoapply.sources import public
 
-    for attr in ("_last", "_refused", "_strikes", "_pace", "_rest", "_answered"):
-        monkeypatch.setattr(public, attr, {})
-    calls = []
     until = format_datetime(datetime.now(timezone.utc) + timedelta(hours=2), usegmt=True)
-
-    def limit(client, method, url):
-        calls.append(url)
-        return httpx.Response(429, headers={"Retry-After": until}, request=httpx.Request(method, url))
-
-    monkeypatch.setattr(httpx.Client, "request", limit)
+    sent = answers(monkeypatch, lambda url: httpx.Response(429, headers={"Retry-After": until})
+                   if "/wday/" not in url else httpx.Response(200, json={"jobPostings": []}))
     for tenant in ("demo", "second"):
         hit, = inspect_site(f"https://{tenant}.wd3.myworkdayjobs.com/Staff", "Demo")
-        assert hit.reason == "restricted" and 7180 < hit.retry_after <= 7200
-        for attr in ("_last", "_strikes", "_pace", "_rest"):
-            getattr(public, attr).clear()
-    assert len(calls) == 1
+        assert hit.reason == "restricted" and 7100 < hit.retry_after <= 7200
+    # Asked once: the other tenant waits as long as the site asked, without a request of its own.
+    assert len(sent) == 1
+    assert public._kept("myworkdayjobs.com") == public._kept("myworkdayjobs.com", page=True) == 0
+    # The regular scan of a board already followed is not stopped by it ...
+    assert list(public.workday("third.wd5.myworkdayjobs.com", "third", "External")) == []
+    assert sent[-1][1] == "https://third.wd5.myworkdayjobs.com/wday/cxs/third/External/jobs"
+    # ... and neither is reading a board in the browser.
     page = Mock()
+    page.goto.return_value = Mock(status=200)
+    page.title.return_value = "Careers"
+    page.inner_text.return_value = "Jobs"
+    page.evaluate.return_value = {"status": 200, "json": {"jobPostings": []}}
+    assert list(public.workday_in_page(page, "third.wd5.myworkdayjobs.com", "third", "External")) == []
+    page.goto.assert_called_once()
+
+
+def test_a_limit_without_retry_after_rests_discovery_briefly_and_longer_each_time(workday_clock, monkeypatch):
+    from autoapply.sources import public
+
+    sent = answers(monkeypatch, lambda url: httpx.Response(429))
+    hit, = inspect_site("https://demo.wd3.myworkdayjobs.com/Staff", "Demo")
+    # 30 s are waited out and the page asked once more; then 60 s, longer than a discovery waits.
+    assert len(sent) == 2 and sent[1][0] - sent[0][0] >= 29
+    assert hit.reason == "restricted" and hit.retry_after == 60
+    assert not public._kept("myworkdayjobs.com")
+
+
+def test_trial_reads_and_rechecks_keep_their_limit_apart_but_scans_keep_theirs(workday_clock, monkeypatch):
+    from autoapply.sources import public
+
+    answers(monkeypatch, lambda url: httpx.Response(429, headers={"Retry-After": "600"}))
+    entry = {"kind": "workday", "name": "Demo", "preview_only": True,
+             "ref": {"host": "demo.wd3.myworkdayjobs.com", "tenant": "demo", "site": "Staff"}}
     with pytest.raises(public.Resting):
-        list(public.workday_in_page(page, "second.wd3.myworkdayjobs.com", "second", "Staff"))
-    page.goto.assert_not_called()
+        list(employers.rows_for(entry, [], lambda *_: True))
+    assert not public.PROBING.get()
+    with httpx.Client() as client, pytest.raises(public.Resting):
+        public._send(client, "GET", "https://demo.wd3.myworkdayjobs.com/en-US/Staff/job/X_R1", probe=True)
+    assert not public._kept("myworkdayjobs.com") and 500 < public._probe_kept("myworkdayjobs.com") <= 600
+    # The regular scan is as before: a long limit rests the service for the scans, at least half an hour.
+    entry.pop("preview_only")
+    with pytest.raises(public.Resting):
+        list(employers.rows_for(entry, [], lambda *_: True))
+    assert public._kept("myworkdayjobs.com") >= 1790
 
 
 @pytest.mark.parametrize("landing", [True, False])
@@ -610,4 +724,133 @@ def test_discovery_never_retries_a_rate_limited_challenge(app_env, monkeypatch):
         429, html="Verify you are human"))
     hit, = inspect_site("https://demo.wd3.myworkdayjobs.com/Staff", "Demo")
     assert hit.reason == "restricted" and not hit.retry_after
-    assert public._kept("myworkdayjobs.com", page=True) > public.REFUSED_FOR - 10
+    # Discovery leaves the service alone; the regular scans and the browser keep their own record.
+    assert public._probe_kept("myworkdayjobs.com") > public.REFUSED_FOR - 10
+    assert not public._kept("myworkdayjobs.com") and not public._refused
+
+
+ORACLE = "https://demo.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/DEMO/"
+
+
+def oracle_page(monkeypatch, listings, body):
+    """A stand-in Oracle board: ``listings`` are the links each look at the list returns."""
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from autoapply.sources import careers_readers as readers
+
+    page = Mock()
+    page.url = ORACLE + "jobs"
+    monkeypatch.setattr(readers, "public_page", lambda *a, **kw: nullcontext(page))
+    page.get_by_role.return_value.count.return_value = 0
+    page.locator.return_value.inner_text.return_value = body
+    asked = []
+    rounds = iter(listings)
+
+    def evaluate(script, arg=None):
+        if "find(a => a.href === href)" in script:
+            asked.append(("open", arg))
+            page.url = arg
+            return None
+        asked.append(("list", list(arg)))
+        return next(rounds, [])
+
+    page.evaluate.side_effect = evaluate
+    tab = page.context.new_page.return_value
+    tab.goto.side_effect = lambda url, **kw: (setattr(tab, "url", url), Mock(ok=True))[1]
+    tab.locator.return_value.first.inner_text.return_value = "Text"
+    return page, asked
+
+
+def test_oracle_skips_stored_descriptions_and_reads_few_new_ones_per_scan(monkeypatch):
+    from autoapply.sources import careers_readers as readers
+
+    links = [dict(url=ORACLE + f"job/{n}", title="Intern", location="Remote") for n in range(6)]
+    page, _ = oracle_page(monkeypatch, [links], "Job search results 6")
+    monkeypatch.setattr(readers, "_ORACLE_MAX_NEW", 3)
+    e = {"name": "Demo", "url": ORACLE + "jobs", **employers.detect(ORACLE)}
+    tenant = e["ref"]["host"] + "/DEMO"
+    rows = list(readers.oracle(e, lambda *_: True, known={tenant + ":0"}))
+    assert [r["source_id"] for r in rows] == [f"{tenant}:{n}" for n in range(6)]
+    assert "jd_text" not in rows[0]          # (stored with its description: only still listed)
+    assert [r["jd_text"] for r in rows[1:]] == ["Text"] * 3 + [""] * 2
+    assert page.context.new_page.call_count == 3 and e["partial"]
+
+
+def test_oracle_list_without_a_total_ends_partial_and_looks_again_at_untitled_tiles(monkeypatch):
+    from autoapply.sources import careers_readers as readers
+
+    a, b = (dict(url=ORACLE + f"job/{n}", title="Intern", location="Remote") for n in (1, 2))
+    page, asked = oracle_page(monkeypatch, [[a, dict(b, title="")], [dict(b)]], "Jobs")
+    calls = []
+
+    def grown(script, arg, timeout):
+        calls.append(list(arg))
+        if len(calls) > 1:
+            raise TimeoutError()
+
+    page.wait_for_function.side_effect = grown
+    e = {"name": "Demo", "url": ORACLE + "jobs", **employers.detect(ORACLE)}
+    rows = list(readers.oracle(e, lambda *_: False))
+    assert [r["apply_url"] for r in rows] == [a["url"], b["url"]]
+    # The untitled tile was looked at again (not taken as done) - but waited for.
+    assert [arg for kind, arg in asked if kind == "list"] == [[], [a["url"]]]
+    assert calls[0] == [a["url"], b["url"]]
+    # No total and nothing more after a scroll: the end cannot be told from a stall.
+    assert e["partial"]
+
+
+def test_oracle_a_failed_return_to_the_list_stops_previews_without_failing_the_read(monkeypatch):
+    from autoapply.sources import careers_readers as readers
+
+    links = [dict(url=ORACLE + f"job/{n}", title="Intern", location="Remote", tile=True) for n in range(2)]
+    page, asked = oracle_page(monkeypatch, [links], "Job search results 2")
+    page.go_back.side_effect = readers.BrowserError("closed")
+    e = {"name": "Demo", "url": ORACLE + "jobs", **employers.detect(ORACLE)}
+    rows = list(readers.oracle(e, lambda *_: True))
+    assert len(rows) == 2 and e["partial"]
+    assert [arg for kind, arg in asked if kind == "open"] == [links[0]["url"]]
+
+
+def test_eightfold_paces_skips_a_bad_row_and_follows_a_redirect_on_the_same_site(monkeypatch):
+    from autoapply.sources import careers_readers as readers
+
+    root = "https://demo.eightfold.ai"
+    rows = [{"id": 1, "displayJobId": "R1", "name": "Intern", "positionUrl": "/careers/job/1"},
+            {"name": "No number", "positionUrl": "/careers/job/2"},
+            {"id": 3, "name": "Elsewhere", "positionUrl": "https://other.test/careers/job/3"},
+            {"id": 4, "name": "No address"}]
+
+    def answer(request):
+        if request.url.path == "/careers" and not request.url.query:
+            return httpx.Response(302, headers={"location": root + "/careers?start=0"})
+        if request.url.path == "/careers":
+            return httpx.Response(200, text='<script>var c = {"domain": "demo.com"}</script>')
+        if request.url.path == "/api/pcsx/search":
+            start = int(request.url.params["start"])
+            return httpx.Response(200, json={"data": {"count": 5, "positions": rows if start == 0 else [
+                {"id": 5, "name": "Later", "positionUrl": "/careers/job/5"}]}})
+        return httpx.Response(200, json={"data": {"jobDescription": "<p>Text</p>"}})
+
+    client = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(answer), **kw))
+    slept = []
+    monkeypatch.setattr(readers.time, "sleep", slept.append)
+    e = {"kind": "eightfold", "name": "Demo", "url": root + "/careers", "ref": {"host": "demo.eightfold.ai"}}
+    got = list(readers.eightfold(e, ["intern"], lambda *_: True))
+    assert [(r["source_id"], r["jd_text"]) for r in got] == [("demo.eightfold.ai:R1", "Text"), ("demo.eightfold.ai:5", "Text")]
+    assert e["partial"] and slept == [0.4, 1, 0.4]
+
+
+@pytest.mark.parametrize("url", ["http://jobs.example.com/careers", "https://jobs.example.com:8443/careers",
+                                 "https://Jobs.Example.com/careers", "jobs.example.com/careers"])
+def test_adding_an_employer_accepts_the_addresses_it_accepted_before(url):
+    row = employers._new([], "Demo", url, True)
+    assert row["kind"] == "page" and row["url"].endswith("/careers")
+    # The program opens such an address by itself only when it is a plain public HTTPS one (else: "confirm").
+    from autoapply.sources.careers_access import _public_link
+    assert bool(_public_link("", row["url"])) == (url in ("https://Jobs.Example.com/careers", "jobs.example.com/careers"))
+
+
+def test_adding_an_employer_still_needs_a_host():
+    with pytest.raises(ValueError):
+        employers._new([], "Demo", "https://", True)

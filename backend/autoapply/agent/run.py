@@ -197,7 +197,6 @@ class Desk:
     def __init__(self, folder: Path, hands: Hands, *, site: str, mode: str, login: str = "", answers: dict[str, str] | None = None, job_id: int | None = None,
                  home: str = "", on_hand: Any = None, heard: int | None = None) -> None:
         self.folder, self.hands, self.site, self.mode, self.login, self.job_id = folder, hands, site, mode, login, job_id
-        self.target = None
         self.manifest_id = getattr(hands, "manifest_id", None)
         if self.hands is not None:
             self.hands.job_id = job_id
@@ -347,9 +346,6 @@ class Desk:
             self.hidden.add(stored)
 
         def check_action(name):
-            from .. import careers
-            if self.job_id and self.mode != "verify" and careers.blocked(self.job_id, self.target):
-                raise RuntimeError("Posting needs verification. Stop without sending.")
             if self.check_access:
                 self.check_access()
             if self.send_requested and self.before_send:
@@ -446,9 +442,6 @@ class Desk:
             return "The required cover letter is pending. Do not submit."
         if self.mode in ("prepare", "hand_over", "verify"):
             return "This run does not send the application (see Mode). Do not press it."
-        from .. import careers
-        if self.job_id and careers.blocked(self.job_id, self.target):
-            return "Posting needs verification. Do not press it."
         from . import approval, work
 
         if self.asked and not self.before_send:
@@ -864,9 +857,6 @@ class Desk:
         unknown = [f for f in files if f not in self.hands.files]
         if unknown:
             raise ValueError(f"not among the files: {', '.join(repr(f) for f in unknown)} (there are: {', '.join(repr(f) for f in self.hands.files) or 'none'})")
-        from .. import careers
-        if self.job_id and careers.blocked(self.job_id, self.target):
-            return "Posting needs verification. Do not send mail."
         for file in files:
             self.check_attachment(file)
         got = self.mail_out(str(to), str(cc), str(subject), str(body), {f: self.hands.files[f] for f in files})
@@ -1630,7 +1620,6 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
     desk = Desk(folder, hands, site=site, mode=mode, login=applicant.login, answers=answers, job_id=job_id, home=_urlparse(posting.url).hostname or "", on_hand=on_hand, heard=heard)
     hands.check_attachment = desk.check_attachment
     desk.on_checkpoint = on_checkpoint
-    desk.target = posting.url
     desk.before_send, desk.check_access = before_send, check_access
     desk.card, desk.changed_browser, desk.mail_out = card, changed_browser, mail_out
     desk.email_delivery = email_delivery

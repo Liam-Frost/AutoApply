@@ -109,7 +109,7 @@ def change(emp, body, *, remove=False):
             # Legacy jobs predate follow generations. Do not reactivate their queued work on deletion.
             from . import discover
             for site in f.sites:
-                if site["reason"] in ("confirm", "rejected"):
+                if site["reason"] in ("confirm", "rejected", "deferred"):
                     continue
                 entry = _entry(e, site)
                 src, scope = employers.source_of(entry)
@@ -168,7 +168,7 @@ def site_change(emp, site_id, body):
             a["enabled"] = body["decision"] == "confirm"
             a["reason"] = "confirmed" if a["enabled"] else "rejected"
         else:
-            if a["reason"] in ("confirm", "rejected"):
+            if a["reason"] in ("confirm", "rejected", "deferred"):
                 raise Conflict(409)
             a["enabled"] = body["enabled"]
         f.sites = sites
@@ -315,14 +315,19 @@ def history(emp, site_id=None, batch_id=None, cursor=None):
 def _merge(f, found):
     sites = {a["id"]: a for a in f.sites}
     for hit in found:
-        if hit.reason not in ("verified", "confirm"):
+        deferred = hit.reason == "restricted" and hit.retry_after > 0
+        if hit.reason not in ("verified", "confirm") and not deferred:
             continue
         target = _public_link("", hit.url)
         if not target:
             continue
-        a = _site(target, hit.reason, hit.info or employers.detect(target))
+        info = hit.info or employers.detect(target)
+        if deferred and info["kind"] == "page":
+            continue      # only a known board is retried on its own; the employer's page is the whole rediscovery
+        a = _site(target, "deferred" if deferred else hit.reason, info)
         previous = sites.get(a["id"])
-        if not previous or (previous["reason"] == "confirm" and a["reason"] == "verified"):
+        if not previous or (previous["reason"] in ("confirm", "deferred") and a["reason"] == "verified") or (
+                previous["reason"] == "deferred" and a["reason"] == "confirm"):
             sites[a["id"]] = a
     if list(sites.values()) != f.sites:
         f.sites = list(sites.values())
@@ -330,10 +335,37 @@ def _merge(f, found):
     return False
 
 
+def _retry_deferred(s, f, found, current):
+    """A board that was rate limited is kept and read again later by itself, whatever else was verified."""
+    delays = {_public_link("", hit.url): hit.retry_after for hit in found}
+    live = {x.site_id for x in _batches(s, f).filter(CareerBatch.operation == "rediscover",
+                                                     CareerBatch.status.in_(("queued", "running")))}
+    for site in f.sites:
+        if site["reason"] != "deferred" or site["id"] in live or site["id"] == current.site_id:
+            continue
+        batch = _queue(s, f, "rediscover", f"deferred-{site['id']}-{current.id}", site["id"])
+        s.get(Task, batch.task_id).due_at = now() + timedelta(seconds=max(delays.get(site["url"]) or 0, 60))
+
+
 def _entry(e, site):
     return {**e, **{key: site[key] for key in ("url", "kind", "ref")}, "site_id": site["id"],
             "report_name": e["name"] if site["reason"] == "configured" else
             f"{e['name']} · {site['kind']} · {site['id'][:6]}"}
+
+
+def entries():
+    """Every watched site that can hold postings, paused or not. Read only: no lock, nothing initialized."""
+    with db.session() as s:
+        setting = s.get(Setting, "employers")
+        follows = {f.employer: f for f in s.query(CareerFollow)}
+        result = []
+        for e in (db._loads(setting.value) if setting else []) or []:
+            f = follows.get(e["id"])
+            for site in (f.sites if f else [e]):
+                if f and site["reason"] in ("confirm", "rejected", "deferred"):
+                    continue
+                result.append(_entry(e, site) if f else e)
+        return result
 
 
 def sources():
@@ -359,6 +391,24 @@ def sources():
         return result
 
 
+_SEASONS = {"spring": "spring", "summer": "summer", "fall": "fall", "autumn": "fall", "winter": "winter"}
+
+
+def terms_differ(a, b):
+    """Sources word one term differently ("Summer 2027", "2027", "May 2027 - Aug 2027"): only a year or a season
+    that both name and that disagree makes two terms different."""
+    if not a or not b:
+        return False
+    words = [re.findall(r"[a-z]+|\d{4}", t.casefold()) for t in (a, b)]
+    years = [{w for w in ws if w.isdigit()} for ws in words]
+    seasons = [{_SEASONS[w] for w in ws if w in _SEASONS} for ws in words]
+    if all(years) and years[0] != years[1]:
+        return True
+    if all(seasons) and seasons[0] != seasons[1]:
+        return True
+    return not any(years + seasons) and a.strip().casefold() != b.strip().casefold()
+
+
 def same_posting(a, b):
     from .careers_review import detail_key
 
@@ -369,7 +419,7 @@ def same_posting(a, b):
     if (not first or not second or "feed" in (a.source, b.source)) and (
             not (a.company or "").strip() or a.company.strip().casefold() != (b.company or "").strip().casefold()):
         return False
-    if a.term and b.term and a.term != b.term:
+    if terms_differ(a.term, b.term):
         return False
     if a.source == b.source and a.source not in ("page", "feed"):
         if not a.tenant or a.tenant != b.tenant:
@@ -385,30 +435,20 @@ def same_posting(a, b):
     return bool(key and key == detail_key(b.apply_url or ""))
 
 
-def blocked(job_id, target=None):
-    from . import careers_review
-    from .models import SENT, UNKNOWN
-
-    with db.session() as s:
-        job = s.get(Job, job_id)
-        return (not job or careers_review.blocked(s, job)
-                or bool(target and job.apply_url != target)
-                or bool(job.application and job.application.status in (*SENT, UNKNOWN, "withdrawn")))
-
-
 def observe(job, site, state, at):
-    """Only equally recent authoritative details can contradict one another."""
+    """Only equally recent authoritative details can contradict one another. ``unknown`` changes nothing."""
     evidence = dict(job.career_evidence or {})
     if at < evidence.get("at", ""):
         return
     if at != evidence.get("at"):
+        # A new round of details starts a new absence episode; a posting shown again after it closed stays known.
         evidence = {"origin": evidence.get("origin"), "target_hash": evidence.get("target_hash"),
-                    "at": at, "sites": {}, "verified": evidence.get("verified"),
-                    "prior_verified": evidence.get("verified")}
+                    "reappeared": evidence.get("reappeared"), "at": at, "sites": {},
+                    "verified": evidence.get("verified"), "prior_verified": evidence.get("verified")}
     evidence["sites"] = {**evidence["sites"], site: state}
     states = set(evidence["sites"].values())
     if {"open", "closed"} <= states:
-        if job.career_pending not in ("duplicate", "target"):
+        if job.career_pending != "target":
             job.career_pending = "conflict"
         job.online = evidence.get("previous", job.online)
         evidence["verified"] = evidence.get("prior_verified")
@@ -417,11 +457,15 @@ def observe(job, site, state, at):
         job.online = int("open" in states)
         if job.online and job.status == "offline":
             job.status = "scored" if job.score is not None else "new"
+        elif not job.online and job.application is None and job.status in ("new", "scored", "queued"):
+            job.status = "offline"
+        if job.online:
+            # An open page outweighs absence: the absence rule counts again from now.
+            evidence.pop("reappeared", None)
+            job.missed_since = None
         evidence["verified"] = at
-        if job.career_pending not in ("duplicate", "target") and "same" not in (job.career_pairs or {}).values():
+        if job.career_pending != "target":
             job.career_pending = None
-    elif not job.career_pending:
-        job.career_pending = "unavailable"
     job.career_evidence = evidence
 
 
@@ -535,13 +579,15 @@ def execute(task_id, *, attempt=0):
         op, bid = b.operation, b.id
         excluded = [a["url"] for a in f.sites if not a["enabled"]]
         entries = [_entry(e, a) for a in _active(f) if not b.site_id or a["id"] == b.site_id]
+        # A board that asked to be read later is rediscovered on its own, from its own address.
+        start = next((a["url"] for a in f.sites if a["id"] == b.site_id), e["url"]) if op == "rediscover" else None
         probe_failure = task.payload.get("probe_failure")
     results = []
     found = []
     if op == "rediscover":
         try:
             from .sources.careers_readers import rendered_links
-            found = inspect_site(e["url"], e["name"], rendered=rendered_links, excluded=excluded)
+            found = inspect_site(start, e["name"], rendered=rendered_links, excluded=excluded)
             status = "succeeded"
             if found and all(a.reason in ("failed", "restricted", "timeout", "redirect_loop") for a in found):
                 status = "failed"
@@ -594,9 +640,12 @@ def execute(task_id, *, attempt=0):
                 return {"status": b.status}
         b.status = status
         if op == "rediscover":
-            if _merge(f, found):
+            changed = _merge(f, found)
+            if changed:
                 _invalidate(s, f)
-            if _active(f) and not _batches(s, f).filter(CareerBatch.operation == "preview",
+            if b.site_id is None or changed:
+                _retry_deferred(s, f, found, b)
+            if (b.site_id is None or changed) and _active(f) and not _batches(s, f).filter(CareerBatch.operation == "preview",
                     CareerBatch.id > b.id, CareerBatch.revision == f.revision).first():
                 failure = None
                 if status == "failed" and _active(f) == f.sites[:1] and e["kind"] == "page":

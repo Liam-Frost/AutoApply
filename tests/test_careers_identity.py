@@ -84,18 +84,17 @@ def test_workday_same_host_two_boards_keep_ids_and_stale_scan_cannot_write(app_e
         a, b = s.query(Job).order_by(Job.id)
         assert a.title == b.title == "Intern" and a.source_id != b.source_id
         assert not careers.same_posting(a, b)
-        assert "origin" not in careers_review.describe(s, a)["evidence"]
+        assert "origin" not in careers_review.describe(s, a)["career_evidence"]
         ids = a.id, b.id
-    assert not careers.blocked(ids[0])
     employers.update(first["id"], enabled=False)
-    assert careers.blocked(ids[0]) and not careers.blocked(ids[1])
     assert scan(first, "Disabled")["seen"] == 0
     employers.remove(first["id"])
     employers.add("Demo", first["url"])
-    assert careers.blocked(ids[0])
     assert scan(first, "Previous generation")["seen"] == 0
     with db.session() as s:
-        assert s.get(Job, ids[0]).title == "Intern"
+        # a paused or removed site only stops reading: its posting stays as it was, with no pending state
+        a = s.get(Job, ids[0])
+        assert a.title == "Intern" and a.online and not a.career_pending
 
 
 def test_same_number_within_verified_employer_preserves_original_approval(app_env):
@@ -124,15 +123,16 @@ def test_same_number_within_verified_employer_preserves_original_approval(app_en
         ids = a.id, b.id, app.id
         target = b.apply_url
     assert discover.link_duplicates() == 1
-    discover.upsert([{"source_id": "demo:JR-42", "company": "Demo", "title": "Changed",
-                      "apply_url": alternate["url"] + "/job/Different_JR-42"}],
+    changed = alternate["url"] + "/job/Different_JR-42"
+    discover.upsert([{"source_id": "demo:JR-42", "company": "Demo", "title": "Changed", "apply_url": changed}],
                     source="workday", scope="demo.wd1", listing=alternate)
     with db.session() as s:
         a, b = s.get(Job, ids[0]), s.get(Job, ids[1])
         assert a.duplicate_of == b.id and not a.application
         assert b.application.id == ids[2] and b.application.drafts[0].review_status == "approved"
-        assert b.title == "My correction" and b.apply_url == target and b.career_pending == "target"
-    assert careers.blocked(ids[1])
+        # the applicant's correction stays; the source's new address is no longer the approved one
+        assert b.title == "My correction" and b.edited == {"title": "Changed"}
+        assert target != changed and b.apply_url == changed and b.career_pending == "target"
 
 
 def test_three_records_pair_decisions_are_independent_and_dual_applications_survive(app_env):
@@ -148,25 +148,35 @@ def test_three_records_pair_decisions_are_independent_and_dual_applications_surv
         s.add_all([Application(job_id=jid, status="draft_ready") for jid in (a, b)])
     assert discover.link_duplicates() == 0
 
-    def resolve(jid, other, decision):
+    def pairs(jid):
         with db.session() as s:
-            pairs = careers_review.describe(s, s.get(Job, jid))["possible_duplicates"]
-            version = next(p["pair_revision"] for p in pairs if p["other_job_id"] == other)
-        return careers_review.decide(jid, other, version, decision)["review_blocked"]
+            return careers_review.describe(s, s.get(Job, jid))["possible_duplicates"]
 
-    assert resolve(c, a, "different")
-    assert not resolve(c, b, "different")
-    assert resolve(a, b, "same")
+    def resolve(jid, other, decision):
+        version = next(p["pair_revision"] for p in pairs(jid) if p["other_job_id"] == other)
+        return careers_review.decide(jid, other, version, decision)
+
+    assert resolve(c, a, "different") == {"decision": "different"}
+    resolve(c, b, "different")
+    resolve(a, b, "same")
     discover.link_duplicates()
-    assert careers.blocked(a) and careers.blocked(b) and not careers.blocked(c)
     with db.session() as s:
         assert s.query(Application).count() == 2
-        assert all(j.duplicate_of is None for j in s.query(Job))
-
-
-def test_same_copy_two_queued_postings_reserve_only_one_application(app_env, monkeypatch):
+        assert all(j.duplicate_of is None and not j.career_pending for j in s.query(Job))
+    # both applications stay; the decision is a hint on each, and nothing is left to decide
+    for jid, other in ((a, b), (b, a)):
+        hint, = pairs(jid)
+        assert (hint["other_job_id"], hint["decision"], hint["pair_revision"]) == (other, "same", None)
+        assert hint["application_id"] and hint["other_application_id"]
+    assert not pairs(c)
     import pytest
-    from autoapply import discover
+    with pytest.raises(careers.Conflict):
+        careers_review.decide(a, b, "any", "different")
+
+
+def test_same_copy_two_queued_postings_are_both_worked_and_only_hinted(app_env, monkeypatch):
+    import pytest
+    from autoapply import careers_review, discover
     from autoapply.agent import work
     from autoapply.models import Application
 
@@ -179,15 +189,17 @@ def test_same_copy_two_queued_postings_reserve_only_one_application(app_env, mon
         first, second = (row.id for row in rows)
     assert discover.link_duplicates() == 0
     monkeypatch.setattr(work, "folder_of", lambda _: pytest.fail("stop after reservation"))
-    with pytest.raises(pytest.fail.Exception, match="stop after reservation"):
-        work.work(first)
-    assert "skipped" in work.work(second)
+    for jid in (first, second):
+        with pytest.raises(pytest.fail.Exception, match="stop after reservation"):
+            work.work(jid)
     with db.session() as s:
-        assert s.query(Application).one().job_id == first
-        assert s.get(Job, second).career_pending == "duplicate"
+        assert {a.job_id for a in s.query(Application)} == {first, second}
+        assert careers_review.possible(s.get(Job, second)) == {first}
+        assert not s.get(Job, first).career_pending and not s.get(Job, second).career_pending
 
 
 def test_edit_and_restore_target_never_reuse_approval(app_env):
+    from autoapply import material_plans
     from autoapply.api import main
     from autoapply.models import Application
 
@@ -197,12 +209,15 @@ def test_edit_and_restore_target_never_reuse_approval(app_env):
         s.flush()
         jid = job.id
         s.add(Application(job_id=jid, status="recon"))
+    revisions = set()
     for body in ({"apply_url": "https://demo.test/jobs/2"}, {"use_source": ["apply_url"]}):
         main.patch_job(jid, body)
-        assert careers.blocked(jid)
         with db.session() as s:
-            assert s.get(Job, jid).career_pending == "target"
-            s.get(Job, jid).career_pending = None
+            job = s.get(Job, jid)
+            # the applicant's own edit is no source change; an approval is bound to the posting as it was
+            assert not job.career_pending
+            revisions.add(material_plans.job_revision(job))
+    assert len(revisions) == 2
 
 
 def test_legacy_unfollow_never_reactivates_queued_posting(app_env):
@@ -218,15 +233,18 @@ def test_legacy_unfollow_never_reactivates_queued_posting(app_env):
         s.flush()
         jid = job.id
     employers.update("demo", enabled=False)
-    assert careers.blocked(jid)
     employers.remove("demo")
-    assert careers.blocked(jid)
+    with db.session() as s:
+        old = s.get(Job, jid).career_evidence["origin"]["generation"]
     employers.save([legacy])
     careers.listing()
     with db.session() as s:
+        from autoapply.models import CareerFollow
         job = s.get(Job, jid)
-        assert careers_review.blocked(s, job)
-        assert careers_review.blocked_ids(s, [job]) == {jid}
+        # the new follow does not claim (or recheck) the old one's posting; the posting itself stays workable
+        assert job.career_evidence["origin"]["generation"] == old != s.get(CareerFollow, "demo").generation
+        assert not careers_review._active(s, job)
+        assert job.status == "queued" and not job.career_pending
 
 
 def test_legacy_embed_corrected_in_place_and_upgrade_stays_idempotent(app_env):
@@ -256,7 +274,12 @@ def test_workday_number_conflict_on_two_independent_follows_needs_review(app_env
         assert careers_review.possible(b) == {a.id}
         s.add(Application(job_id=a.id, status="submitted"))
         jid = b.id
-    assert careers.blocked(jid)
+    assert discover.link_duplicates() == 0
+    with db.session() as s:
+        # A note only: the second posting is neither merged nor set aside once the first has an application.
+        b = s.get(Job, jid)
+        assert b.duplicate_of is None and b.career_pending is None
+        assert list(b.career_pairs.values()) == ["possible"]
 
 
 def test_other_follow_change_does_not_cancel_review_and_only_original_target_can_recover(app_env, monkeypatch):
@@ -283,24 +306,32 @@ def test_other_follow_change_does_not_cancel_review_and_only_original_target_can
         with db.session() as s:
             task = s.get(Task, task_id)
         assert careers_review.execute(task)["status"] == "succeeded"
-        assert careers.blocked(jid) == (index == 0)
+        with db.session() as s:
+            assert not s.get(Job, jid).career_pending
 
 
-def test_alternate_only_online_blocks_list_detail_and_retains_last_known_open(app_env):
+def test_pending_is_a_flag_beside_the_real_stage(app_env):
     from autoapply.api import main
+    from autoapply.models import Application
 
     with db.session() as s:
         job = Job(source="page", tenant="demo", source_id="one", title="Intern", company="Demo",
-                  apply_url="https://demo.test/jobs/1", career_evidence={"inactive_target": True}, online=1)
+                  apply_url="https://demo.test/jobs/1", career_pending="unavailable", online=1)
         s.add(job)
         s.flush()
         jid = job.id
-    for item in (main.get_job(jid), next(a for a in main.list_jobs()["jobs"] if a["id"] == jid)):
-        assert item["online"] and item["review_blocked"] and item["availability"] == "pending"
-        assert item["reason"] == "unavailable"
+        s.add(Application(job_id=jid, status="interview"))
+    listed = main.list_jobs()
+    for item in (main.get_job(jid), next(a for a in listed["jobs"] if a["id"] == jid)):
+        assert item["online"] and item["availability"] == "open" and item["pending"]
+        assert item["reason"] == "unavailable" and "review_blocked" not in item
+    stage = next(a for a in listed["jobs"] if a["id"] == jid)["stage"]
+    assert stage != "pending" and listed["counts"] == {stage: 1} and listed["pending"] == 1
+    with db.session() as s:
+        assert "pending" not in main._stage_counts(s)
 
 
-def test_counts_exclude_unverified_targets_and_separate_boards(app_env):
+def test_counts_include_pending_and_paused_and_separate_boards(app_env):
     from autoapply.api import main
 
     db.set_setting("employers.migrated", True)
@@ -311,13 +342,17 @@ def test_counts_exclude_unverified_targets_and_separate_boards(app_env):
         for site in ("Students", "General"):
             s.add(Job(source="workday", tenant="demo.wd1", source_id=site, company="Demo",
                       apply_url=f"https://demo.wd1.myworkdayjobs.com/{site}/job/Intern_JR-1",
-                      career_evidence={"inactive_target": site == "Students"}, online=1))
-    assert main.list_contacts()[0]["open_jobs"] == 1
+                      career_pending="unavailable" if site == "Students" else None, online=1))
+    assert main.list_contacts()[0]["open_jobs"] == 2
     counts = {e["ref"]["site"]: e["open_jobs"] for e in main.list_employers()["employers"]}
-    assert counts == {"Students": 0, "General": 1}
+    assert counts == {"Students": 1, "General": 1}
+    students = next(e for e in main.list_employers()["employers"] if e["ref"]["site"] == "Students")
+    employers.update(students["id"], enabled=False)
+    counts = {e["ref"]["site"]: e["open_jobs"] for e in main.list_employers()["employers"]}
+    assert counts == {"Students": 1, "General": 1}
 
 
-def test_archiving_an_application_does_not_allow_reapplying_on_another_board(app_env):
+def test_archived_application_is_still_hinted_on_another_board(app_env):
     from autoapply import careers_review, discover
     from autoapply.models import Application, now
 
@@ -337,7 +372,9 @@ def test_archiving_an_application_does_not_allow_reapplying_on_another_board(app
         old, new = s.query(Job).order_by(Job.id)
         assert old.archived_at and old.application.status == "submitted"
         assert not new.archived_at and not new.duplicate_of and not new.application
-        assert careers_review.possible(new) == {old.id} and careers_review.blocked(s, new)
+        assert careers_review.possible(new) == {old.id} and not new.career_pending
+        hint, = careers_review.describe(s, new)["possible_duplicates"]
+        assert hint["other_application_id"] == old.application.id
 
 
 def test_unconfirmed_and_rejected_links_never_claim_legacy_job(app_env):
@@ -353,8 +390,7 @@ def test_unconfirmed_and_rejected_links_never_claim_legacy_job(app_env):
             if reason == "confirm":
                 s.add(Job(source="lever", tenant="other", source_id="other:1", apply_url=url + "/1"))
             j = s.query(Job).one()
-            assert not careers_review.blocked(s, j)
-            assert not careers_review.blocked_ids(s, [j])
+            assert careers_review._active(s, j) and not list(careers_review._matching(s, j))
     employers.remove(entry["id"])
     with db.session() as s:
         j = s.query(Job).one()

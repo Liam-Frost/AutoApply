@@ -309,7 +309,8 @@ def inspect_site(url: str, name: str, *, transport: httpx.BaseTransport | None =
     workday_owners = set()
     corroborate = {}
     queue = deque([(origin, _board(origin))])
-    with httpx.Client(transport=transport, follow_redirects=False, timeout=httpx.Timeout(15, read=30)) as client:
+    with httpx.Client(transport=transport, follow_redirects=False, timeout=httpx.Timeout(15, read=30),
+                      headers=public.UA) as client:
         while queue:
             current, board = queue.popleft()
             if current in visited or current in excluded or board in excluded_boards:
@@ -321,8 +322,9 @@ def inspect_site(url: str, name: str, *, transport: httpx.BaseTransport | None =
             client.cookies.clear()
             try:
                 if board and board[0] == "workday" and transport is None:
-                    # Board discovery can fan out across many tenants of one service.
-                    response = public._send(client, "GET", current, gap=20.0, board_page=True)
+                    # Board discovery can fan out across many tenants of one service. A limit it is given is
+                    # kept apart from the regular scans' (see public.PROBE_RESTING).
+                    response = public._send(client, "GET", current, gap=20.0, probe=True)
                 else:
                     response = client.get(current)
                 if response.has_redirect_location:

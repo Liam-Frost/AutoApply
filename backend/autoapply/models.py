@@ -85,19 +85,13 @@ class Job(Base):
 
     @hybrid_property
     def review_reason(self) -> str | None:
-        if self.career_pending:
-            return self.career_pending
-        if self.online and (self.career_evidence or {}).get("inactive_target"):
-            return "unavailable"
-        return None
+        """Why the posting is pending. A hint shown to the applicant; it holds nothing up (D-20261213-careers-hints)."""
+        return self.career_pending or None
 
     @review_reason.inplace.expression
     @classmethod
     def _review_reason_expression(cls):
-        return case(
-            (cls.career_pending.is_not(None), cls.career_pending),
-            ((cls.online == 1) & cls.career_evidence["inactive_target"].as_boolean().is_(True), "unavailable"),
-        )
+        return case((cls.career_pending.is_not(None), cls.career_pending))
 
     __table_args__ = (UniqueConstraint("source", "source_id"),)
 

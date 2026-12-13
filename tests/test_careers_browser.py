@@ -30,31 +30,21 @@ def test_builtins_check_every_redirect_before_sending(monkeypatch, reader, other
     assert sent[0].method == sent[1].method == ("POST" if reader is bigtech.apple else "GET")
 
 
-def test_meta_drops_foreign_or_mismatched_cards_before_opening_and_publishing(monkeypatch):
+def test_meta_keeps_its_existing_reader(monkeypatch):
+    """The built-in Meta reader is unchanged: its own search page in the program's browser, as before."""
     origin = "https://www.metacareers.com"
     detail = origin + "/profile/job_details/12345678/"
-    card = {"id": "12345678", "title": "Intern", "rest": "Remote"}
     page = Mock()
-    page.evaluate.side_effect = [[
-        dict(card, id="87654321", href=detail),
-        dict(card, href=detail.replace("www.metacareers.com", "www.metacareers.com.example")),
-        dict(card, href=detail.replace("https:", "http:")),
-        dict(card, href=detail.replace("/profile/", "/redirect/profile/")),
-        dict(card, href=detail + "?ref=list"),
-    ], []]
+    page.evaluate.side_effect = [[{"id": "12345678", "href": detail + "?ref=list", "title": "Intern", "rest": "Remote"}], []]
     page.inner_text.return_value = "Role description"
     opened = Mock(return_value=nullcontext(page))
     monkeypatch.setattr(browser, "open_page", opened)
-    rows = list(bigtech.meta(["intern & remote"]))
-    assert opened.call_args.kwargs["public_only"] is True
+    rows = list(bigtech.meta(["intern"]))
+    assert opened.call_args.kwargs == {"url": origin, "operation": "scan"}
     assert [call.args[0] for call in page.goto.call_args_list] == [
-        origin + "/jobsearch/?q=intern+%26+remote&page=1", origin + "/jobsearch/?q=intern+%26+remote&page=2", detail]
+        origin + "/jobsearch/?q=intern&page=1", origin + "/jobsearch/?q=intern&page=2", detail + "?ref=list"]
     assert [(r["apply_url"], r["jd_text"]) for r in rows] == [(detail, "Role description")]
-    route = Mock()
-    route.request.method, route.request.url = "GET", "https://different.example/frame"
-    page.context.route.call_args.args[1](route)
-    route.abort.assert_called_once()
-    route.fetch.assert_not_called()
+    page.context.route.assert_not_called()
 
 
 HOST = "demo.wd3.myworkdayjobs.com"
@@ -140,10 +130,34 @@ def test_workday_in_page_rejects_bad_board_or_detail_before_fetch(app_env):
     page.goto.assert_not_called()
     page.title.return_value = "Careers"
     page.inner_text.return_value = "Search jobs"
-    page.evaluate.return_value = {"status": 200, "json": {"jobPostings": [{"externalPath": "/job/%2e%2e/other"}]}}
-    with pytest.raises(ValueError):
-        list(public.workday_in_page(page, HOST, "demo", "External"))
+    bad = ["/job/%2e%2e/other", "/job/Intern_R1?x=1", "/job/Intern_R2%23top", "/other/Intern_R3"]
+    page.evaluate.return_value = {"status": 200, "json": {"jobPostings": [{"externalPath": path, "title": "Intern"} for path in bad]}}
+    report = {}
+    # A posting whose address cannot be checked is left out - not the whole board - and never requested.
+    assert list(public.workday_in_page(page, HOST, "demo", "External", report=report)) == []
     page.evaluate.assert_called_once()
+    assert report["partial"]
+
+
+def test_workday_skips_one_unsafe_posting_path_and_reads_the_rest(app_env, monkeypatch):
+    sent = []
+
+    def answer(request):
+        sent.append((request.method, request.url.path))
+        if request.method == "POST":
+            return httpx.Response(200, json={"jobPostings": [
+                {"externalPath": "/job/Remote/Intern_R1?utm=x", "title": "Intern"},
+                {"externalPath": "/job/Remote/Intern_R2", "title": "Intern"}]})
+        return httpx.Response(200, json={"jobPostingInfo": {"jobReqId": "R2", "jobDescription": "Text"}})
+
+    client = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(answer), **kw))
+    monkeypatch.setattr(public, "PACE", {})
+    report = {}
+    rows = list(public.workday(HOST, "demo", "External", report=report))
+    assert [r["source_id"] for r in rows] == ["demo:R2"] and rows[0]["jd_text"] == "Text"
+    assert report["partial"]
+    assert sent == [("POST", "/wday/cxs/demo/External/jobs"), ("GET", "/wday/cxs/demo/External/job/Remote/Intern_R2")]
 
 
 def test_subresource_limit_prevents_follow_up_requests_on_workday_page(app_env):

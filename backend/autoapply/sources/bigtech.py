@@ -24,7 +24,6 @@ import re
 import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterator
-from urllib.parse import urlencode, urlsplit
 
 import httpx
 
@@ -222,16 +221,14 @@ def intel(terms: list[str], keep: Keep = _all) -> Iterator[dict[str, Any]]:
 
 def meta(terms: list[str], keep: Keep = _all) -> Iterator[dict[str, Any]]:
     """Meta has no public listing API; the search page fills in its results with scripts. Read the
-    rendered page in a fresh public session. If the site refuses it, the error says so."""
-    from .careers_readers import public_page
+    rendered page in an ordinary headless browser. If the site refuses it, the error says so."""
+    from .. import browser
 
-    origin = "https://www.metacareers.com"
-    with public_page(origin) as page:
+    with browser.open_page(url="https://www.metacareers.com", operation="scan") as page:
         found: dict[str, dict[str, str]] = {}
         for q in terms:
             for pg in range(1, MAX_PER_TERM // 20 + 1):
-                params = urlencode({"q": q, "page": pg})
-                page.goto(f"{origin}/jobsearch/?{params}", wait_until="domcontentloaded", timeout=45000)
+                page.goto(f"https://www.metacareers.com/jobsearch/?q={q}&page={pg}", wait_until="domcontentloaded", timeout=45000)
                 try:
                     page.wait_for_selector("a[href*='/profile/job_details/']", timeout=20000)
                 except Exception as e:  # noqa: BLE001
@@ -243,21 +240,10 @@ def meta(terms: list[str], keep: Keep = _all) -> Iterator[dict[str, Any]]:
                     const id = (a.getAttribute('href').match(/(\d{8,})/) || [])[1];
                     const lines = a.innerText.split('\n').map(x => x.trim()).filter(x => x && x !== '⋅');
                     return id ? { id, href: a.href, title: lines[0] || '', rest: lines.slice(1).join('; ') } : null; }).filter(Boolean)""")
-                before = len(found)
-                for card in cards:
-                    if card["id"] in found:
-                        continue
-                    try:
-                        target = urlsplit(card["href"])
-                    except ValueError:
-                        continue
-                    match = re.fullmatch(r"/profile/job_details/([0-9]{8,})/?", target.path)
-                    if (target.scheme == "https" and target.netloc == "www.metacareers.com"
-                            and match and match[1] == card["id"]):
-                        found[card["id"]] = {**card, "href": origin + target.path}
-                if cards and not found:
-                    raise RuntimeError("Meta's careers page returned no verified job links")
-                if len(found) == before:
+                new = [cdt for cdt in cards if cdt["id"] not in found]
+                for cdt in new:
+                    found[cdt["id"]] = cdt
+                if not new:
                     break
         for cdt in found.values():
             jd = ""
@@ -269,7 +255,7 @@ def meta(terms: list[str], keep: Keep = _all) -> Iterator[dict[str, Any]]:
                     jd = _text(page.inner_text("body"))[:fulltext.LIMIT]
                 except Exception:  # noqa: BLE001
                     jd = ""
-            yield _row("meta", cdt["id"], cdt["title"], cdt["href"], location=loc, jd=jd)
+            yield _row("meta", cdt["id"], cdt["title"], cdt["href"].split("?")[0], location=loc, jd=jd)
 
 
 # --- registry -------------------------------------------------------------------------------

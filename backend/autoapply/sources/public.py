@@ -8,6 +8,7 @@ import html
 import re
 import threading
 import time
+from contextvars import ContextVar
 from typing import Any, Callable, Iterator
 from urllib.parse import unquote, urlsplit
 
@@ -114,15 +115,31 @@ def service(host: str) -> str:
 # two ... a day at most; one answer forgets it.
 
 RESTING = "sources.resting"
+# Rests asked for by requests that are not a regular scan - recognising an employer's boards, a trial read, rechecking one
+# posting. They are kept apart: such a request being told to wait must not stop the regular scan of the boards that are
+# already followed, nor their reading in the browser. Only these requests read them, and they last as long as the site
+# asked (else a short, growing delay) - without the half-hour minimum of a scan's rest.
+PROBE_RESTING = "sources.resting_probe"
+PROBE_LONGEST = 900.0               # seconds a probe rests at most when the site did not say how long
+PROBING: ContextVar[bool] = ContextVar("public_probing", default=False)
 
 
 def _kept(who: str, *, page: bool = False) -> float:
     """Seconds the service still rests, as kept across restarts (0: it does not)."""
+    return _left(RESTING, who, page=page)
+
+
+def _probe_kept(who: str) -> float:
+    """Seconds the service still rests for probes (PROBE_RESTING)."""
+    return _left(PROBE_RESTING, who)
+
+
+def _left(key: str, who: str, *, page: bool = False) -> float:
     from datetime import datetime, timezone
 
     from .. import db
 
-    got = (db.get_setting(RESTING) or {}).get(who) or {}
+    got = (db.get_setting(key) or {}).get(who) or {}
     if page and not got.get("page"):
         return 0.0
     try:
@@ -141,10 +158,33 @@ def _rested(who: str, at_least: float, *, page: bool = False) -> float:
 
     kept = dict(db.get_setting(RESTING) or {})
     n = int((kept.get(who) or {}).get("strikes") or 0) + 1
-    seconds = max(at_least, _kept(who), min(86400.0, 1800.0 * 2 ** min(n - 1, 6)))
-    kept[who] = {"until": (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat(), "strikes": n, "page": page}
+    seconds = max(at_least, min(86400.0, 1800.0 * 2 ** min(n - 1, 6)))
+    kept[who] = {"until": (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat(timespec="seconds"), "strikes": n, "page": page}
     db.set_setting(RESTING, kept)
     return seconds
+
+
+def _probe_rested(who: str, asked: float | None) -> float:
+    """A probe (see PROBE_RESTING) was told to wait: as long as the site asked, else 30 s, a minute, two ... at most
+    PROBE_LONGEST. Kept apart from a scan's rest. Returns how many seconds."""
+    from datetime import datetime, timedelta, timezone
+
+    from .. import db
+
+    kept = dict(db.get_setting(PROBE_RESTING) or {})
+    n = int((kept.get(who) or {}).get("strikes") or 0) + 1
+    seconds = asked if asked is not None else min(PROBE_LONGEST, 30.0 * 2 ** min(n - 1, 5))
+    kept[who] = {"until": (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat(), "strikes": n}
+    db.set_setting(PROBE_RESTING, kept)
+    return seconds
+
+
+def _probe_answered(who: str) -> None:
+    from .. import db
+
+    kept = db.get_setting(PROBE_RESTING) or {}
+    if who in kept:
+        db.set_setting(PROBE_RESTING, {k: v for k, v in kept.items() if k != who})
 
 
 def _kept_names() -> set[str]:
@@ -188,7 +228,43 @@ def _page_limit(who: str, header: str) -> Resting:
         return Resting(who, time.monotonic() + seconds)
 
 
-def _send(c: httpx.Client, method: str, url: str, *, gap: float = 0.5, board_page: bool = False, **kw: Any) -> httpx.Response:
+def _probe(c: httpx.Client, method: str, url: str, *, gap: float, **kw: Any) -> httpx.Response:
+    """One request that is not part of a regular scan (recognition, a trial read, a recheck): paced like the scan's
+    requests to the same service, and waiting for any rest the service is in - but a "too many requests" it gets is
+    kept apart (PROBE_RESTING). A rest up to WAIT_IN_SCAN is waited out and the request sent once more; a longer one
+    raises Resting for as long as the site asked. A security check raises Refused; the probes leave the service alone
+    for REFUSED_FOR."""
+    from urllib.parse import urlparse
+
+    who = service(urlparse(url).netloc)
+    lock = _locks.setdefault(who, threading.RLock())
+    base = max(gap, PACE.get(who, 0.0))
+    for attempt in range(2):
+        with lock:
+            now = time.monotonic()
+            resting = max(_rest.get(who, 0.0) - now, _kept(who), _probe_kept(who))
+            if resting > WAIT_IN_SCAN:
+                raise Resting(who, now + resting)
+            wait = max(resting, _last.get(who, 0.0) + max(base, _pace.get(who, base)) - now)
+            if wait > 0:
+                time.sleep(wait)
+            r = c.request(method, url, **kw)
+            _last[who] = time.monotonic()
+        if r.status_code in (403, 429, 503) and "html" in r.headers.get("content-type", "") and CHALLENGE.search(r.text[:4000]):
+            _probe_rested(who, max(REFUSED_FOR, _asked(r) or 0.0))
+            raise Refused(f"{who} answers with a security check (HTTP {r.status_code})")
+        if r.status_code == 429:
+            seconds = _probe_rested(who, _asked(r))
+            if attempt == 0 and seconds <= WAIT_IN_SCAN:
+                continue                              # (waited out above)
+            raise Resting(who, time.monotonic() + seconds)
+        if r.status_code < 400:
+            _probe_answered(who)
+        return r
+    raise AssertionError("unreachable")
+
+
+def _send(c: httpx.Client, method: str, url: str, *, gap: float = 0.5, probe: bool | None = None, **kw: Any) -> httpx.Response:
     """One request, sent the way a site can live with: not sooner than its pace after the previous one to the same
     service (``gap``, or the service's own, slower after it said 429) - also when several sources are fetched side by side.
 
@@ -197,13 +273,17 @@ def _send(c: httpx.Client, method: str, url: str, *, gap: float = 0.5, board_pag
     waited out; a longer one raises Resting - for this board and, without a request, for the service's other boards in
     this scan. Asking again at once is what kept Workday refusing every board, scan after scan. "Busy" (503): wait as
     long as it asks, or longer each time, three times at most. A security check in place of an answer raises Refused at
-    once, and the service is left alone for six hours."""
+    once, and the service is left alone for six hours.
+
+    ``probe`` (default: the PROBING context): a request that is not part of a regular scan - see ``_probe``."""
     from urllib.parse import urlparse
 
     who = service(urlparse(url).netloc)
     since = _refused.get(who)
     if since is not None and time.monotonic() - since < REFUSED_FOR:
         raise Refused(f"{who} turned this computer's network away with a security check earlier; it is not asked again for a few hours")
+    if PROBING.get() if probe is None else probe:
+        return _probe(c, method, url, gap=gap, **kw)
     left = _kept(who)
     if left > WAIT_IN_SCAN:      # (a rest kept from before: not a single request until it is over)
         raise Resting(who, time.monotonic() + left)
@@ -213,28 +293,20 @@ def _send(c: httpx.Client, method: str, url: str, *, gap: float = 0.5, board_pag
     for attempt in range(4):
         with lock:
             now = time.monotonic()
-            resting = max(_rest.get(who, 0.0) - now, _kept(who))
+            resting = _rest.get(who, 0.0) - now
             if resting > WAIT_IN_SCAN:
                 raise Resting(who, now + max(resting, _kept(who)))
-            wait = max(resting, _last.get(who, 0.0) + max(base, _pace.get(who, base)) - now)
+            wait = max(resting, _last.get(who, 0.0) + _pace.get(who, base) - now)
             if wait > 0:
                 time.sleep(wait)
             r = c.request(method, url, **kw)
             _last[who] = time.monotonic()
             if r.status_code == 429:
                 n = _strikes[who] = _strikes.get(who, 0) + 1
-                _pace[who] = min(SLOWEST, max(_pace.get(who, base), base) * 2)
-                _answered[who] = 0
-                # Discovery is already reading the public page. Do not retry it
-                # as a browser fallback or hold a worker for a second probe.
-                if board_page:
-                    if "html" in r.headers.get("content-type", "") and CHALLENGE.search(r.text[:4000]):
-                        _refused[who] = _last[who]
-                        _rested(who, max(REFUSED_FOR, _asked(r) or 0.0), page=True)
-                        raise Refused(f"{who} requires a security check")
-                    raise _page_limit(who, r.headers.get("Retry-After", ""))
                 asked = _asked(r)
                 _rest[who] = _last[who] + (asked if asked is not None else min(1800.0, 60.0 * 2 ** (n - 1)))
+                _pace[who] = min(SLOWEST, max(_pace.get(who, base), base) * 2)
+                _answered[who] = 0
             elif r.status_code < 400:
                 if _strikes.get(who) or who in _kept_names():
                     _answered_again(who)
@@ -264,7 +336,7 @@ def _workday_base(host: str, tenant: str, site: str) -> str:
     return f"/wday/cxs/{tenant}/{site}"
 
 
-def workday(host: str, tenant: str, site: str, *, search: str = "", limit: int = 200, keep=lambda *a: True, company: str = "") -> Iterator[dict[str, Any]]:  # noqa: ANN001
+def workday(host: str, tenant: str, site: str, *, search: str = "", limit: int = 200, keep=lambda *a: True, company: str = "", report: dict[str, Any] | None = None) -> Iterator[dict[str, Any]]:  # noqa: ANN001
     """Workday candidate-experience JSON API (the same one the careers page calls).
 
     The list costs one request per twenty postings; a description costs one request each. Descriptions are fetched only
@@ -283,10 +355,10 @@ def workday(host: str, tenant: str, site: str, *, search: str = "", limit: int =
             d = _send(c, "GET", f"{base}{path}")
             return d.json() if d.status_code == 200 else None
 
-        yield from _workday_rows(listing, detail, host, tenant, site, search=search, limit=limit, keep=keep, company=company)
+        yield from _workday_rows(listing, detail, host, tenant, site, search=search, limit=limit, keep=keep, company=company, report=report)
 
 
-def _workday_rows(listing: Any, detail: Any, host: str, tenant: str, site: str, *, search: str, limit: int, keep: Any, company: str) -> Iterator[dict[str, Any]]:
+def _workday_rows(listing: Any, detail: Any, host: str, tenant: str, site: str, *, search: str, limit: int, keep: Any, company: str, report: dict[str, Any] | None = None) -> Iterator[dict[str, Any]]:
     """A board's postings, whichever way its listing is asked for (``listing(body)`` -> the page of postings,
     ``detail(path)`` -> one posting, or None): the list twenty at a time; a description only for a posting new here that
     the applicant's rules would keep - one already in the library is only marked as still online."""
@@ -304,7 +376,10 @@ def _workday_rows(listing: Any, detail: Any, host: str, tenant: str, site: str, 
             path = p.get("externalPath", "")
             if (not path.startswith("/job/") or re.search(r"[\\?#]", unquote(path))
                     or any(part in {".", ".."} for part in unquote(path).split("/"))):
-                raise ValueError("Unconfirmed Workday job path")
+                # One posting whose address cannot be checked is left out, not the whole board; the read is partial.
+                if report is not None:
+                    report["partial"] = True
+                continue
             tail = path.rsplit("_", 1)[-1]
             ids = [f"{tenant}:{x}" for x in (*(str(b) for b in p.get("bulletFields") or []), tail, re.sub(r"-\d+$", "", tail)) if x]
             row = {"source": "workday", "title": p.get("title", ""), "location": p.get("locationsText", ""),
@@ -408,7 +483,7 @@ def _workday_routes(host: str, tenant: str, site: str) -> Callable:
     return install
 
 
-def workday_in_page(page: Any, host: str, tenant: str, site: str, *, search: str = "", limit: int = 200, keep=lambda *a: True, company: str = "") -> Iterator[dict[str, Any]]:  # noqa: ANN001
+def workday_in_page(page: Any, host: str, tenant: str, site: str, *, search: str = "", limit: int = 200, keep=lambda *a: True, company: str = "", report: dict[str, Any] | None = None) -> Iterator[dict[str, Any]]:  # noqa: ANN001
     """A Workday board read through its own page in the program's browser (see above); the same rows as ``workday``."""
     from urllib.parse import quote
 
@@ -443,7 +518,7 @@ def workday_in_page(page: Any, host: str, tenant: str, site: str, *, search: str
         return None
 
     yield from _workday_rows(lambda body: ask("POST", "/jobs", body), lambda path: ask("GET", path), host, tenant, site,
-                             search=search, limit=limit, keep=keep, company=company)
+                             search=search, limit=limit, keep=keep, company=company, report=report)
 
 
 def smartrecruiters(company: str, keep=lambda *a: True, limit: int = 300) -> Iterator[dict[str, Any]]:  # noqa: ANN001

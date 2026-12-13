@@ -6,7 +6,7 @@ import hashlib
 import re
 import xml.etree.ElementTree as ET
 from typing import Any, Callable, Iterator
-from urllib.parse import parse_qsl, urljoin, urlparse
+from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit
 
 import httpx
 from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTimeout
@@ -32,6 +32,42 @@ SYSTEM = ("You are given the links found on an employer's careers page. Pick the
 
 def _sid(url: str) -> str:
     return hashlib.sha256(url.encode()).hexdigest()[:16]
+
+
+# Parameters that only say where a visitor came from: left out of a posting's stored address, so that the same posting
+# has the same identity from one scan to the next. Every other parameter is kept - it may be what names the posting.
+_TRACKING = re.compile(r"utm_\w+|gclid|fbclid|msclkid|dclid|mc_cid|mc_eid|_ga|_gl|_hsenc|_hsmi|gh_src|"
+                       r"lever-(?:source|origin)|trk|iis|iisn", re.I)
+_SESSION = re.compile(r"sid|sessid|phpsessid|j?session_?id|access_token", re.I)
+
+
+def _clean(href: str) -> str | None:
+    """The address a posting is stored under: None for one that carries a session or a token (it is not stored, and
+    it would be another posting at each visit); without tracking parameters; otherwise as it is."""
+    from .careers_access import _public_link
+
+    if not _public_link("", href):
+        return None
+    u = urlsplit(href)
+    if re.search(r";\s*(?:j?session_?id|sid|phpsessid)=", u.path, re.I):
+        return None
+    pairs = parse_qsl(u.query, keep_blank_values=True)
+    if any(_SESSION.fullmatch(k) for k, _ in pairs + parse_qsl(u.fragment, keep_blank_values=True)):
+        return None
+    kept = [(k, v) for k, v in pairs if not _TRACKING.fullmatch(k)]
+    if len(kept) == len(pairs):
+        return href
+    return u._replace(query=urlencode(kept)).geturl()
+
+
+def _id_like(href: str) -> bool:
+    """Does the address carry a posting's number - its last part, or a parameter's value?"""
+    u = urlparse(href)
+    tail = (u.path + ("#" + u.fragment if u.fragment else "")).rstrip("/").rpartition("/")[2]
+    values = [tail, *(v for _, v in parse_qsl(u.query, keep_blank_values=True))]
+    return any(re.fullmatch(r"\d+", v) or re.search(
+        r"\d{5,}|(?<![a-z])[a-z]{1,4}\d{3,}(?![a-z])|[0-9a-f]{8}-[0-9a-f]{4}-|(?=[0-9a-f]*\d)[0-9a-f]{12,}", v, re.I)
+        for v in values if v)
 
 
 def migrate_ids() -> int:
@@ -84,14 +120,30 @@ def _pattern(href: str) -> str:
 
 
 def pick(found, name, key, employer=None):
+    """The links among ``found`` that are postings: by the rule learned for this page, or by the model.
+
+    A learned address shape alone does not make a link a posting - a page's own pages ("life at ...", "benefits")
+    often have the same shape. A link is taken by the rule only if it was taken before, or if its address carries a
+    posting's number; the model is asked about the other new links of that shape only, and its answer is remembered."""
     stats = employer if employer is not None else {}
     shapes = [_pattern(a["href"]) for a in found]
+    hashes = [_sid(a["href"]) for a in found]
     cache = db.get_setting(key) or {}
-    reused = {i: dict(n=i, title=a["text"], location=a.get("location", "")) for i, a in enumerate(found)
-              if shapes[i] in cache.get("jobs", [])}
-    if cache and set(shapes) == set(cache["all"]):
+    taken, refused = set(cache.get("taken", [])), set(cache.get("refused", []))
+    reused, unsure = {}, []
+    for i, a in enumerate(found):
+        if shapes[i] not in cache.get("jobs", []) or hashes[i] in refused:
+            continue
+        if hashes[i] in taken or _id_like(a["href"]):
+            reused[i] = dict(n=i, title=a["text"], location=a.get("location", ""))
+        else:
+            unsure.append(i)
+    same = bool(cache) and set(shapes) == set(cache["all"])
+    if same and not unsure:
         return list(reused.values()), "rule"
-    listing = "\n".join(f"{i}. {a['text']} [{a.get('near', '')}] <{urlparse(a['href']).path[:90]}>" for i, a in enumerate(found))
+    ask = unsure if same else list(range(len(found)))
+    listing = "\n".join(f"{n}. {found[i]['text']} [{found[i].get('near', '')}] <{urlparse(found[i]['href']).path[:90]}>"
+                        for n, i in enumerate(ask))
     stats["selection_calls"] = stats.get("selection_calls", 0) + 1
     try:
         selected = llm.json(f"Employer: {name}\nLinks:\n{listing}", PICK, system=SYSTEM, small=False)["postings"]
@@ -100,12 +152,24 @@ def pick(found, name, key, employer=None):
             raise
         stats["partial"] = True
         return list(reused.values()), "rule"
-    valid = {p["n"]: p for p in selected if 0 <= p["n"] < len(found) and p["title"].strip()}
+    valid = {ask[p["n"]]: {**p, "n": ask[p["n"]]} for p in selected if 0 <= p["n"] < len(ask) and p["title"].strip()}
+    writable = not stats.get("preview_only") and not stats.get("partial")
+    here = set(hashes)
+
+    def remember(new_taken, new_refused):
+        # (only links still on the page are remembered: the lists stay as long as the page)
+        named = {hashes[i] for i in new_taken if not _id_like(found[i]["href"])}
+        return {"taken": sorted((taken & here) | named), "refused": sorted((refused & here) | {hashes[i] for i in new_refused})}
+
+    if same:
+        if writable:
+            db.set_setting(key, {**cache, **remember(valid, set(unsure) - set(valid))})
+        return sorted([*reused.values(), *valid.values()], key=lambda p: p["n"]), "model"
     indexes = set(valid)
     positive = {shapes[i] for i in indexes}
     negative = {shape for i, shape in enumerate(shapes) if i not in indexes}
-    if positive and not positive & negative and not stats.get("preview_only") and not stats.get("partial"):
-        db.set_setting(key, {"all": sorted(set(shapes)), "jobs": sorted(positive)})
+    if positive and not positive & negative and writable:
+        db.set_setting(key, {"all": sorted(set(shapes)), "jobs": sorted(positive), **remember(indexes, set())})
     return list(valid.values()), "model"
 
 
@@ -129,16 +193,28 @@ def _search_terms(employer=None):
     return list(dict.fromkeys(terms + extra))
 
 
+SITEMAP_BYTES = 4_000_000
+
+
 def _sitemap(page, url):
+    """Posting addresses from the site's sitemap - read only when the page itself shows none (a sitemap is often
+    behind: it would keep closed postings "seen"). At most SITEMAP_BYTES are downloaded."""
+    from .public import UA
+
     advertised = page.locator('link[rel="sitemap"]')
     target = urljoin(url, (advertised.first.get_attribute("href") if advertised.count() else None) or "/sitemap.xml")
     if urlparse(target).netloc != urlparse(url).netloc or not target.startswith("https://"):
         return []
     try:
-        response = httpx.get(target, timeout=8, follow_redirects=False)
-        if response.status_code != 200 or len(response.content) > 4000000:
-            return []
-        root = ET.fromstring(response.content)
+        with httpx.stream("GET", target, timeout=8, follow_redirects=False, headers=UA) as response:
+            if response.status_code != 200:
+                return []
+            body = bytearray()
+            for chunk in response.iter_bytes():
+                body += chunk
+                if len(body) > SITEMAP_BYTES:
+                    return []
+        root = ET.fromstring(bytes(body))
     except (ET.ParseError, httpx.HTTPError):
         return []
     out = []
@@ -148,8 +224,9 @@ def _sitemap(page, url):
             path = urlparse(href)
         except ValueError:
             continue
-        if path.scheme == "https" and path.netloc == urlparse(url).netloc and re.search(r"/(?:jobs?|positions?|openings)/[^/]+", path.path):
-            out.append(dict(href=href, text=path.path.rstrip("/").split("/")[-1].replace("-", " ")))
+        clean = _clean(href) if path.scheme == "https" else None
+        if clean and path.netloc == urlparse(url).netloc and re.search(r"/(?:jobs?|positions?|openings)/[^/]+", path.path):
+            out.append(dict(href=clean, text=path.path.rstrip("/").split("/")[-1].replace("-", " ")))
     return out
 
 
@@ -167,6 +244,11 @@ def _structured(frame):
         }).filter(x => [x?.['@type']].flat().includes('JobPosting'))
         return jobs.flatMap(x => {
             if (typeof x.title !== 'string' || !x.title.trim()) return []
+            // A posting valid only through a day that is over is not an open posting.
+            if (typeof x.validThrough === 'string') {
+                const until = Date.parse(x.validThrough) + (/^\d{4}-\d{2}-\d{2}$/.test(x.validThrough.trim()) ? 86400000 : 0)
+                if (until < Date.now()) return []
+            }
             const implicit = !('url' in x || 'mainEntityOfPage' in x || '@id' in x)
             if (implicit) {
                 // A category can contain one posting today and a different one tomorrow.
@@ -240,9 +322,11 @@ def _collect(page, employer):
                 employer["partial"] = True
                 break
             for row in rows:
-                href = row["href"]
-                if not href.startswith("https://") or urlparse(href).netloc != origin:
+                href = _clean(row["href"]) if row["href"].startswith("https://") else None
+                if not href or urlparse(href).netloc != origin:
                     continue
+                if href != row["href"]:
+                    row = {**row, "href": href, "raw": row["href"]}
                 if href not in output or row.get("structured"):
                     output[href] = row
                 visited.add(href)
@@ -333,9 +417,11 @@ def scan(employer: dict[str, Any], keep: Callable[..., bool] = lambda *a: True) 
     key = "career.rule." + _sid(url)
     employer.update(pages_read=0, selection_calls=0, expansion_calls=0, partial=False, unrecognized=False)
     with db.session() as s:
-        known = {j.source_id for j in s.query(Job.source_id).filter(
-            Job.source == "page", Job.tenant == scope, Job.jd_text != "")}
-    with public_page(url) as page:
+        stored = {sid: bool(jd) for sid, jd in s.query(Job.source_id, Job.jd_text).filter(
+            Job.source == "page", Job.tenant == scope)}
+    known = {sid for sid, described in stored.items() if described}
+    blocked = []        # requests the page wanted that the read-only browser did not let through
+    with public_page(url, blocked=blocked) as page:
         def response_status(response):
             if response.request.resource_type == "document" and response.status >= 400:
                 employer["partial"] = True
@@ -348,7 +434,6 @@ def scan(employer: dict[str, Any], keep: Callable[..., bool] = lambda *a: True) 
             page.wait_for_timeout(400)
         _expand(page, employer)
         empty = bool(EMPTY.search(page.locator("body").inner_text()))
-        sitemap = _sitemap(page, url)
         entries = {a["href"]: a for a in _collect(page, employer)}
         if len(entries) < MAX_LINKS:
             for a in _filters(page, employer):
@@ -357,28 +442,35 @@ def scan(employer: dict[str, Any], keep: Callable[..., bool] = lambda *a: True) 
                 if len(entries) >= MAX_LINKS:
                     employer["partial"] = True
                     break
-        if not empty:
-            for a in sitemap:
-                if len(entries) >= MAX_LINKS:
+        if blocked:
+            # A page that could not load what it asked for may show "no jobs" or half a list: it is neither.
+            empty = False
+            employer["partial"] = True
+
+        def select(found, rule):
+            structured = [a for a in found if a.get("structured")]
+            ordinary = [a for a in found if not a.get("structured")]
+            employer["method"] = "structured" if structured else "page"
+            chosen = [(a, a["text"], a["location"]) for a in structured]
+            if ordinary:
+                try:
+                    picked, employer["method"] = pick(ordinary, name, rule, employer)
+                except llm.LLMError:
+                    if not structured and not empty:
+                        raise
                     employer["partial"] = True
-                    break
-                entries.setdefault(a["href"], a)
-        found = list(entries.values())
-        structured = [a for a in found if a.get("structured")]
-        ordinary = [a for a in found if not a.get("structured")]
-        employer["method"] = "structured" if structured else "page"
-        selected = [(a, a["text"], a["location"]) for a in structured]
-        if ordinary:
-            try:
-                picked, employer["method"] = pick(ordinary, name, key, employer)
-            except llm.LLMError:
-                if not structured and not empty:
-                    raise
-                employer["partial"] = True
-                picked = []
-            for p in picked:
-                a = ordinary[p["n"]]
-                selected.append((a, p["title"], p.get("location") or a.get("location", "")))
+                    picked = []
+                for p in picked:
+                    a = ordinary[p["n"]]
+                    chosen.append((a, p["title"], p.get("location") or a.get("location", "")))
+            return chosen
+
+        selected = select(list(entries.values()), key)
+        if not selected and not empty:
+            # The page shows no postings: the sitemap may still list them (its rule is learned on its own).
+            sitemap = _sitemap(page, url)[:MAX_LINKS]
+            if sitemap:
+                selected = select(sitemap, key + ".sitemap")
         if not selected and not empty:
             employer["unrecognized"] = True
             raise RuntimeError(T("server.sources.watch.noLinksCouldBe"))
@@ -386,6 +478,9 @@ def scan(employer: dict[str, Any], keep: Callable[..., bool] = lambda *a: True) 
         for a, title, loc in selected:
             href = a["href"]
             title, loc, sid = re.sub(r"\s+", " ", title).strip(), loc.strip(), _sid(href)
+            raw = a.get("raw")
+            if raw and sid not in stored and "#" not in raw and _sid(raw) in stored:
+                href, sid = raw, _sid(raw)      # (stored before tracking parameters were left out: the same posting)
             if not title:
                 continue
             row = {"source": "page", "source_id": sid, "company": name, "title": title, "location": loc,

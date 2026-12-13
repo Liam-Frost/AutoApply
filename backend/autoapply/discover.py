@@ -15,7 +15,7 @@ from sqlalchemy import text
 
 from . import db, fulltext, intake, messages, notify
 from .errors import NeedsHuman
-from .models import CareerFollow, Job, now
+from .models import SENT, UNKNOWN, CareerFollow, Job, now
 from .sources import bigtech, public
 
 log = logging.getLogger("autoapply.discover")
@@ -40,6 +40,76 @@ def _belongs(job, entry):
 def _older_read(job, observed):
     return any(at and at.replace(tzinfo=None) > observed.replace(tzinfo=None)
                for at in (job.last_seen, job.missed_since)) or (job.career_evidence or {}).get("at", "") > observed.isoformat()
+
+
+# Where an application goes. A source changing one of these after the draft was approved needs a new approval.
+TARGET = ("apply_url", "ats", "channel")
+
+
+def _still_read(s, job):
+    from .careers_review import _active
+
+    return _active(s, job)
+
+
+def _take_offline(job) -> None:
+    job.online = 0
+    # keep applied jobs' status; only undecided ones become "offline"
+    if job.application is None and job.status in ("new", "scored", "queued"):
+        job.status = "offline"
+
+
+def _seen_again(job, observed, listing) -> int:
+    """A followed site's whole listing shows the posting. Pending (D-20261213-careers-hints) is a hint with an exit:
+    the posting is no longer missing. One that was offline only because it was missing is open again; one whose own
+    page said it closed has its page checked once more. Returns 1 when the posting is open again."""
+    if listing.get("partial"):
+        return 0      # a partial reading says nothing either way
+    evidence = dict(job.career_evidence or {})
+    evidence.pop("absent_since", None)
+    back = 0
+    if job.online:
+        if job.career_pending == "unavailable":
+            job.career_pending = None
+        evidence.pop("reappeared", None)
+    elif "closed" in (evidence.get("sites") or {}).values():
+        if not evidence.get("reappeared"):
+            evidence.update(reappeared=observed.isoformat(), rechecks=0)
+            job.career_pending = job.career_pending or "unavailable"
+    else:
+        job.online = 1
+        if job.status == "offline":
+            job.status = "scored" if job.score is not None else "new"
+        job.note = (f"back online {now().date().isoformat()}; " + (job.note or ""))[:2000]
+        if job.career_pending == "unavailable":
+            job.career_pending = None
+        back = 1
+    if evidence != (job.career_evidence or {}):
+        job.career_evidence = evidence
+    return back
+
+
+def _absent(s, job, observed) -> int:
+    """A followed site's listing has stopped showing the posting for as long as the absence rule allows. Its page is
+    checked a few times first (pending); without an answer the absence rule decides, as for any other source.
+    Returns 1 when the posting goes offline."""
+    from .careers_review import RECHECKS
+
+    evidence = dict(job.career_evidence or {})
+    if not evidence.get("absent_since"):
+        evidence.update(absent_since=observed.isoformat(), rechecks=0)
+        job.career_evidence = evidence
+        job.career_pending = job.career_pending or "unavailable"
+        return 0
+    if job.career_pending == "unavailable" and evidence.get("rechecks", 0) < RECHECKS:
+        return 0
+    if job.career_pending in ("unavailable", "conflict"):
+        job.career_pending = None
+    _take_offline(job)
+    main = s.get(Job, job.duplicate_of) if job.duplicate_of else None
+    if main is not None and main.online and not _still_read(s, main):
+        _take_offline(main)
+    return 1
 
 
 def upsert(rows: Iterable[dict[str, Any]], *, source: str, scope: str | None = None, complete: bool = True, stale_days: int = 0,
@@ -79,7 +149,8 @@ def upsert(rows: Iterable[dict[str, Any]], *, source: str, scope: str | None = N
         if listing and listing.get("_revision"):
             follow = s.get(CareerFollow, listing["id"])
             if not follow or follow.revision != listing["_revision"]:
-                return {"seen": 0, "new": 0, "back": 0, "offline": 0}
+                # The configuration changed while the site was read: nothing was stored, and it is no reading.
+                return {"seen": 0, "new": 0, "back": 0, "offline": 0, "superseded": True}
         version = onboarding_fields.rule_version(s, rules) if rules.get("groups") else None
         for r in rows:
             sid = str(r["source_id"])
@@ -97,9 +168,8 @@ def upsert(rows: Iterable[dict[str, Any]], *, source: str, scope: str | None = N
                 j = Job(source=source, source_id=sid, status="new")
                 s.add(j)
                 new += 1
-            elif listing and not j.online and not j.career_pending:
-                # A reappearing list item warrants a new detail check, never an automatic reopening.
-                j.career_pending = "unavailable"
+            elif listing:
+                back += _seen_again(j, observed, listing)
             elif not j.online and not j.career_pending and not j.career_evidence:
                 j.online = 1
                 if j.status == "offline":
@@ -117,15 +187,7 @@ def upsert(rows: Iterable[dict[str, Any]], *, source: str, scope: str | None = N
             partial = str(r.get("jd_partial") or "")
             keep_text = partial == "summary" and j.jd_partial in fulltext.FROM_PAGE and bool((j.jd_text or "").strip())
             edited = dict(j.edited or {})
-            changed_target = (listing and any(
-                r.get(k) and getattr(j, k) and getattr(j, k) != r[k] for k in ("apply_url", "ats", "tenant", "channel", "term"))
-                and j.application)
-            if changed_target:
-                from .careers_review import protect_target
-                protect_target(j, j.apply_url)
-                j.career_pending = "target"
-                j.last_seen = observed
-                continue
+            app = j.application
             for f in FIELDS:
                 v = r.get(f)
                 if not v or (f == "jd_text" and keep_text):
@@ -133,6 +195,13 @@ def upsert(rows: Iterable[dict[str, Any]], *, source: str, scope: str | None = N
                 if f in edited:      # the applicant corrected it: theirs stays; what the source says now is kept to show them
                     edited[f] = v
                     continue
+                if listing and app is not None and f in TARGET and getattr(j, f) and getattr(j, f) != v:
+                    if app.status == UNKNOWN:
+                        continue      # an outcome not known yet is looked for where it was sent, nowhere else
+                    if app.status not in SENT and app.drafts and app.drafts[-1].review_status == "approved":
+                        # The approval was given for the old address; it no longer matches the posting (see
+                        # material_plans.job_revision), so the application is prepared again and approved anew.
+                        j.career_pending = "target"
                 setattr(j, f, v)
             if edited != (j.edited or {}):
                 j.edited = edited
@@ -142,6 +211,13 @@ def upsert(rows: Iterable[dict[str, Any]], *, source: str, scope: str | None = N
                 j.tenant = scope        # which listing it belongs to is how it is found again below
             j.last_seen = observed
             j.missed_since = None
+            if listing and j.duplicate_of:
+                main = s.get(Job, j.duplicate_of)
+                if main is not None and not _still_read(s, main):
+                    # The main record came from a site that is no longer read (an upgraded careers page): it lives on
+                    # through this listing, with its application, approval and edits.
+                    main.last_seen, main.missed_since = observed, None
+                    back += _seen_again(main, observed, listing)
             if version:
                 onboarding_fields.record(s, j, rules, version)
         if complete or stale_days:
@@ -162,9 +238,7 @@ def upsert(rows: Iterable[dict[str, Any]], *, source: str, scope: str | None = N
                     if j.missed_since.replace(tzinfo=None) > cut:
                         continue
                 if listing:
-                    from . import careers
-                    if not j.career_pending:
-                        careers.observe(j, listing.get("site_id", listing["id"]), "unknown", observed.isoformat())
+                    offline += _absent(s, j, observed)
                     continue
                 j.online = 0
                 offline += 1
@@ -192,7 +266,7 @@ def company_name(name: str) -> str:
     What was kept is not changed - this is how it is read."""
     text = " ".join(str(name or "").split())
     m = _GLUED.search(text)
-    return (text[: m.start()].strip(" -â€“â€”Â·|,;") if m and m.start() > 0 else text)[:200]
+    return (text[: m.start()].strip(" -–—·|,;") if m and m.start() > 0 else text)[:200]
 
 
 def norm_title(title: str) -> str:
@@ -229,8 +303,6 @@ def archive_old() -> int:
     n = 0
     with db.session() as s:
         for j in s.query(Job).filter(Job.archived_at.is_(None)):
-            if j.review_reason:
-                continue
             a = j.application
             st = stages.stage(j.status, bool(j.online), j.deadline or "", a.status if a else None)
             last = max(x.replace(tzinfo=None) for x in (j.last_seen, a.updated_at if a else None, a.submitted_at if a else None, j.first_seen) if x is not None)
@@ -330,7 +402,8 @@ def link_duplicates() -> int:
                 if (j.source == main.source and j.tenant == main.tenant and not same_copy
                         and not same_number and not careers.same_posting(main, j)):
                     continue
-                if abs((j.first_seen - main.first_seen).days) > window or (j.term and main.term and j.term != main.term):
+                # the term is worded differently by different sources ("Summer 2027" vs "2027")
+                if abs((j.first_seen - main.first_seen).days) > window or careers.terms_differ(j.term, main.term):
                     continue
                 if j.source not in ("manual", "pdportal") and main.source not in ("manual", "pdportal"):
                     if isinstance(k, str) and k.startswith("u:"):
@@ -338,11 +411,13 @@ def link_duplicates() -> int:
                     if (j.career_pairs or {}).get(str(main.id)) in ("different", "same"):
                         continue
                     if archived or not careers.same_posting(main, j) or j.application:
+                        # A possible duplicate is only a hint. Identical copy on one board under n numbers is
+                        # compared with the first of them, not pairwise: n - 1 hints, not n(n - 1) / 2.
+                        if same_copy and j.source == main.source and main is not ordered[0]:
+                            continue
                         if same_number or norm_company(main.company) == norm_company(j.company) or (isinstance(k, tuple) and k[0] == "detail"):
                             for left, right in ((j, main), (main, j)):
                                 left.career_pairs = {**(left.career_pairs or {}), str(right.id): "possible"}
-                                if right.application and not left.career_pending:
-                                    left.career_pending = "duplicate"
                         continue
                 if j.application is not None:
                     continue
@@ -383,7 +458,10 @@ def run(*, notify_user: bool = True) -> dict[str, Any]:
             kw.setdefault("stale_days", 5)
             stats = _stats if _stats is not None else {"_filtered": []}
             rows = rows_fn() if _stats is not None else list(intake.apply(rows_fn(), stats, rules))
-            summary["sources"][name] = upsert(rows, source=source, scope=scope, rules=rules, filtered=stats.pop("_filtered", []), **kw)
+            stored = upsert(rows, source=source, scope=scope, rules=rules, filtered=stats.pop("_filtered", []), **kw)
+            if stored.pop("superseded", False):
+                return      # read under a configuration that has changed since: nothing was stored, nothing to report
+            summary["sources"][name] = stored
             summary["intake"][name] = stats
         except NeedsHuman:
             raise
@@ -508,7 +586,8 @@ def remember(summary: dict[str, Any]) -> None:
                        decline=read * 2 < int(baseline or 0))
             if not row["partial"]:
                 row.update(ok_at=at, last_complete=read)
-            row.update(error="", error_at="", fails=0, read=read, kept=int(ik.get("kept", st.get("seen", 0))),
+            # (a source that is always partial still shows when it was last read)
+            row.update(read_at=at, error="", error_at="", fails=0, read=read, kept=int(ik.get("kept", st.get("seen", 0))),
                        new=int(st.get("new", 0)), dropped={k: int(v) for k, v in (ik.get("dropped") or {}).items()}, screened="read" in ik)
         hist[name] = row
     # a source that is gone from the list and was not read for a month is forgotten
@@ -532,7 +611,7 @@ def report() -> dict[str, Any]:
         # (source, listing, score, status, ruled out, the line this posting is held to)
         jobs = [(j.source, j.tenant or "", j.score, j.status, bool(j.exclusion), line(j.company, j.source),
                  ((j.career_evidence or {}).get("origin") or {}).get("site"))
-                for j in s.query(Job).filter(Job.online == 1, Job.review_reason.is_(None), Job.duplicate_of.is_(None), Job.archived_at.is_(None))]
+                for j in s.query(Job).filter(Job.online == 1, Job.duplicate_of.is_(None), Job.archived_at.is_(None))]
 
     def stand(mine: list[tuple[Any, ...]]) -> dict[str, int]:
         return {"total": len(mine), "unscored": sum(1 for j in mine if j[2] is None), "excluded": sum(1 for j in mine if j[2] is not None and (j[4] or j[3] == "skipped")),
@@ -546,7 +625,7 @@ def report() -> dict[str, Any]:
         lines = sorted({j[5] for j in mine}) or [own]      # more than one on a board that lists several employers, some of them priority
         return {"name": name, "label": label, "ok_at": h.get("ok_at") or None, "error": h.get("error") or "", "error_at": h.get("error_at") or None, "fails": int(h.get("fails", 0)),
                 "read": h.get("read"), "kept": h.get("kept"), "new": h.get("new"), "screened": bool(h.get("screened")), "dropped": dropped, "now": stand(mine),
-                "method": h.get("method"), "partial": h.get("partial"), "decline": h.get("decline"),
+                "method": h.get("method"), "partial": h.get("partial"), "decline": h.get("decline"), "read_at": h.get("read_at") or None,
                 "line": lines[0], "lines": lines, **more}
 
     rows = []

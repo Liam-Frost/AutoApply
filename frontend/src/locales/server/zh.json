@@ -1207,7 +1207,7 @@
  "server.careers.failed": "失败",
  "server.careers.matched": "有匹配岗位",
  "server.careers.partial": "部分完成",
- "server.careers.pending": "岗位待核实，已暂停自动申请。",
+ "server.careers.pending": "岗位待核实，不影响申请。",
  "server.careers.restricted": "访问受限",
  "server.careers.succeeded": "完成",
  "server.careers.summary": "试读{p2}，读取 {p0} 个岗位，匹配 {p1} 个。请在来源页查看。",

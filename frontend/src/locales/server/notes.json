@@ -1207,7 +1207,7 @@
  "server.careers.failed": "Followed employer sites and preview history. failed",
  "server.careers.matched": "Followed site preview and status. matching postings found",
  "server.careers.partial": "Followed employer sites and preview history. partially completed",
- "server.careers.pending": "Followed employer sites and preview history. Posting needs verification. Automatic applications are paused.",
+ "server.careers.pending": "Calendar and alarm note for a posting that needs verification. Must not say applying is paused.",
  "server.careers.restricted": "Followed site preview and status. access restricted",
  "server.careers.succeeded": "Followed employer sites and preview history. completed",
  "server.careers.summary": "Followed employer sites and preview history. Preview {p2}. Read {p0} postings, {p1} matched. See Sources.",

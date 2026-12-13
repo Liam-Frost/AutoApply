@@ -532,10 +532,9 @@ SOURCE_LABEL = {"eightfold": "Eightfold", "oracle": "Oracle Cloud HCM", "pdporta
 def _job_row(j: Job, a: Application | None) -> dict[str, Any]:
     reason = j.review_reason
     return {
-        "availability": "pending" if reason else "open" if j.online else "closed",
+        "availability": "open" if j.online else "closed", "pending": bool(reason),
         "reason": reason, "checked_at": (j.career_evidence or {}).get("verified"),
         "possible_duplicate_count": list((j.career_pairs or {}).values()).count("possible"),
-        "review_blocked": bool(reason or j.duplicate_of or not j.online),
         "id": j.id, "source": j.source, "source_id": j.source_id, "company": discover.company_name(j.company), "title": j.title, "direction": j.direction,
         "score": j.score, "term": j.term, "months": j.months, "salary": j.salary, "work_type": j.work_type or j.location,
         "deadline": j.deadline, "channel": j.channel, "status": j.status, "online": bool(j.online), "exclusion": j.exclusion,
@@ -566,11 +565,8 @@ def list_jobs() -> dict[str, Any]:
 
     with db.session() as s:
         ctx = applications.context(s, dates=False)
-        postings = s.query(Job).filter(Job.duplicate_of.is_(None)).all()
-        blocked_ids = careers_review.blocked_ids(s, postings)
-        rows = [{**_job_row(j, j.application), **_job_app(j, j.application, ctx), "archived": j.archived_at is not None,
-                 "directions": persona.directions(j, s), "material_revision": material_plans.job_revision(j),
-                 "review_blocked": j.id in blocked_ids} for j in postings]
+        rows = [{**_job_row(j, j.application), **_job_app(j, j.application, ctx), "directions": persona.directions(j, s), "material_revision": material_plans.job_revision(j), "archived": j.archived_at is not None}
+                for j in s.query(Job).filter(Job.duplicate_of.is_(None)).all()]
         dup: dict[int, int] = {}
         for (main_id,) in s.query(Job.duplicate_of).filter(Job.duplicate_of.isnot(None)):
             dup[main_id] = dup.get(main_id, 0) + 1
@@ -580,12 +576,13 @@ def list_jobs() -> dict[str, Any]:
     from .. import employers as _emp
 
     _prio = _emp.priority_names()
+    pending = 0
     for r in rows:
         r["priority"] = _emp.is_priority(r["company"], r["source"], _prio)
         if not r["archived"]:
-            stage = "pending" if r["availability"] == "pending" else r["stage"]
-            counts[stage] = counts.get(stage, 0) + 1
-    return {"jobs": rows, "counts": counts, "groups": [{"key": k, "label": lab} for k, lab in stages.GROUPS],
+            counts[r["stage"]] = counts.get(r["stage"], 0) + 1
+            pending += r["pending"]
+    return {"jobs": rows, "counts": counts, "pending": pending, "groups": [{"key": k, "label": lab} for k, lab in stages.GROUPS],
             "stages": [{"key": k, "label": v[0], "group": v[1], "tone": v[2]} for k, v in stages.STAGES.items()]}
 
 
@@ -593,6 +590,12 @@ def list_jobs() -> dict[str, Any]:
 def recheck_posting(job_id: int, body: dict[str, Any] = Body(...)):
     _career_body(body, {"request_id", "revision"})
     return careers_review.enqueue(job_id, body["revision"], body["request_id"])
+
+
+@app.post("/api/jobs/{job_id}/clear-pending")
+def clear_pending(job_id: int, body: dict[str, Any] = Body(...)):
+    _career_body(body, {"revision"})
+    return careers_review.clear(job_id, body["revision"])
 
 
 @app.post("/api/jobs/{job_id}/duplicate-review")
@@ -610,7 +613,6 @@ def get_job(job_id: int) -> dict[str, Any]:
         a = j.application
         out = _job_row(j, a)
         out.update(careers_review.describe(s, j))
-        out["review_blocked"] = careers_review.blocked(s, j)
         out.update(directions=persona.directions(j, s), material_revision=material_plans.job_revision(j))
         out["duplicates"] = [{"id": x.id, "source_label": SOURCE_LABEL.get(x.source, x.source), "title": x.title, "apply_url": x.apply_url, "online": bool(x.online)}
                              for x in s.query(Job).filter(Job.duplicate_of == j.id)]
@@ -695,7 +697,7 @@ def bulk_jobs(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
                 else:
                     skipped += 1
             elif action == "score":
-                if j.review_reason or (len((j.jd_text or "").strip()) < 200 and j.jd_partial != "summary"):      # (a summary's page is read before it is scored)
+                if len((j.jd_text or "").strip()) < 200 and j.jd_partial != "summary":      # (a summary's page is read before it is scored)
                     skipped += 1
                 else:
                     todo.append((jid, ""))
@@ -716,7 +718,8 @@ def patch_job(job_id: int, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     allowed = {"status", "score", "note", *EDITABLE}
     with db.session() as s:
         j = _404(s.get(Job, job_id))
-        prior_target = j.apply_url
+        if j.application and j.application.status == UNKNOWN and j.source not in ("manual", "pdportal"):
+            careers_review.protect_target(j, j.apply_url)      # an unknown outcome is looked for where it was sent
         edited = dict(j.edited or {})
         for k in body.get("use_source") or []:
             if k in edited:
@@ -736,9 +739,6 @@ def patch_job(job_id: int, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
                     continue
                 edited.setdefault(k, getattr(j, k) or "")      # (what the source said when the applicant first changed it)
             setattr(j, k, v)
-        if prior_target != j.apply_url and j.source not in ("manual", "pdportal") and j.application:
-            careers_review.protect_target(j, prior_target)
-            j.career_pending = "target"
         if edited != (j.edited or {}):
             j.edited = edited
     return {"ok": True}
@@ -783,8 +783,6 @@ def _start_draft(job_id: int, body: dict[str, Any]) -> dict[str, Any]:
         if old := delivery_review.request(s, scope, body):
             return {"task_id": int(old.result_ref)}
         j = _404(s.get(Job, job_id))
-        if careers_review.blocked(s, j):
-            raise HTTPException(409, T("server.careers.pending"))
         _check_material_job(j, body)
         if s.query(Task.id).filter_by(kind="apply", ref=f"job:{job_id}", status="running").first():
             raise HTTPException(409, "application_in_progress")
@@ -2328,7 +2326,7 @@ def _weekly(s: Any, weeks: int = 12) -> list[dict[str, Any]]:
 def _closing_soon(s: Any, limit: int = 6) -> list[dict[str, Any]]:
     """Jobs not applied to yet, soonest deadline first (with a link, so they can actually be applied to)."""
     rows = []
-    for j in s.query(Job).filter(Job.online == 1, Job.review_reason.is_(None), Job.deadline != "", Job.duplicate_of.is_(None)):
+    for j in s.query(Job).filter(Job.online == 1, Job.deadline != "", Job.duplicate_of.is_(None)):
         if stages.stage(j.status, True, j.deadline or "", j.application.status if j.application else None) != "not_applied":
             continue
         rows.append({"id": j.id, "company": j.company, "title": j.title, "deadline": j.deadline, "score": j.score, "has_link": bool(j.apply_url),
@@ -2340,7 +2338,7 @@ def _closing_soon(s: Any, limit: int = 6) -> list[dict[str, Any]]:
 def _stage_counts(s: Any) -> dict[str, int]:
     out: dict[str, int] = {}
     for j in s.query(Job).filter(Job.duplicate_of.is_(None), Job.archived_at.is_(None)):
-        k = "pending" if j.review_reason else stages.stage(j.status, bool(j.online), j.deadline or "", j.application.status if j.application else None)
+        k = stages.stage(j.status, bool(j.online), j.deadline or "", j.application.status if j.application else None)
         out[k] = out.get(k, 0) + 1
     return out
 
@@ -4061,7 +4059,7 @@ def _contacts_for(company: str) -> list[dict[str, Any]]:
 def list_contacts() -> list[dict[str, Any]]:
     with db.session() as s:
         open_by: dict[str, int] = {}
-        for (co,) in s.query(Job.company).filter(Job.online == 1, Job.review_reason.is_(None), Job.duplicate_of.is_(None), Job.archived_at.is_(None)):
+        for (co,) in s.query(Job.company).filter(Job.online == 1, Job.duplicate_of.is_(None), Job.archived_at.is_(None)):
             k = discover.norm_company(co or "")
             open_by[k] = open_by.get(k, 0) + 1
         rows = [_contact(c, open_by.get(discover.norm_company(c.company), 0)) for c in s.query(Contact).order_by(Contact.company, Contact.name)]
@@ -4148,14 +4146,13 @@ def list_employers() -> dict[str, Any]:
 
     employers.migrate_legacy()
     watched = careers.listing()
-    sources = careers.sources()
     scopes = {}
-    for entry in sources:
+    for entry in careers.entries():      # (a paused employer's postings are still counted)
         scopes.setdefault(employers.source_of(entry), []).append(entry)
     counts = {}
     with db.session() as s:
         jobs = s.query(Job).options(load_only(Job.source, Job.tenant, Job.apply_url, Job.career_evidence))
-        for job in jobs.filter(Job.online == 1, Job.review_reason.is_(None), Job.duplicate_of.is_(None)):
+        for job in jobs.filter(Job.online == 1, Job.duplicate_of.is_(None)):
             entries = [*scopes.get((job.source, job.tenant or ""), []), *scopes.get((job.source, None), [])]
             for eid in {entry["id"] for entry in entries if discover._belongs(job, entry)}:
                 counts[eid] = counts.get(eid, 0) + 1

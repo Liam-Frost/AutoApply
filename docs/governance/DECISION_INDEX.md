@@ -11,6 +11,8 @@ A derived view of every decision log and ADR. The source column says where the f
 | D-20261213-careers-board-proof | 2026-12-13 | B | active | agent | false | 招聘站归属复查与共享冷却 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-cooldown | 2026-12-13 | B | active | agent | false | 站点限流后的识别任务与公开页面读取 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-evidence | 2026-12-13 | B | active | agent | false | 复核边界与重复申请保护 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261213-careers-hints | 2026-12-13 | C | active | human | true | 待确认、疑似重复和来源停用是拦截申请，还是只作提示？ | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261213-careers-intake-assertion | 2026-12-13 | C | active | human | true | 受保护测试里检查旧拦截规则的断言怎么处理？ | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-learn | 2026-12-13 | B | active | agent | false | 普通网页规则及自有域名 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-notify | 2026-12-13 | B | active | agent | false | 试读资格和通知认领 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-oracle-assets | 2026-12-13 | B | active | agent | false | Oracle 公开页面静态资源 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |

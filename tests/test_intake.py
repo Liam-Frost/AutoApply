@@ -115,5 +115,8 @@ def test_identical_copy_with_different_numbers_stays_separate_and_blocks_repeat_
         s.add(Application(job_id=first.id, status="submitted"))
         second_id = second.id
     assert discover.link_duplicates() == 0
-    from autoapply import careers
-    assert careers.blocked(second_id)
+    with db.session() as s:
+        # A note only (D-20261213-careers-hints): the pair stays on record, the posting is not set aside.
+        second = s.get(Job, second_id)
+        assert second.duplicate_of is None and second.career_pending is None
+        assert list(second.career_pairs.values()) == ["possible"]

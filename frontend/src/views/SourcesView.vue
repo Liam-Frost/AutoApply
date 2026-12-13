@@ -50,9 +50,11 @@ const COLUMNS = computed(() => [
 ])
 const more = (r) => !!r.error || r.dropped.length > 0
 const toggle = (r) => { if (more(r)) open.value = open.value === r.name ? null : r.name }
+// (the last read, a partial one too: a source that only ever reads partially has been read all the same)
 function lastOf(r) {
-  if (r.error) return { primary: r.ok_at ? fmtTime(r.ok_at) : '', secondary: r.fails > 1 ? T('sources.failedTimes', { n: r.fails }) : T('sources.readFailed'), tone: 'bad', tip: r.error }
-  return { primary: r.ok_at ? fmtTime(r.ok_at) : '', secondary: r.ok_at ? '' : T('sources.notReadYet'), tone: r.ok_at ? '' : 'muted' }
+  const at = r.read_at || r.ok_at
+  if (r.error) return { primary: at ? fmtTime(at) : '', secondary: r.fails > 1 ? T('sources.failedTimes', { n: r.fails }) : T('sources.readFailed'), tone: 'bad', tip: r.error }
+  return { primary: at ? fmtTime(at) : '', secondary: at ? '' : T('sources.notReadYet'), tone: at ? '' : 'muted' }
 }
 </script>
 

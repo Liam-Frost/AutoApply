@@ -130,12 +130,12 @@ def add(name: str, url: str, *, priority: bool = True) -> dict[str, Any]:
 
 
 def _new(rows: list, name: str, url: str, priority: bool) -> dict[str, Any]:
-    from .sources.careers_access import _public_link
-
     name, url = name.strip(), url.strip()
     if url and "//" not in url:
         url = "https://" + url
-    if not _public_link("", url):
+    # (As before: any address with a host. Whether the program may open it by itself - HTTPS, a public host name, no
+    # port - is decided where it is read; an address that does not qualify is left for the person to confirm.)
+    if not url or not urlparse(url).netloc:
         raise ValueError(T("server.employers.enterTheUrlOf"))
     d = detect(url)
     if not name:
@@ -180,6 +180,29 @@ def source_of(e: dict[str, Any]) -> tuple[str, str | None]:
 
 
 def rows_for(e: dict[str, Any], terms: list[str], keep: Callable[..., bool]) -> Iterator[dict[str, Any]]:
+    if e.get("preview_only"):
+        return _probing(_rows_for(e, terms, keep))
+    return _rows_for(e, terms, keep)
+
+
+def _probing(rows: Iterator[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+    """A trial read's rows: its requests are probes (public.PROBING) - a "too many requests" they get is kept apart
+    and does not pause the regular scans."""
+    from .sources import public
+
+    rows = iter(rows)
+    while True:
+        token = public.PROBING.set(True)
+        try:
+            row = next(rows)
+        except StopIteration:
+            return
+        finally:
+            public.PROBING.reset(token)
+        yield row
+
+
+def _rows_for(e: dict[str, Any], terms: list[str], keep: Callable[..., bool]) -> Iterator[dict[str, Any]]:
     from .sources import bigtech, public, watch
 
     k, ref = e["kind"], e["ref"]
@@ -189,8 +212,12 @@ def rows_for(e: dict[str, Any], terms: list[str], keep: Callable[..., bool]) -> 
         from .sources.careers_readers import eightfold
         return eightfold(e, terms, keep)
     if k == "oracle":
+        from .models import Job
         from .sources.careers_readers import oracle
-        return oracle(e, keep)
+        with db.session() as s:      # (postings already read: their descriptions are not read again)
+            known = {sid for (sid,) in s.query(Job.source_id).filter(
+                Job.source == "oracle", Job.tenant == ref["host"] + "/" + ref["site"], Job.jd_text != "")}
+        return oracle(e, keep, known=known)
     if k == "greenhouse":
         return public.greenhouse(ref["board"])
     if k == "lever":
@@ -200,7 +227,7 @@ def rows_for(e: dict[str, Any], terms: list[str], keep: Callable[..., bool]) -> 
     if k == "smartrecruiters":
         return public.smartrecruiters(ref["company"], keep)
     if k == "workday":
-        return public.workday(ref["host"], ref["tenant"], ref["site"], search=ref.get("search", ""), keep=keep, company=e.get("name", ""))
+        return public.workday(ref["host"], ref["tenant"], ref["site"], search=ref.get("search", ""), keep=keep, company=e.get("name", ""), report=e)
     if k == "feed":
         return public.feed(ref["url"], e["name"], e["id"], ref.get("style", "employer: title"))
     return watch.scan(e, keep)
@@ -235,11 +262,11 @@ def read_in_browser(boards: list[dict[str, Any]], terms: list[str], keep: Callab
         with browser.open_page(BOARD_PAGES, url=f"https://{host}/en-US/{site}", operation="scan",
                                public_only=True, _public_routes=routes) as page:
             if search is not None:
-                return list(public.workday_in_page(page, host, tenant, site, search=search, keep=keep, company=e.get("name", "")))
+                return list(public.workday_in_page(page, host, tenant, site, search=search, keep=keep, company=e.get("name", ""), report=e))
             seen: set[str] = set()
             rows = []
             for q in terms:
-                for r in public.workday_in_page(page, host, tenant, site, search=q, limit=200, keep=keep, company=e.get("name", "")):
+                for r in public.workday_in_page(page, host, tenant, site, search=q, limit=200, keep=keep, company=e.get("name", ""), report=e):
                     if r["source_id"] not in seen:
                         seen.add(r["source_id"])
                         rows.append({**r, "source": e["ref"]["key"], "company": e.get("name") or r.get("company", "")})

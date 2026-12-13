@@ -5750,7 +5750,6 @@
     "unavailable": "Could not verify the posting",
     "conflict": "Conflicting sources or applications",
     "target": "Application address changed",
-    "duplicate": "An application may already exist",
     "closed": "Closed",
     "open": "Open",
     "unknown": "Unknown",
@@ -5767,7 +5766,45 @@
     "feed": "Feed",
     "builtin": "Built-in reader",
     "lastChecked": "Last verified {when}",
-    "sourceInactive": "This source is inactive. You can still view the posting.",
-    "added": "Following {name}. Check preview progress under Manage sites."
+    "added": "Following {name}. Check preview progress under Manage sites.",
+    "why": {
+      "unavailable": "The last check could not confirm that this posting is still open. You can still apply: the agent checks the page when it applies.",
+      "conflict": "Sources disagree on whether this posting is open. You can still apply: the agent checks the page when it applies.",
+      "target": "The source changed the application address after the draft was approved. The application is prepared again and asks for your approval again before it is sent."
+    },
+    "possibleTag": "Possible duplicate",
+    "possibleHow": "Another posting may be the same job. Both stay and you can apply to either. Open the other one to compare.",
+    "sourcePausedTag": "Source paused",
+    "sourcePaused": "This posting’s source is no longer read. The posting stays and you can still apply.",
+    "recheckState": {
+      "queued": "Recheck queued",
+      "running": "Rechecking",
+      "held": "Recheck waiting · the queue is paused",
+      "waiting_human": "Recheck waiting for you",
+      "succeeded": "Recheck done · state updated",
+      "done": "Recheck done",
+      "failed": "Recheck inconclusive · nothing changed",
+      "superseded": "Recheck outdated · the posting changed meanwhile",
+      "cancelled": "Recheck cancelled"
+    },
+    "stale": "This posting changed meanwhile. It is shown as it is now. Try again.",
+    "markedSame": "Marked as the same posting",
+    "markedDifferent": "Marked as different postings",
+    "cleared": "Note cleared",
+    "clearNote": "Clear this note",
+    "applied": {
+      "both": "Both have an application",
+      "this": "This posting has an application",
+      "other": "The other posting has an application"
+    },
+    "decidedSame": "Same posting, by your decision",
+    "evidenceTitle": "Checks of this posting",
+    "noEvidence": "Not checked yet",
+    "rechecks": "Rechecked {n} time without a conclusion | Rechecked {n} times without a conclusion",
+    "pendingFilter": "Needs verification · {n}",
+    "pendingFilterHow": "Postings that need verification stay in their own tab. Show only them in this tab.",
+    "queuePaused": "Queued · the queue is paused",
+    "configuredGates": "Identify sites again starts from this site and needs it on",
+    "deferred": "Rate limited · retried automatically"
   }
 }

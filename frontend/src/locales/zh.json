@@ -5750,7 +5750,6 @@
     "unavailable": "无法核实入口",
     "conflict": "来源或申请记录冲突",
     "target": "申请地址已变化",
-    "duplicate": "可能已有申请",
     "closed": "已关闭",
     "open": "招聘中",
     "unknown": "无法确认",
@@ -5767,7 +5766,45 @@
     "feed": "订阅",
     "builtin": "内置来源",
     "lastChecked": "上次核实 {when}",
-    "sourceInactive": "该来源已停用，仍可查看岗位。",
-    "added": "已关注 {name}，可在站点管理查看试读进度。"
+    "added": "已关注 {name}，可在站点管理查看试读进度。",
+    "why": {
+      "unavailable": "最近一次核实无法确认岗位仍在招聘。仍可申请，Agent 申请时会在页面上确认。",
+      "conflict": "各来源对岗位是否仍在招聘说法不一。仍可申请，Agent 申请时会在页面上确认。",
+      "target": "草稿批准后，来源修改了申请地址。程序会重新准备这份申请，发送前需要你重新批准。"
+    },
+    "possibleTag": "可能重复",
+    "possibleHow": "另一个岗位可能是同一职位。两个都保留，可任选其一申请。打开另一个岗位可对比。",
+    "sourcePausedTag": "来源已停用",
+    "sourcePaused": "此岗位的来源已停止读取。岗位保留，仍可申请。",
+    "recheckState": {
+      "queued": "核实已排队",
+      "running": "核实中",
+      "held": "核实待执行 · 队列已暂停",
+      "waiting_human": "核实待你处理",
+      "succeeded": "核实完成 · 状态已更新",
+      "done": "核实完成",
+      "failed": "核实无结论 · 未作改动",
+      "superseded": "核实已失效 · 岗位已变化",
+      "cancelled": "核实已取消"
+    },
+    "stale": "岗位已有变化，已按最新状态显示。请重试。",
+    "markedSame": "已标为同一岗位",
+    "markedDifferent": "已标为不同岗位",
+    "cleared": "已清除提示",
+    "clearNote": "清除此提示",
+    "applied": {
+      "both": "两个岗位都有申请",
+      "this": "此岗位有申请",
+      "other": "另一个岗位有申请"
+    },
+    "decidedSame": "已判定为同一岗位",
+    "evidenceTitle": "核实记录",
+    "noEvidence": "尚未核实",
+    "rechecks": "已复核 {n} 次，无结论",
+    "pendingFilter": "待核实 · {n}",
+    "pendingFilterHow": "待核实的岗位仍在各自的标签中。在当前标签中只显示这些岗位。",
+    "queuePaused": "排队中 · 队列已暂停",
+    "configuredGates": "“重新识别”从此站点开始，需保持启用",
+    "deferred": "访问受限 · 稍后自动重试"
   }
 }

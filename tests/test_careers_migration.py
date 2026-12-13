@@ -166,6 +166,8 @@ def test_old_page_upgrades_once_and_can_retry_without_moving_approval(old_databa
         alternative = s.query(Job).filter_by(source="lever").one()
         assert alternative.duplicate_of == 47 and alternative.application is None
         assert s.query(CareerBatch).filter_by(operation="rediscover").count() == 2
+        # the page is no longer read; its posting is kept up to date through the new board's listing
+        assert s.get(Job, 47).last_seen == alternative.last_seen and s.get(Job, 47).online
 
 
 @pytest.mark.parametrize(("key", "host", "domain"), [
@@ -208,8 +210,8 @@ def test_builtin_comparison_reuses_real_legacy_rows_without_cutover(old_database
         assert saved.career_evidence["origin"]["site"] == source["site_id"]
     changed = {**new, "apply_url": new["apply_url"] + "&different=1"}
     discover.upsert([changed], source=key, listing=source)
-    _assert_approval(old, pending="target")
-    assert careers.blocked(47)
+    # the source moved the address after the approval: the row follows the source and the approval asks to be renewed
+    _assert_approval({**old, "apply_url": changed["apply_url"]}, pending="target")
     assert careers.sources()[0]["ref"] == {"key": key}
 
 

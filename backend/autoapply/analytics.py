@@ -265,8 +265,6 @@ def applications(w: Window, bucket: str = "") -> dict[str, Any]:
                     reply_times.append(t)
         missed = []
         for j in s.query(Job).filter(Job.duplicate_of.is_(None), Job.score >= 7.5):
-            if j.review_reason:
-                continue
             a_ = j.application
             # closed without an application sent - also one that was begun and stopped short of sending
             st = "offline" if not j.online or j.status == "offline" else "expired" if stages._past(j.deadline or "") else ""

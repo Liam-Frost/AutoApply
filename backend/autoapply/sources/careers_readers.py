@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import time
 from contextlib import contextmanager
 from asyncio import CancelledError
 from urllib.parse import urljoin, urlsplit
@@ -10,7 +11,7 @@ import httpx
 from playwright.sync_api import Error as BrowserError
 
 from .. import browser
-from . import bigtech
+from . import bigtech, public
 from .public import _text
 
 
@@ -21,9 +22,36 @@ def _oracle_asset(target, resource_type):
             and ".." not in target.path.split("/") and not target.query)
 
 
-@contextmanager
-def public_page(url, clues=None, *, oracle_site=False):
+# Files a page needs to draw itself, fetched from another site (a CDN) without cookies or a stored sign-in.
+_ASSETS = {"script", "stylesheet", "font"}
+# Requests whose loss can leave a listing empty: a page that lost one of them is never read as a complete list.
+_NEEDED = {"script", "xhr", "fetch"}
+
+
+def _asset(url):
+    """A public file from another site, fetched without the page's cookies (None: not available)."""
     from .careers_access import _public_link
+
+    if not _public_link("", url):
+        return None
+    try:
+        got = httpx.get(url, timeout=15, follow_redirects=False, headers=public.UA)
+    except httpx.HTTPError:
+        return None
+    return got if got.status_code == 200 and len(got.content) <= 10_000_000 else None
+
+
+@contextmanager
+def public_page(url, clues=None, *, oracle_site=False, blocked=None):
+    """A fresh public browser page for one recruitment site. Requests to the site itself are checked hop by hop;
+    scripts, styles and fonts from other sites are fetched without cookies; everything else that leaves the site, and
+    every request that is not GET or HEAD, is refused. Each refused or failed script, XHR or fetch is added to
+    ``blocked`` (a list), so that a page that could not load what it needed is not taken for a complete list."""
+    from .careers_access import _public_link
+
+    def lost(req):
+        if blocked is not None and req.resource_type in _NEEDED:
+            blocked.append(req.url)
 
     origin = urlsplit(url)
     if not _public_link("", url):
@@ -67,6 +95,15 @@ def public_page(url, clues=None, *, oracle_site=False):
             if (target.scheme, target.netloc) != (origin.scheme, origin.netloc) or req.method not in ("GET", "HEAD"):
                 if clues is not None and target.scheme == "https":
                     clues.append((req.url, "indirect"))
+                # (Oracle's pages load only the files allowed above.)
+                if not oracle_site and req.method == "GET" and req.resource_type in _ASSETS:
+                    asset = _asset(req.url)
+                    if asset is not None:
+                        keep = ("content-type", "access-control-allow-origin", "timing-allow-origin")
+                        route.fulfill(status=200, body=asset.content,
+                                      headers={k: v for k, v in asset.headers.items() if k.lower() in keep})
+                        return
+                lost(req)
                 route.abort()
                 return
             try:
@@ -85,6 +122,7 @@ def public_page(url, clues=None, *, oracle_site=False):
             except BrowserError:
                 response = None
             if response is None:
+                lost(req)
                 route.abort()
             else:
                 route.fulfill(response=response)
@@ -124,7 +162,8 @@ def _domain(client, e):
     configured = e["ref"].get("domain")
     if configured:
         return configured
-    response = client.get(e["url"])
+    # (A redirect within the same site is followed, hop by hop; one to anywhere else is not.)
+    response = bigtech._follow(client, client.get(e["url"]))
     response.raise_for_status()
     domains = eightfold_domains(response.text)
     if len(domains) != 1:
@@ -155,23 +194,27 @@ def eightfold(e, terms, keep):
                 }).json()["data"]
                 positions = data["positions"]
                 for p in positions:
+                    url = urljoin(root, p.get("positionUrl") or "")
+                    if (not p.get("id") or not p.get("positionUrl") or urlsplit(url).netloc != host
+                            or urlsplit(url).scheme != "https"):
+                        # One row without a number or with an address elsewhere is left out, not the whole list.
+                        e["partial"] = True
+                        continue
                     key = str(p.get("displayJobId") or p["id"])
                     if key in seen:
                         continue
                     seen.add(key)
                     title = p.get("name", "")
                     place = "; ".join(p.get("standardizedLocations") or p.get("locations") or [])
-                    url = urljoin(root, p.get("positionUrl", ""))
-                    if urlsplit(url).netloc != host or urlsplit(url).scheme != "https" or not p.get("positionUrl"):
-                        raise ValueError("Unconfirmed Eightfold posting")
                     jd = ""
                     if keep(title, place):
                         try:
                             detail = bigtech._get(client, root + "/api/pcsx/position_details",
                                                   params={"position_id": p["id"], "domain": domain, "hl": "en"})
                             jd = _text(detail.json()["data"].get("jobDescription", ""))
-                        except httpx.HTTPError:
+                        except (httpx.HTTPError, ValueError, KeyError, TypeError):
                             e["partial"] = True
+                        time.sleep(0.4)      # (paced like the built-in Eightfold reader)
                     if builtin:
                         yield bigtech._row(builtin, key, title, url, location=place, jd=jd, ats="eightfold",
                                            posted=bigtech._ts(p.get("postedTs")), work_type=p.get("workLocationOption", ""))
@@ -186,6 +229,7 @@ def eightfold(e, terms, keep):
                 if not positions or start >= bigtech.MAX_PER_TERM:
                     e["partial"] = True
                     break
+                time.sleep(1)
 
 
 def oracle_employer(url, name):
@@ -242,10 +286,26 @@ def _oracle_listing(url):
 
 
 _ORACLE_MAX_PAGES = 320
+_ORACLE_MAX_NEW = 25        # new descriptions read in one scan at most (as watch.MAX_NEW)
+_ORACLE_LINKS = """previous => {
+  const known = new Set(previous)
+  return [...document.querySelectorAll('a[href*="/job/"]')]
+    .filter(a => !known.has(a.href)).map(a => {
+        const card = a.closest('.job-tile,.job-list-item,li,article,[class*="job-list__item"]')
+        const loc = card?.querySelector('[class*="--locations"]')?.parentElement
+        return {url:a.href, tile:!!card?.matches('.job-tile'),
+            title:card?.querySelector('.job-tile__title')?.innerText.trim() || a.innerText.trim(),
+            location:loc?.querySelector('[class$="__job-info-value"]')?.innerText.trim()
+                || card?.querySelector('[class*=location],[data-qa*=location],[itemprop=jobLocation]')?.innerText.trim() || ''}
+    })
+}"""
 
 
-def oracle(e, keep):
-    """Read the public candidate experience pages, including paged listings and posting details."""
+def oracle(e, keep, known=frozenset()):
+    """Read the public candidate experience pages, including paged listings and posting details.
+
+    ``known``: source ids already stored with a description - those postings are only marked as still listed. At most
+    _ORACLE_MAX_NEW descriptions are read in one scan; the rest wait for the next one (the read is partial)."""
     host, site = e["ref"]["host"], e["ref"]["site"]
     tenant = host + "/" + site
     seen = set()
@@ -258,29 +318,25 @@ def oracle(e, keep):
         # Collect list pages first. Opening a preview can reset the infinite scroll observer.
         postings = []
         expected = None
-        previous = []
+        done = []           # links taken, or never to be taken: not extracted again
+        waiting = []        # links whose title has not rendered yet: looked at again
         for number in range(_ORACLE_MAX_PAGES):
             # Infinite scroll retains thousands of tiles. Extract each title
             # and location once, including on boards that replace a whole page.
             page.wait_for_timeout(1000)
-            links = page.evaluate("""previous => {
-              const known = new Set(previous)
-              return [...document.querySelectorAll('a[href*="/job/"]')]
-                .filter(a => !known.has(a.href)).map(a => {
-                    const card = a.closest('.job-tile,.job-list-item,li,article,[class*="job-list__item"]')
-                    const loc = card?.querySelector('[class*="--locations"]')?.parentElement
-                    return {url:a.href, tile:!!card?.matches('.job-tile'),
-                        title:card?.querySelector('.job-tile__title')?.innerText.trim() || a.innerText.trim(),
-                        location:loc?.querySelector('[class$="__job-info-value"]')?.innerText.trim()
-                            || card?.querySelector('[class*=location],[data-qa*=location],[itemprop=jobLocation]')?.innerText.trim() || ''}
-                })
-            }""", previous)
+            links = page.evaluate(_ORACLE_LINKS, done)
             fresh = []
+            waiting = []
             for link in links:
                 u = urlsplit(link["url"])
                 match = re.search(r"/sites/" + re.escape(site) + r"/job/([\w-]+)(?:/|$)", u.path)
-                if not match or u.netloc != host or u.scheme != "https" or not link["title"]:
+                if not match or u.netloc != host or u.scheme != "https":
+                    done.append(link["url"])
                     continue
+                if not link["title"]:
+                    waiting.append(link["url"])
+                    continue
+                done.append(link["url"])
                 key = match[1]
                 if key not in seen:
                     seen.add(key)
@@ -305,27 +361,41 @@ def oracle(e, keep):
             if number + 1 == _ORACLE_MAX_PAGES:
                 e["partial"] = True
                 break
-            previous.extend(a["url"] for a in links)
             try:
                 if nxt.count() and nxt.first.is_enabled():
                     nxt.first.click()
-                elif expected is not None:
+                else:
                     anchors.last.scroll_into_view_if_needed()
                     page.mouse.wheel(0, 1200)
-                else:
-                    break
                 page.wait_for_function("""previous => {
                     const known = new Set(previous)
                     return [...document.querySelectorAll('a[href*="/job/"]')].some(a => !known.has(a.href))
-                }""", arg=previous, timeout=45000)
+                }""", arg=done + waiting, timeout=45000)
             except (BrowserError, TimeoutError):
+                # No Next and nothing more after a scroll: without a total shown, the end of the list cannot be told
+                # from a list that stopped loading.
                 e["partial"] = True
                 break
+        if waiting:         # (tiles whose title never rendered)
+            e["partial"] = True
+        reads = 0
+        broken = False      # the listing could not be restored after a preview: no more previews
         for key, link in postings:
+            sid = tenant + ":" + key
+            row = dict(source="oracle", source_id=sid, tenant=tenant, ats="oracle", company=e["name"],
+                       title=link["title"], location=link["location"], apply_url=link["url"], channel="employer site")
+            if sid in known:        # (already read: it is still listed, and that is all a scan has to find out)
+                yield row
+                continue
             jd = ""
             if not link["location"]:
                 e["partial"] = True
             wanted = keep(link["title"], link["location"])
+            if wanted and (broken or reads >= _ORACLE_MAX_NEW):
+                e["partial"] = True
+                wanted = False
+            if wanted:
+                reads += 1
             if wanted and link.get("tile"):
                 listing_url = page.url
                 try:
@@ -344,13 +414,18 @@ def oracle(e, keep):
                 except Exception:
                     e["partial"] = True
                 finally:
-                    if page.url != listing_url:
-                        page.go_back(wait_until="domcontentloaded")
-                        page.locator(".job-details__description-content").first.wait_for(state="detached")
-                        anchors.first.wait_for(state="attached")
+                    try:
+                        if page.url != listing_url:
+                            page.go_back(wait_until="domcontentloaded")
+                            page.locator(".job-details__description-content").first.wait_for(state="detached")
+                            anchors.first.wait_for(state="attached")
+                    except Exception:
+                        e["partial"] = True
+                        broken = True
             elif wanted:
-                tab = page.context.new_page()
+                tab = None
                 try:
+                    tab = page.context.new_page()
                     response = tab.goto(link["url"], wait_until="domcontentloaded")
                     if not response or not response.ok or urlsplit(tab.url).path != urlsplit(link["url"]).path:
                         raise ValueError("Oracle detail unavailable")
@@ -362,7 +437,9 @@ def oracle(e, keep):
                 except Exception:
                     e["partial"] = True
                 finally:
-                    tab.close()
-            yield dict(source="oracle", source_id=tenant + ":" + key, tenant=tenant, ats="oracle",
-                       company=e["name"], title=link["title"], location=link["location"], apply_url=link["url"],
-                       jd_text=jd, channel="employer site")
+                    try:
+                        if tab is not None:
+                            tab.close()
+                    except Exception:
+                        e["partial"] = True
+            yield {**row, "jd_text": jd}

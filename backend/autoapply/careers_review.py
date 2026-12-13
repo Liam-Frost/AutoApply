@@ -57,7 +57,7 @@ def _matching(s, job):
     for entry in (db._loads(setting.value) if setting else []):
         follow = s.get(CareerFollow, entry["id"])
         for site in (follow.sites if follow else [entry]):
-            if follow and site["reason"] in ("confirm", "rejected"):
+            if follow and site["reason"] in ("confirm", "rejected", "deferred"):
                 continue
             e = {**entry, **{k: site[k] for k in ("kind", "ref")}}
             src, scope = employers.source_of(e)
@@ -85,60 +85,8 @@ def possible(j):
     return {int(k) for k, decision in (j.career_pairs or {}).items() if decision == "possible"}
 
 
-def applied_peer(s, j):
-    return any(other.application for other in (s.get(Job, jid) for jid in possible(j)) if other)
-
-
-def blocked_ids(s, jobs):
-    """Use one configuration snapshot for a whole page, including pre-upgrade postings."""
-    from . import discover
-    from .models import Application
-
-    setting = s.get(Setting, "employers")
-    entries = db._loads(setting.value) if setting else []
-    follows = {f.employer: f for f in s.query(CareerFollow)}
-    applied = {jid for jid, in s.query(Application.job_id)}
-    enabled, legacy = set(), {}
-    for e in entries:
-        f = follows.get(e["id"])
-        for site in (f.sites if f else [e]):
-            if f and site["reason"] in ("confirm", "rejected"):
-                continue
-            active = e.get("enabled", True) and (not f or site in careers._active(f))
-            if f and active:
-                enabled.add((e["id"], f.generation, site["id"]))
-            entry = {**e, "kind": site["kind"], "ref": site["ref"]}
-            legacy.setdefault(employers.source_of(entry), []).append((entry, active))
-    result = set()
-    for j in jobs:
-        if j.duplicate_of or j.review_reason or not j.online:
-            result.add(j.id)
-            continue
-        if j.source in ("manual", "pdportal"):
-            continue
-        origin = (j.career_evidence or {}).get("origin")
-        if origin:
-            paused = (origin["employer"], origin["generation"], origin["site"]) not in enabled
-        else:
-            matches = [active for key in ((j.source, j.tenant), (j.source, None))
-                       for e, active in legacy.get(key, []) if discover._belongs(j, e)]
-            paused = bool(matches) and not any(matches)
-        if paused or possible(j) & applied:
-            result.add(j.id)
-    return result
-
-
-def blocked(s, j):
-    """Use the caller's transaction when reserving a posting or starting its application."""
-    if j.duplicate_of or j.career_pending:
-        return True
-    if j.source in ("manual", "pdportal"):
-        return False
-    if not j.online or not _active(s, j):
-        return True
-    if (j.career_evidence or {}).get("inactive_target"):
-        return True
-    return applied_peer(s, j)
+# Automatic detail checks of one posting before its previous conclusion stands (D-20261213-careers-hints).
+RECHECKS = 3
 
 
 def detail_key(url):
@@ -182,17 +130,20 @@ def describe(s, j):
         return {}
     task = _task(s, j)
     pairs = []
-    for other in (j.career_pairs or {}):
-        if j.career_pairs[other] == "possible":
-            b = s.get(Job, int(other))
-            if b:
-                pairs.append({"other_job_id": b.id, "title": b.title, "company": b.company,
-                              "application_id": j.application.id if j.application else None,
-                              "other_application_id": b.application.id if b.application else None,
-                              "reason": "duplicate", "pair_revision": _pair(s, j, b)})
+    for other, decision in (j.career_pairs or {}).items():
+        b = s.get(Job, int(other)) if decision in ("possible", "same") else None
+        if b and not b.duplicate_of:
+            # A pair decided "same" whose two records both stay (both have applications) remains a hint.
+            pairs.append({"other_job_id": b.id, "title": b.title, "company": b.company, "decision": decision,
+                          "application_id": j.application.id if j.application else None,
+                          "other_application_id": b.application.id if b.application else None,
+                          "reason": "duplicate",
+                          "pair_revision": _pair(s, j, b) if decision == "possible" else None})
     evidence = j.career_evidence or {}
     return {"revision": _snapshot(s, j), "possible_duplicates": pairs,
-            "evidence": {k: evidence[k] for k in ("at", "sites", "verified") if k in evidence},
+            # A hint only: the posting stays and can still be applied to.
+            "source_paused": not _active(s, j),
+            "career_evidence": {k: evidence[k] for k in ("at", "sites", "verified", "rechecks") if k in evidence},
             "recheck": {"task_id": task.id, "status": (task.result or {}).get("status", task.status)} if task else None}
 
 
@@ -205,15 +156,23 @@ def decide(jid, other, version, decision):
             raise careers.Conflict(409)
         for x, y in ((a, b), (b, a)):
             x.career_pairs = {**(x.career_pairs or {}), str(y.id): decision}
-            if x.career_pending == "duplicate" and not applied_peer(s, x):
-                x.career_pending = None
         if decision == "same":
             primary, secondary = sorted([a, b], key=lambda j: (j.application is None, j.id))
-            if secondary.application or not careers.same_posting(primary, secondary):
-                a.career_pending = b.career_pending = "conflict"
-            else:
+            # Two applications are both kept; the recorded decision is shown as a hint on each.
+            if not secondary.application and careers.same_posting(primary, secondary):
                 secondary.duplicate_of = primary.id
-        return {"decision": decision, "review_blocked": blocked(s, a)}
+        return {"decision": decision}
+
+
+def clear(jid, revision):
+    """The applicant's own word that a posting's pending state can be dropped. Its last conclusion stays."""
+    with db.session() as s:
+        s.execute(text("BEGIN IMMEDIATE"))
+        j = _get(s, jid)
+        if _snapshot(s, j) != revision:
+            raise careers.Conflict(409)
+        j.career_pending = None
+        return {"revision": _snapshot(s, j)}
 
 
 def enqueue(jid, revision, request_id):
@@ -237,12 +196,14 @@ def enqueue(jid, revision, request_id):
 def schedule_due(limit=20):
     with db.session() as s:
         latest = dict(s.query(Task.ref, func.max(Task.id)).filter_by(kind="career_recheck").group_by(Task.ref).all())
-        pending = s.query(Job).filter(Job.review_reason == "unavailable", Job.duplicate_of.is_(None)).order_by(
+        pending = s.query(Job).filter(Job.career_pending == "unavailable", Job.duplicate_of.is_(None)).order_by(
             Job.missed_since, Job.id)
         due = []
         for j in sorted(pending, key=lambda x: latest.get(f"review:{x.id}", 0)):
             if len(due) >= limit:
                 break
+            if (j.career_evidence or {}).get("rechecks", 0) >= RECHECKS:
+                continue      # a link that never gives an answer is not asked again and again
             previous = latest.get(f"review:{j.id}")
             if previous and s.get(Task, previous).status in ("queued", "running", "held"):
                 continue
@@ -307,9 +268,10 @@ def check(url):
     try:
         if employers.detect(url)["kind"] == "workday":
             from .sources import public
-            with httpx.Client(timeout=12, follow_redirects=False) as client:
+            with httpx.Client(timeout=12, follow_redirects=False, headers=public.UA) as client:
                 try:
-                    r = public._send(client, "GET", url)
+                    # A limit met by a recheck is kept apart from the regular scans' (see public.PROBE_RESTING).
+                    r = public._send(client, "GET", url, probe=True)
                 except (public.Refused, public.Resting):
                     return "unknown"
         else:
@@ -387,13 +349,14 @@ def execute(task):
         j = s.get(Job, jid)
         if not _current(s, j, task):
             return {"status": "superseded"}
+        if all(state == "unknown" for _, state in observations):
+            # A check without a conclusion keeps the previous one; it only counts against the limit.
+            evidence = dict(j.career_evidence or {})
+            evidence.update(rechecks=evidence.get("rechecks", 0) + 1, failed_at=instant)
+            if not j.online and j.career_pending == "unavailable" and evidence["rechecks"] >= RECHECKS:
+                j.career_pending = None
+            j.career_evidence = evidence
+            return {"status": "failed"}
         for source, state in observations:
             careers.observe(j, source, state, instant)
-        if (j.career_evidence or {}).get("at") == instant and observations:
-            inactive = observations[0][1] != "open"
-            j.career_evidence = {**j.career_evidence, "inactive_target": inactive}
-            if (j.career_pending == "target" and not inactive and not task.payload["request_id"].startswith("auto-")
-                    and j.career_evidence.get("target_hash") == _digest(j.apply_url)
-                    and all(state != "closed" for _, state in observations)):
-                j.career_pending = "duplicate" if applied_peer(s, j) else None
-        return {"status": "failed" if all(v == "unknown" for _, v in observations) else "succeeded"}
+        return {"status": "succeeded"}
