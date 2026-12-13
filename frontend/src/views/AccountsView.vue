@@ -27,9 +27,10 @@ import Status from '../components/Status.vue'
 import Trunc from '../components/Trunc.vue'
 import { dataState, useRefresh } from '../data'
 import { asDate, dateOf } from '../i18n/format'
-import { ask, fmtTime, persona, run as runAction, toast } from '../ui'
+import { ask, fmtTime, persona, visibleTenant, run as runAction, toast } from '../ui'
 
 const accounts = ref([])
+const previousSignIns = ref([])
 const idps = ref([])
 const idpState = ref({})
 const browserRules = ref([])
@@ -74,7 +75,8 @@ async function loadIdps() {
 }
 async function read() {
   const [rows, settings, system] = await Promise.all([api.get('/accounts'), api.get('/settings'), api.get('/system')])
-  accounts.value = rows
+  accounts.value = rows.filter(r => visibleTenant(r.tenant_key))
+  previousSignIns.value = rows.filter(r => !visibleTenant(r.tenant_key) && r.last_login_ok).map(r => r.last_login_ok)
   browserRules.value = settings.settings['browser.rules'] || []
   nodriverOn.value = !!settings.settings['browser.nodriver_enabled']
   store.value = system.secrets || ''
@@ -309,6 +311,10 @@ function importSession(ev) {
     </Menu>
     <button type="button" @click="openAdd()"><Icon name="plus" />{{ $t('accounts.addAccount') }}</button>
   </PageHead>
+  <details v-if="previousSignIns.length" class="tech">
+    <summary>{{ $t('discovery.accountHistory') }}</summary>
+    <p v-for="time in previousSignIns" :key="time" class="hint">{{ $t('accounts.lastSignInOk') }} · {{ fmt(time) }}</p>
+  </details>
 
   <!-- The one security line: where the two things are kept. Everything it says is what secrets.py and browser.py do. -->
   <p class="acc-secure">

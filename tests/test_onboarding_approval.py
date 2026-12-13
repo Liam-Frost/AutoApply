@@ -60,7 +60,8 @@ def test_stale_tab_and_batch_do_not_sign_the_current_row(app_env):
         assert s.get(ApplicationManifest, stale["manifest_id"]).body_json["answers"][0]["value"] == "2027-06-01"
 
 
-def test_keep_never_approves_old_facts_and_reapproval_sends_once(agent):  # noqa: F811
+def test_keep_restores_the_approval_and_the_run_sends_what_was_approved(agent):  # noqa: F811
+    """Owner-visible: "keep as is" after a profile change gives the earlier approval back when the record is unchanged."""
     profile = "- Start: 2027-06-01\n"
     knowledge.write("profile", profile)
     agent.ends.append({"outcome": "ready", "record": {"answers": [{"question": "Start", "entered": "2027-06-01", "from": "profile: Start"}]}})
@@ -75,27 +76,24 @@ def test_keep_never_approves_old_facts_and_reapproval_sends_once(agent):  # noqa
     with db.session() as s:
         card = s.query(Todo).filter_by(kind="facts_changed").one()
         row = card.payload["applications"][0]
+        assert s.get(Draft, did).review_status == "pending"
     assert facts.decide(card.id, "keep", [aid], seen={"request_id": "keep", "items": [row]})["decided"] == 1
-    with pytest.raises(review.Conflict, match="facts_changed"):
-        drafts.approve(did, seen=_seen(did, "cannot"))
-    assert tasks.drain() == 0
-    drafts.edit_answer(did, "a1", "2027-06-15", seen=_seen(did, "correction"))
-    current = _seen(did, "confirmed")
-    with pytest.raises(review.Conflict, match="version_changed"):
-        drafts.approve(did, seen={**original, "request_id": "obsolete"})
-    tid = drafts.approve(did, seen=current)
-    assert drafts.approve(did, seen=current) == tid
+    assert facts.decide(card.id, "keep", [aid], seen={"request_id": "keep", "items": [row]})["decided"] == 1   # replayed
+    with db.session() as s:
+        assert s.get(Draft, did).review_status == "approved"
     agent.ends.append(SENT)
     assert tasks.drain() == 1
-    assert agent.seen[-1]["mode"] == "send" and agent.seen[-1]["answers"]["Start"] == "2027-06-15"
+    assert agent.seen[-1]["mode"] == "send" and agent.seen[-1]["record"]["answers"][0]["entered"] == "2027-06-01"
     with db.session() as s:
         assert s.get(Application, aid).status == "submitted"
         assert s.query(ManifestReview).filter_by(manifest_id=original["manifest_id"], action="approved").count() == 1
-        assert s.query(ManifestReview).filter_by(manifest_id=current["manifest_id"], action="approved").count() == 1
 
 
 @pytest.mark.parametrize("action", ["edit", "comment", "resume", "reanswer"])
-def test_changed_approved_records_require_new_review(app_env, action):
+def test_the_applicants_own_change_keeps_their_approval(app_env, action):
+    """An answer, a note, another résumé: the applicant's own word on an approved record does not take the approval
+    back (as in 2.2.0) - the new version is approved by them, and the run that follows sends it. Asking for the record
+    to be made again ("reanswer") is asking for a new one to approve."""
     _, did = _make()
     drafts.approve(did, seen=_seen(did, "approve"))
     seen = _seen(did, "change")
@@ -108,12 +106,21 @@ def test_changed_approved_records_require_new_review(app_env, action):
     else:
         drafts.reanswer(did, seen=seen)
     row = drafts.get(did)
-    assert row["review_status"] == "pending" and row["manifest_id"] != seen["manifest_id"]
+    assert row["manifest_id"] != seen["manifest_id"]
     with pytest.raises(review.Conflict, match="version_changed"):
         drafts.execute(did, seen=seen)
     with db.session() as s:
-        assert s.query(ManifestReview).filter_by(manifest_id=row["manifest_id"], action="approved").count() == 0
-        assert not any(t.payload.get("manifest_id") == seen["manifest_id"] for t in s.query(Task).filter_by(status="queued"))
+        approved = s.query(ManifestReview).filter_by(manifest_id=row["manifest_id"], action="approved", actor="user").count()
+        queued = s.query(Task).filter_by(kind="apply", status="queued").all()
+        assert not any(t.payload.get("manifest_id") == seen["manifest_id"] for t in queued)
+        if action == "reanswer":
+            assert row["review_status"] == "pending" and approved == 0
+            assert queued[-1].payload["review_only"]
+        else:
+            assert row["review_status"] == "approved" and approved == 1
+            if action != "edit":      # (a note, another résumé: the agent works the record again - and sends it)
+                assert queued[-1].payload["manifest_id"] == row["manifest_id"] and queued[-1].payload["approved_draft"] == did
+                assert work.mode_for("approved", s.get(Draft, did)) == "send"
 
 
 def test_new_unrelated_profile_item_leaves_a_fixed_answer_available(app_env):
@@ -149,7 +156,9 @@ def _selected_plan(agent, path):
 
 
 @pytest.mark.parametrize("answer", ["complete", "drop"])
-def test_last_answer_carries_selection_into_a_review_only_run(agent, tmp_path, answer):  # noqa: F811
+def test_last_answer_carries_selection_and_auto_goes_on(agent, tmp_path, answer):  # noqa: F811
+    """The last open question answered in "auto": the agent goes on by itself (as in 2.2.0), with the selection the
+    application was made with - whatever version of the record this is."""
     db.set_setting("submit.policy", "auto")
     chosen = _selected_plan(agent, tmp_path)
     agent.ends.append({"outcome": "needs_you", "record": {"asked": [{"question": "Start date?"}]}})
@@ -170,10 +179,10 @@ def test_last_answer_carries_selection_into_a_review_only_run(agent, tmp_path, a
         queued = s.query(Task).filter_by(kind="apply", status="queued").one()
         assert queued.payload["manifest_id"] == current.id != request["manifest_id"]
         assert queued.payload["input_id"] == review.plan_id(s, current) == chosen
-        assert queued.payload["consent_ids"] == grants and queued.payload["review_only"]
+        assert queued.payload["consent_ids"] == grants and queued.payload["continuation"] and not queued.payload.get("review_only")
     agent.ends.append({"outcome": "ready", "record": {"answers": []}})
     assert tasks.drain() == 1
-    assert [item["mode"] for item in agent.seen] == ["auto", "prepare"]
+    assert [item["mode"] for item in agent.seen] == ["auto", "auto"]
     assert all(list(item["files"]) == ["selected.docx"] for item in agent.seen)
     with db.session() as s:
         draft = s.get(Job, agent.job).application.drafts[-1]
@@ -181,7 +190,9 @@ def test_last_answer_carries_selection_into_a_review_only_run(agent, tmp_path, a
 
 
 @pytest.mark.parametrize("outcome", ["other_browser", "timeout"])
-def test_retry_preserves_original_plan_and_cannot_take_a_new_grant(agent, tmp_path, outcome):  # noqa: F811
+def test_retry_preserves_original_plan_and_a_resaved_setting_keeps_auto(agent, tmp_path, outcome):  # noqa: F811
+    """The setting saved again with the same choice while a run worked (its revision changed, "auto" did not): the
+    retry is still made in "auto" - a revision number is not a change of the applicant's mind."""
     db.set_setting("submit.policy", "auto")
     db.set_setting("browser.nodriver_enabled", True)
     chosen = _selected_plan(agent, tmp_path)
@@ -197,7 +208,7 @@ def test_retry_preserves_original_plan_and_cannot_take_a_new_grant(agent, tmp_pa
         assert task.payload["consent_ids"] == s.get(Task, first).payload["consent_ids"]
     agent.ends.append({"outcome": "ready", "record": {"answers": []}})
     assert tasks.drain() == 1
-    assert [item["mode"] for item in agent.seen] == ["auto", "prepare"]
+    assert [item["mode"] for item in agent.seen] == ["auto", "auto"]
     assert all(list(item["files"]) == ["selected.docx"] for item in agent.seen)
 
 

@@ -14,10 +14,11 @@ from pypdf import PdfReader
 ROLES = {"finished", "source", "template", "example", "scan", "reviewed"}
 RESUMES = {"resume_site", "resume_portal", "resume_docx", "tailored_resume"}
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+# Unfilled template tokens only ("{{name}}", "[Your Name]", "<Insert company>", "Lorem ipsum"). Ordinary words such as
+# "TBD", "TODO" or "placeholder" in a résumé's text are the applicant's words, not a sign of a template.
 PLACEHOLDER = re.compile(
-    r"\{\{[^{}]{1,100}\}\}|\[\s*(?:your |insert |name\b|company\b|date\b|position\b|project\b|email\b)"
-    r"|<\s*(?:your |insert |name\b|company\b|position\b)|\b(?:lorem ipsum|your (?:full )?name|"
-    r"sample (?:resume|letter|text|project)|replace (?:me|this)|TODO|TBD|placeholder|example only)\b", re.I)
+    r"\{\{[^{}]{1,100}\}\}|\[\s*(?:your |insert |name\s*\]|company\s*\]|date\s*\]|position\s*\]|email\s*\])"
+    r"|<\s*(?:your |insert )|\blorem ipsum\b", re.I)
 
 
 def safe_link(value: str) -> bool:
@@ -136,12 +137,14 @@ def inspect_file(path: Path, kind: str, role: str = "") -> dict:
             out["can_edit"] = role != "example" and kind != "cl_example"
         elif fmt == "pdf":
             pdf = PdfReader(str(path))
-            if pdf.is_encrypted or not pdf.pages or any(page.mediabox.width <= 0 or page.mediabox.height <= 0 for page in pdf.pages):
+            if (pdf.is_encrypted and not pdf.decrypt("")) or not pdf.pages or any(page.mediabox.width <= 0 or page.mediabox.height <= 0 for page in pdf.pages):
                 reasons.append("unreadable")
                 return out
             out["pages"] = len(pdf.pages)
             text = "\n".join(p.extract_text() or "" for p in pdf.pages)
             if not text.strip() and any(len(p.images) for p in pdf.pages):
+                # A scan has no text to read. One the applicant keeps in their library is sendable as it is
+                # (material_versions.sendable); a copy made for one application is not by this alone.
                 out["role"] = "reviewed" if role == "reviewed" else "scan"
                 reasons.append("image_only")
                 return out
@@ -170,13 +173,14 @@ def inspect_file(path: Path, kind: str, role: str = "") -> dict:
         if fmt == "docx" and role != "example":
             out["role"] = "template"
     elif PLACEHOLDER.search(text):
+        # A real unfilled token ("{{name}}", "[Your Name]"): a layout to fill, said as a note on the file.
         reasons.append("placeholder")
         if fmt == "docx" and role != "example":
             out["role"] = "template"
     elif role == "example" or kind == "cl_example":
         out.update(role="example", can_reference=True)
         reasons.append("example")
-    elif role not in {"finished", "reviewed"} or kind in {"cl_template", "source"}:
+    elif kind in {"cl_template", "source"} or (role not in {"finished", "reviewed"} and not (kind in RESUMES and role == "source")):
         reasons.append("role")
     elif fmt not in {"docx", "pdf"}:
         reasons.append("format")
@@ -200,10 +204,8 @@ def _blocked(c, req):
     if req.get("kinds") and c["kind"] not in req["kinds"]:
         return "kind"
     if req.get("method", "direct") == "direct":
-        if c["role"] == "reviewed" and not c.get("reviewed"):
-            return "reviewed"
-        if not c.get("can_send") and not (c.get("reviewed") and c["role"] == "reviewed"
-                                          and c.get("reasons") == ["image_only"]):
+        # (a library scan, image only, is the applicant's file and eligible as it is)
+        if not c.get("can_send") and c.get("reasons") != ["image_only"]:
             return next(iter(c.get("reasons") or []), "role")
         if req.get("original") and (c.get("derived") or c["role"] == "reviewed"):
             return "original"
@@ -236,7 +238,9 @@ def scope_problem(options, requirements):
 
 
 def select(candidates: list[dict], requirements: dict) -> dict:
-    """Eligibility precedes ranking. No fallback for stale pins or required copies."""
+    """Eligibility precedes ranking. Several eligible files never stop the choice: the pinned one, then the one the
+    applicant scoped to this posting, then their default, then the best match, then the newest - and the result says
+    which reason decided."""
     pinned = requirements.get("version_id")
     ranked, alternatives = [], []
     wants = terms(requirements.get("description"))
@@ -253,17 +257,17 @@ def select(candidates: list[dict], requirements: dict) -> dict:
                 int(bool(c.get("channels"))), int(bool(c.get("default"))), len(hits))
         row["hits"] = hits
         row["reason"] = next((key for key, yes in zip(("pinned", "preferred_direction", "preferred_channel", "default", "coverage"), rank) if yes), "eligible")
-        ranked.append((rank, row))
+        ranked.append(((*rank, c.get("document_id") or 0, c["version_id"]), row))
     ranked.sort(key=lambda pair: pair[0], reverse=True)
     result = {"selected": None, "reasons": [], "alternatives": alternatives}
-    if requirements.get("unknown"):
-        result["reasons"] = ["requirements"]
-    elif pinned is not None and (not ranked or not ranked[0][0][0]):
+    if pinned is not None and (not ranked or not ranked[0][0][0]):
         result["reasons"] = ["invalid_pin"]
     elif not ranked:
         result["reasons"] = ["optional" if requirements.get("optional") else "missing"]
-    elif len(ranked) > 1 and ranked[0][0] == ranked[1][0]:
-        result["reasons"] = ["tie"]
     else:
-        result.update(selected=ranked[0][1]["version_id"], reasons=[ranked[0][1]["reason"]])
+        top = ranked[0]
+        reason = top[1]["reason"]
+        if len(ranked) > 1 and ranked[1][0][:5] == top[0][:5]:
+            reason = "newest"      # as good a match as another one: the newer file
+        result.update(selected=top[1]["version_id"], reasons=[reason])
     return result

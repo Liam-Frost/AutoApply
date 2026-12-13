@@ -245,24 +245,48 @@ def workday_board(e: dict[str, Any]) -> tuple[str, str, str, str | None] | None:
 
 
 BOARD_PAGES = "sources:workday"      # (the browser's record for the boards' pages: whether they need a window)
+LAST_READ = "sources.workday_last_read"      # the board read last in the browser: the next scan starts after it
+
+
+def _wait(page: Any, seconds: float) -> None:
+    """Wait in the board's page (it stays open and is used again), as long as asked."""
+    page.wait_for_timeout(seconds * 1000)
+
+
+def _rotated(boards: list[dict[str, Any]]) -> list[int]:
+    """The boards' positions in the order they are read: from the one after the board read last time, so that the boards
+    at the end of the list get their turn when a refusal ends a scan's reading early."""
+    from . import db
+
+    last = db.get_setting(LAST_READ)
+    ids = [e.get("id") for e in boards]
+    start = ids.index(last) + 1 if last in ids else 0
+    return [(start + i) % len(boards) for i in range(len(boards))]
 
 
 def read_in_browser(boards: list[dict[str, Any]], terms: list[str], keep: Callable[..., bool]) -> list[tuple[list[dict[str, Any]] | None, dict[str, Any], BaseException | None]]:
     """Workday boards whose service refused the program's requests, read through their own pages in the program's
-    browser instead - one after the other, in one browser. (rows, intake stats, error) for each board, in order.
+    browser instead - one after the other, in one browser. (rows, intake stats, error) for each board, in the order given.
 
     A page that shows a check while the browser is hidden is opened once more in a window (it opens and closes by
-    itself); a check there too, or a 429 from the page, ends the turn of the boards that are left."""
-    from . import browser, intake
+    itself); a check there too ends the turn of the boards that are left. A 429 from inside the page is waited out once -
+    as long as the service asked, WAIT_IN_SCAN at most - and the next board is read; a second one ends the turn of the
+    boards that are left. Each scan starts after the board read last (LAST_READ), so a refusal does not starve the end
+    of the list."""
+    from . import browser, db, intake
     from .sources import public
 
+    order = _rotated(boards)
+
     def each(page: Any) -> list[tuple[list[dict[str, Any]] | None, dict[str, Any], BaseException | None]]:
-        out: list[tuple[list[dict[str, Any]] | None, dict[str, Any], BaseException | None]] = []
+        out: list[tuple[list[dict[str, Any]] | None, dict[str, Any], BaseException | None] | None] = [None] * len(boards)
         stop: BaseException | None = None
-        for e in boards:
+        waited = False
+        for n, i in enumerate(order):
+            e = boards[i]
             stats: dict[str, Any] = {}
             if stop is not None:
-                out.append((None, stats, stop))
+                out[i] = (None, stats, stop)
                 continue
             host, tenant, site, search = workday_board(e) or ("", "", "", "")
             try:
@@ -277,15 +301,26 @@ def read_in_browser(boards: list[dict[str, Any]], terms: list[str], keep: Callab
                 else:
                     rows = list(public.workday_in_page(page, host, tenant, site, search=search, keep=keep, company=e.get("name", ""), report=e))
                 stats["_filtered"] = []
-                out.append((list(intake.apply(iter(rows), stats, getattr(keep, "rules", None))), stats, None))
+                out[i] = (list(intake.apply(iter(rows), stats, getattr(keep, "rules", None))), stats, None)
             except public.Challenged:
                 raise
-            except (public.Resting, public.Refused) as err:
+            except public.Resting as err:
+                out[i] = (None, stats, err)
+                if waited:
+                    stop = err
+                    continue
+                waited = True      # (the board itself waits for the next scan; the next one is read after the wait)
+                if n + 1 < len(order):
+                    _wait(page, min(err.asked if err.asked is not None else public.WAIT_IN_SCAN, public.WAIT_IN_SCAN))
+                continue
+            except public.Refused as err:
                 stop = err
-                out.append((None, stats, err))
+                out[i] = (None, stats, err)
+                continue
             except Exception as err:  # noqa: BLE001 - reported for this board; the others are still read
-                out.append((None, stats, err))
-        return out
+                out[i] = (None, stats, err)
+            db.set_setting(LAST_READ, e.get("id"))
+        return [got for got in out if got is not None]
 
     if not boards:
         return []

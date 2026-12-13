@@ -314,3 +314,41 @@ def test_a_mail_in_the_conversation_of_an_applications_mail_is_about_that_applic
     with db.session() as s:
         s.query(MailEvent).filter_by(message_id="m4").update({"application_id": app_id})
     assert mail.of_thread("t-new") is None and mail.of_thread("t-ours") == app_id and mail.of_thread("") is None
+
+
+def test_a_reply_the_applicant_completes_goes_by_itself_when_mails_are_auto(mailbox, monkeypatch):
+    """A reply held only for what the applicant had to fill in: filled in, it goes by itself under "auto" (their edit
+    is their word on it). Delivered once."""
+    from autoapply import llm, mail, outbox, reminders, tasks
+    from autoapply import handlers  # noqa: F401
+    from autoapply.models import DeliveryAttempt, Todo
+
+    db.set_setting("mail.send", "auto")
+    app_id, _ = _application("submitted")
+    monkeypatch.setattr(mail, "original", lambda mid: {"from": "Dana <dana@acme.example>", "reply_to": "", "subject": "One question",
+                                                       "message_id_header": "<y@acme>", "references": "<y@acme>", "thread_id": "t8",
+                                                       "body": "Are you eligible for SWPP?"})
+    monkeypatch.setattr(llm, "json", lambda *a, **k: {"subject": "s", "body": "Hi Dana,\n\n[[Are you eligible for SWPP?]]\n\nRobin Vale", "missing": []})
+    tid = reminders.from_mail(app_id, "Acme · Backend Intern", "info_request", "new", "one question", {"action": "answer"}, "gm-9")
+    assert tasks.drain() == 1 and mailbox == []                   # held: something only the applicant knows
+    with db.session() as s:
+        oid = s.get(Todo, tid).payload["outgoing_id"]
+    got = outbox.edit(oid, {"body": "Hi Dana,\n\nYes, I am eligible for SWPP.\n\nRobin Vale"})
+    assert got["sent_automatically"] and len(mailbox) == 1 and "eligible for SWPP" in mailbox[0]["body"]
+    with db.session() as s:
+        assert s.query(DeliveryAttempt).one().state == "sent"
+    with pytest.raises(outbox.NotNow):
+        outbox.edit(oid, {"body": "again"})
+
+
+def test_a_profile_change_holds_only_the_mail_whose_text_rests_on_the_changed_line(app_env):
+    from autoapply import knowledge, outbox
+
+    knowledge.write("profile", "## About\n- City: Richmond\n- Start: May 2027\n")
+    one, _ = _application()
+    two, _ = _application()
+    resting = outbox.compose(one, kind="application", to="jobs@acme.example", subject="Backend Intern", body="I live in Richmond and can start in May 2027.")
+    other = outbox.compose(two, kind="application", to="jobs@acme.example", subject="Backend Intern", body="Please find my résumé attached.")
+    knowledge.write("profile", "## About\n- City: Burnaby\n- Start: May 2027\n")
+    assert outbox.get(resting)["reasons"] == ["profile_changed"]
+    assert outbox.get(other)["can_act"] and outbox.get(other)["reasons"] == []

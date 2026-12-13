@@ -3,7 +3,7 @@ import { t as T } from '../i18n/catalog'
 import { computed, onMounted, ref, watch } from 'vue'
 import { api, ROOT } from '../api'
 import { requestId } from '../onboarding'
-import { versioned, materials, channels } from '../materialForms'
+import { versioned, materials, channels, uploadKind } from '../materialForms'
 import MaterialPermissions from '../components/MaterialPermissions.vue'
 import MaterialTexProject from '../components/MaterialTexProject.vue'
 import BulkBar from '../components/BulkBar.vue'
@@ -19,9 +19,11 @@ import Trunc from '../components/Trunc.vue'
 import DataState from '../components/DataState.vue'
 import { dataState, useRefresh } from '../data'
 import PdfView from '../components/PdfView.vue'
-import { fmtTime, run, toast, ask, persona } from '../ui'
+import { fmtTime, run, toast, ask, persona, visibleKind, visibleChannel } from '../ui'
 import { t } from '../i18n/catalog'
 import { listed } from '../i18n/format'
+import { useRoute } from 'vue-router'
+const route = useRoute()
 
 const docs = ref([])
 const folder = ref('base') // base | generated | all | kind:<k> | job:<id>
@@ -64,12 +66,13 @@ const renameRev = ref('')
 
 // What a file is used as. `base` kinds are things you upload once; `generated` are written per job.
 const KINDS = {
-  resume_docx: T('files.page.originalRSumIn'), resume_site: T('files.page.rSumForCompany'), resume_portal: T('files.page.rSumForPd'), transcript: T('files.page.transcript'), summary_sheet: 'Summary Sheet',
+  resume_docx: T('files.page.originalRSumIn'), resume_site: T('files.page.rSumForCompany'), resume_portal: T('files.page.rSumForPd'), transcript: T('files.page.transcript'), summary_sheet: T('discovery.summary'),
   cl_template: T('files.page.coverLetterTemplate'), cl_example: T('files.page.sampleCoverLetter'), portfolio: T('files.page.portfolio'), certificate: T('files.page.certificatesProof'), reference: T('files.page.referenceLetter'), research_statement: T('files.page.researchStatement'), teaching_statement: T('files.page.teachingStatement'), publications: T('files.page.publications'), writing_sample: T('files.page.writingWorkSamples'), diversity_statement: T('files.page.diversityStatement'), source: T('files.page.materialForBuildingYour'), other: T('files.page.other'),
   cover_letter: T('files.page.coverLetter'), tailored_resume: T('files.page.tailorRSum'), made: t('files.kind.made'),
 }
 const GENERATED = ['cover_letter', 'tailored_resume', 'made']
-const UPLOADABLE = Object.keys(KINDS).filter((k) => !GENERATED.includes(k) && (!persona.features.doc_kinds || persona.features.doc_kinds.includes(k)))
+const UPLOADABLE = computed(() => Object.keys(KINDS).filter((k) => visibleKind(k) && !GENERATED.includes(k) && (!persona.features.doc_kinds || persona.features.doc_kinds.includes(k))))
+const kindLabel = d => visibleKind(d.kind) ? (KINDS[d.kind] || d.kind) : T('discovery.history')
 const GROUPS = [
   [T('files.page.rSum'), ['resume_site', 'resume_portal', 'resume_docx']], [T('files.page.transcriptsAndCertificates'), ['transcript', 'summary_sheet', 'certificate', 'reference']],
   [T('files.page.coverLetterTemplatesAnd'), ['cl_template', 'cl_example']], [T('files.page.portfolioAndStatements'), ['portfolio', 'writing_sample', 'research_statement', 'teaching_statement', 'publications', 'diversity_statement']], [T('files.page.other'), ['source', 'other']],
@@ -123,7 +126,7 @@ const shown = computed(() => {
   else if (folder.value.startsWith('group:')) rows = rows.filter((d) => !isGen(d) && GROUPS[+folder.value.slice(6)][1].includes(d.kind))
   else if (folder.value.startsWith('job:')) rows = rows.filter((d) => isGen(d) && String(d.job_id || 0) === folder.value.slice(4))
   if (!showInactive.value && !folder.value.startsWith('job:')) rows = rows.filter((d) => d.active)
-  if (needle) rows = rows.filter((d) => `${d.name} ${d.for_job} ${KINDS[d.kind] || ''}`.toLowerCase().includes(needle))
+  if (needle) rows = rows.filter((d) => `${d.name} ${d.for_job} ${kindLabel(d)}`.toLowerCase().includes(needle))
   return rows
 })
 const inactiveCount = computed(() => docs.value.filter((d) => !d.active).length)
@@ -131,8 +134,8 @@ const totalSize = computed(() => docs.value.reduce((a, d) => a + (d.size || 0), 
 // several things in one line, joined the way the language joins them
 // A row's second line (what the file is, for which posting, since when) and its one state. Of the states only a
 // missing file is loud (a .tag, in the template); the others are ordinary, the reason behind an (i).
-const subOf = (d) => [(KINDS[d.kind] || d.kind) + (d.version ? ' ' + T('files.page.version', { p0: d.version }) : ''), d.for_job && !folder.value.startsWith('job:') ? d.for_job : '', fmtTime(d.created_at)].filter(Boolean).join(' · ')
-const metaOf = (d) => [KINDS[d.kind] || d.kind, fmtTime(d.created_at), sizeText(d.size) + (d.pages ? ' ' + T('files.page.pages', { p0: d.pages }) : '') + (d.version ? ' ' + T('files.page.version', { p0: d.version }) : '')].join(' · ')
+const subOf = (d) => [kindLabel(d) + (d.version ? ' ' + T('files.page.version', { p0: d.version }) : ''), d.for_job && !folder.value.startsWith('job:') ? d.for_job : '', fmtTime(d.created_at)].filter(Boolean).join(' · ')
+const metaOf = (d) => [kindLabel(d), fmtTime(d.created_at), sizeText(d.size) + (d.pages ? ' ' + T('files.page.pages', { p0: d.pages }) : '') + (d.version ? ' ' + T('files.page.version', { p0: d.version }) : '')].join(' · ')
 function stateOf(d) {
   if (d.problems.length) return { tone: 'warn', label: T('files.page.hasIssues'), tip: T('files.page.selfCheckFoundProblems') }
   if (d.overwritten) return { tone: 'warn', label: T('files.page.overwritten'), tip: T('files.page.theFileOfThis') }
@@ -164,7 +167,7 @@ function togglePick(id) {
 function upload(ev) {
   const files = [...ev.target.files]
   if (!files.length) return
-  uploadFiles(files.map(file => ({ file, kind: upKind.value, request: requestId() })))
+  uploadFiles(files.map(file => ({ file, kind: uploadKind(file.name, upKind.value), request: requestId() })))
   ev.target.value = ''
 }
 function uploadFiles(files) {
@@ -229,7 +232,12 @@ const previewable = (d) => ['pdf', 'docx', 'doc'].includes(d.ext)
 // (data.js: what is shown is being read, could not be read, or was read earlier - the page says which)
 const { st, load } = dataState(read)
 useRefresh(load)
-onMounted(load)
+onMounted(async () => {
+  if (UPLOADABLE.value.includes(route.query.kind)) upKind.value = route.query.kind
+  await load()
+  const doc = docs.value.find(d => String(d.id) === route.query.open)
+  if (doc && !cur.value) pick(doc)
+})
 </script>
 
 <template>
@@ -237,6 +245,14 @@ onMounted(load)
     <AaSelect v-model="upKind" :aria-label="$t('files.page.whatTheUploadedFile')"><option v-for="k in UPLOADABLE" :key="k" :value="k">{{ KINDS[k] }}</option></AaSelect>
     <FileButton class="primary" multiple @change="upload"><Icon name="draft" />{{ $t('files.page.upload') }}</FileButton>
   </PageHead>
+  <p class="hint material-guide">{{ $t('discovery.upload') }}
+    <router-link to="/settings/materials/cover">{{ $t('settings.page.coverLetter') }}</router-link>
+  </p>
+  <details class="material-guide">
+    <summary>{{ $t('discovery.choose') }}</summary>
+    <p class="hint">{{ $t('discovery.plan') }} <router-link to="/jobs">{{ $t('materialPlan.title') }}</router-link></p>
+    <p class="hint">{{ $t('discovery.changes') }}</p>
+  </details>
   <DataState :s="st" :what="$t('files.page.files2')" @retry="load" />
   <div v-if="failed.length" class="callout warn">
     <div class="grow"><Trunc v-for="item in failed" :key="item.request" as="div" :text="item.file.name + ' · ' + item.message" /></div>
@@ -286,7 +302,7 @@ onMounted(load)
             </AaSelect>
             <AaSelect v-model="channel" small :aria-label="$t('materialPlan.channel')">
               <option value="">{{ $t('materialPlan.allChannels') }}</option>
-              <option v-for="c in channels" :key="c" :value="c">{{ $t('materialPlan.channels.' + c) }}</option>
+              <option v-for="c in channels.filter(visibleChannel)" :key="c" :value="c">{{ $t('materialPlan.channels.' + c) }}</option>
             </AaSelect>
             <input v-model.trim="language" :placeholder="$t('materialPlan.language')" :aria-label="$t('materialPlan.language')" />
             <input v-model.trim="direction" :placeholder="$t('materialPlan.directions')" :aria-label="$t('materialPlan.directions')" />
@@ -348,7 +364,7 @@ onMounted(load)
           <template v-if="cur.for_job"><dt>{{ $t('files.writtenFor') }}</dt>
             <dd><router-link :to="{ path: '/jobs', query: { open: cur.job_id } }">{{ cur.for_job }}</router-link> <Status v-if="cur.job_stage" :tone="cur.job_tone" :label="cur.job_stage" /></dd></template>
           <dt>{{ $t('files.purpose.label') }}</dt><dd>{{ $t(PURPOSE[cur.purpose] || 'files.purpose.mine') }}</dd>
-          <template v-if="!isGen(cur)"><dt><label id="fm-kind">{{ $t('files.page.whatThisFileIs') }}</label></dt>
+          <template v-if="!isGen(cur) && visibleKind(cur.kind)"><dt><label id="fm-kind">{{ $t('files.page.whatThisFileIs') }}</label></dt>
             <dd><AaSelect small :model-value="cur.kind" aria-labelledby="fm-kind" @update:model-value="setKind"><option v-for="k in UPLOADABLE" :key="k" :value="k">{{ KINDS[k] }}</option></AaSelect></dd></template>
           <template v-if="cur.made_from.length"><dt>{{ $t('files.madeFrom') }}</dt><dd>{{ listed(cur.made_from) }}</dd></template>
           <template v-if="cur.application"><dt>{{ $t('files.belongs') }}</dt>
@@ -370,7 +386,7 @@ onMounted(load)
           </dd>
         </dl>
         <MaterialPermissions v-if="cur.capabilities" :key="cur.id + '/' + cur.revision" :row="cur" @saved="load" />
-        <MaterialTexProject v-if="cur.capabilities?.project || cur.project?.generated" :key="cur.revision" :row="cur" @saved="load" />
+        <MaterialTexProject v-if="cur.capabilities?.project || cur.project?.generated" :key="'tex/' + cur.id + '/' + cur.revision" :row="cur" @saved="load" />
         <p v-if="cur.in_draft && !cur.active" class="callout fm-note"><Icon name="info" /><span>{{ $t('files.page.theDraftThatExists') }}</span></p>
         <p v-if="cur.overwritten" class="callout warn fm-note"><Icon name="alert" /><span class="grow">{{ $t('files.page.thisVersionsFileHas') }}</span><HelpPop :label="$t('files.page.overwritten')" :text="$t('files.page.earlierVersionsOfThe')" /></p>
         <div v-if="cur.problems.length" class="callout warn fm-note"><Icon name="alert" /><div><div class="t-primary">{{ $t('files.page.issuesFoundInSelf') }}</div><div v-for="(x, k) in cur.problems" :key="k" class="small">{{ x }}</div></div></div>
@@ -381,7 +397,7 @@ onMounted(load)
         </div>
         <div v-if="cur.missing" class="empty"><div class="t">{{ $t('files.page.theFileIsNo') }}</div><div>{{ $t('files.page.onlyOneRecordLeft') }}</div></div>
         <PdfView v-else-if="previewable(cur)" :key="cur.version_id" :src="`${ROOT}/api/documents/${cur.id}/bytes?version_id=${cur.version_id}`" />
-        <div v-else class="empty"><div class="t">{{ $t('files.page.thisFileTypeCant') }}</div><div>{{ $t('files.page.clickDownloadToView') }}</div></div>
+        <div v-else-if="!cur.capabilities?.project" class="empty"><div class="t">{{ $t('files.page.thisFileTypeCant') }}</div><div>{{ $t('files.page.clickDownloadToView') }}</div></div>
       </template>
       <EmptyState v-else icon="search" :title="$t('files.page.clickAFileTo')" :text="$t('files.page.youCanViewPdf')" />
     </div>
@@ -397,6 +413,8 @@ onMounted(load)
 </template>
 
 <style scoped>
+.material-guide { margin: 0 0 var(--s2); overflow-wrap: anywhere; }
+.material-guide a { display: inline-block; }
 .fm-view { overflow-y: auto; }
 .fm-view > * { flex-shrink: 0; }
 </style>

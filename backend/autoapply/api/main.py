@@ -526,9 +526,13 @@ def _404(x: Any, what: str = "not found") -> Any:
 # --- jobs ------------------------------------------------------------------------------
 
 
-SOURCE_LABEL = {"eightfold": "Eightfold", "oracle": "Oracle Cloud HCM", "pdportal": "UBC PD Portal", "manual": T("server.api.main.addedByYou"), "feed": T("server.api.main.jobBoardFeed"), "greenhouse": T("server.api.main.greenhouseBoard"), "ashby": T("server.api.main.ashbyBoard"), "lever": T("server.api.main.leverBoard"), "workday": "Workday",
+SOURCE_LABEL = {"eightfold": "Eightfold", "oracle": "Oracle Cloud HCM", "manual": T("server.api.main.addedByYou"), "feed": T("server.api.main.jobBoardFeed"), "greenhouse": T("server.api.main.greenhouseBoard"), "ashby": T("server.api.main.ashbyBoard"), "lever": T("server.api.main.leverBoard"), "workday": "Workday",
                 "amazon": T("server.api.main.amazonWebsite"), "apple": T("server.api.main.appleCareersSite"), "google": T("server.api.main.googleWebsite"), "microsoft": T("server.api.main.microsoftWebsite"), "meta": T("server.api.main.metaWebsite"), "nvidia": T("server.api.main.nvidiaWebsite"),
                 "amd": T("server.api.main.amdWebsite"), "intel": T("server.api.main.intelCareersSite"), "smartrecruiters": "SmartRecruiters", "page": T("server.api.main.employerCareersPage")}
+
+
+def _source_label(source):
+    return humanize.ats_name(source) if source == "pdportal" else SOURCE_LABEL.get(source, source)
 
 
 def _job_row(j: Job, a: Application | None) -> dict[str, Any]:
@@ -540,10 +544,10 @@ def _job_row(j: Job, a: Application | None) -> dict[str, Any]:
         "id": j.id, "source": j.source, "source_id": j.source_id, "company": discover.company_name(j.company), "title": j.title, "direction": j.direction,
         "score": j.score, "term": j.term, "months": j.months, "salary": j.salary, "work_type": j.work_type or j.location,
         "deadline": j.deadline, "channel": j.channel, "status": j.status, "online": bool(j.online), "exclusion": j.exclusion,
-        "location": j.location, "has_brief": bool(j.brief), "has_jd": len(j.jd_text or "") >= 200, "source": j.source, "source_label": SOURCE_LABEL.get(j.source, j.source),
+        "location": j.location, "has_brief": bool(j.brief), "has_jd": len(j.jd_text or "") >= 200, "source": j.source, "source_label": _source_label(j.source),
         "posted": j.posted, "first_seen": j.first_seen.date().isoformat() if j.first_seen else "",
         "summary": j.summary, "note": j.note, "apply_url": j.apply_url, "ats": j.ats, "ats_label": humanize.ats_name(j.ats),
-        "channel_label": "UBC PD Portal" if (j.ats == "pdportal" or j.channel == "PD Portal") else (humanize.ats_name(j.ats) if j.ats and j.ats != "generic" else T("server.api.main.employerWebsite")),
+        "channel_label": humanize.ats_name("pdportal") if (j.ats == "pdportal" or j.channel == "PD Portal") else (humanize.ats_name(j.ats) if j.ats and j.ats != "generic" else T("server.api.main.employerWebsite")),
         "app_id": a.id if a else None, "app_status": a.status if a else None, "app_detail": (humanize.explain(a.last_event)["message"] if a.last_event else "") if a else "", "auto_approved": bool(a.auto_approved) if a else False,
         "submitted_at": a.submitted_at.isoformat() if a and a.submitted_at else None,
         **stages.describe(stages.stage(j.status, bool(j.online), j.deadline or "", a.status if a else None)),
@@ -616,9 +620,9 @@ def get_job(job_id: int) -> dict[str, Any]:
         out = _job_row(j, a)
         out.update(careers_review.describe(s, j))
         out.update(directions=persona.directions(j, s), material_revision=material_plans.job_revision(j))
-        out["duplicates"] = [{"id": x.id, "source_label": SOURCE_LABEL.get(x.source, x.source), "title": x.title, "apply_url": x.apply_url, "online": bool(x.online)}
+        out["duplicates"] = [{"id": x.id, "source_label": _source_label(x.source), "title": x.title, "apply_url": x.apply_url, "online": bool(x.online)}
                              for x in s.query(Job).filter(Job.duplicate_of == j.id)]
-        out["source_label"] = SOURCE_LABEL.get(j.source, j.source)
+        out["source_label"] = _source_label(j.source)
         from .. import employers as _emp2
 
         out["priority"] = _emp2.is_priority(j.company, j.source)
@@ -1483,6 +1487,12 @@ def reject_draft(draft_id: int, body: dict[str, Any] = Body(default={})) -> dict
 # --- to-dos, tasks, runs, notifications ---------------------------------------------------
 
 
+def _visible_task():
+    if persona.get().get("portal") == "ubc":
+        return Todo.a_task()
+    return Todo.a_task() & Todo.ref.notin_(("config:pdportal-blocked", "account:pdportal:ubc"))
+
+
 @app.get("/api/todos")
 def list_todos(status: str = "open") -> list[dict[str, Any]]:
     from ..agent import native_handoff
@@ -1491,10 +1501,15 @@ def list_todos(status: str = "open") -> list[dict[str, Any]]:
     with db.session() as s:
         from .. import reminders as _reminders
 
+        # Existing login records still expose their original window capability to API clients.
+        # Give visible tasks priority so hidden history cannot crowd them out of the page.
+        visible = _visible_task()
+        history = (Todo.ref == "account:pdportal:ubc") & Todo.kind.in_(("takeover", "login"))
+        tasks = s.query(Todo).filter(Todo.status == status, visible | history)
         rows = [{"id": t.id, "kind": t.kind, "round_id": t.round_id, "ref": t.ref, "title": t.title, "body": t.body, "payload": t.payload, "status": t.status,
                  "created_at": t.created_at.isoformat(), "due_at": t.due_at.isoformat() if t.due_at else None,
                  "date_only": bool((t.payload or {}).get("date_only")), "snoozed_until": t.snoozed_until.isoformat() if _reminders.snoozed(t) else None}
-                for t in s.query(Todo).filter(Todo.status == status, Todo.a_task()).order_by(Todo.id.desc()).limit(200)]
+                for t in tasks.order_by(visible.desc(), Todo.id.desc()).limit(200)]
     from datetime import datetime
     from ..models import Draft
 
@@ -2277,7 +2292,7 @@ def overview() -> dict[str, Any]:
         return {
             "pending_drafts": s.query(func.count(Draft.id)).filter(Draft.review_status == "pending").scalar(),
             # (what the applicant put off until later is not counted until then)
-            "open_todos": s.query(func.count(Todo.id)).filter(Todo.status == "open", Todo.a_task(),
+            "open_todos": s.query(func.count(Todo.id)).filter(Todo.status == "open", _visible_task(),
                                                              (Todo.snoozed_until.is_(None)) | (Todo.snoozed_until <= datetime.now())).scalar(),
             "queued_tasks": s.query(func.count(Task.id)).filter(Task.status.in_(("queued", "running"))).scalar(),
             "paused": bool(db.get_setting("schedule.paused")),
@@ -2351,7 +2366,7 @@ def _closing_soon(s: Any, limit: int = 6) -> list[dict[str, Any]]:
         if stages.stage(j.status, True, j.deadline or "", j.application.status if j.application else None) != "not_applied":
             continue
         rows.append({"id": j.id, "company": j.company, "title": j.title, "deadline": j.deadline, "score": j.score, "has_link": bool(j.apply_url),
-                     "channel_label": "UBC PD Portal" if j.ats == "pdportal" else (humanize.ats_name(j.ats) if j.ats and j.ats != "generic" else T("server.api.main.employerWebsite"))})
+                     "channel_label": humanize.ats_name("pdportal") if j.ats == "pdportal" else (humanize.ats_name(j.ats) if j.ats and j.ats != "generic" else T("server.api.main.employerWebsite"))})
     rows.sort(key=lambda r: (r["deadline"], -(r["score"] or 0)))
     return rows[:limit]
 
@@ -2779,7 +2794,10 @@ def carried_sessions() -> list[dict[str, Any]]:
     from .. import browser as _browser
 
     out = []
+    school = persona.get().get("portal") == "ubc"
     for r in auth.list_accounts():
+        if not school and r["tenant_key"] == "pdportal:ubc":
+            continue
         if _browser.session_info(r["tenant_key"]):
             out.append({"tenant_key": r["tenant_key"], "name": humanize.site(r["tenant_key"])["name"]})
     for key, spec in _browser.identities().items():
@@ -3114,7 +3132,7 @@ def upload_document(kind: str = Form(...), file: UploadFile = File(...), profile
     except Exception:
         dest.unlink(missing_ok=True)
         raise
-    out["profile_task"] = initialize.on_upload(kind) if profile_init != "off" and out["role"] not in ("template", "example") else None
+    out["profile_task"] = initialize.on_upload(kind) if profile_init != "off" and not out["capabilities"].get("project") and out["role"] not in ("template", "example") else None
     return out
 
 
@@ -3642,6 +3660,10 @@ def put_settings(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     settings = body.get("settings") or {}
+    if "sources.pdportal" in settings and type(settings["sources.pdportal"]) is not bool:
+        raise HTTPException(400, "invalid_portal")
+    if "persona" in settings and settings["persona"] != db.get_setting("persona"):
+        raise HTTPException(409, "rules_changed")
     if "recovery.reminder_minutes" in settings:
         minutes = settings["recovery.reminder_minutes"]
         if type(minutes) is not int or not 1 <= minutes <= 10080:
@@ -3688,7 +3710,10 @@ def put_settings(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
                 raise HTTPException(400, T("server.api.main.notATimeZone", zone=v[:60]))
         if k.startswith("prep."):
             v = _prep_setting(k, v)
-        if k not in ("submit.policy", "mail.send", "policy.manual_companies"):
+        if k == "sources.pdportal":
+            from .. import onboarding_fields
+            onboarding_fields.set_scan(v)
+        elif k not in ("persona", "submit.policy", "mail.send", "policy.manual_companies"):
             db.set_setting(k, v, preference_only=True)
     for k, v in (body.get("secrets") or {}).items():
         if k not in SECRET_FIELDS:
@@ -4647,10 +4672,10 @@ def prep_story_questions(session_id: int) -> list[dict[str, Any]]:
 
 
 @app.post("/api/preparation/stories/{story_id}/answer-variants")
-def prep_story_variants(story_id: int) -> dict[str, str]:
+def prep_story_variants(story_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, str]:
     from ..prep import stories
 
-    return _prep(stories.answer_variants, story_id)
+    return _prep(stories.answer_variants, story_id, str((body or {}).get("question") or "")[:2000])
 
 
 @app.post("/api/preparation/sessions/{session_id}/artifacts")

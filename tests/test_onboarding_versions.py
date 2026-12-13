@@ -56,7 +56,7 @@ def test_same_name_idempotent_replace_and_revoke_exact_bytes(app_env):
         assert material_versions.permitted(s, b["version_id"])
 
 
-def test_stale_worker_cannot_publish_or_overwrite_profile(app_env):
+def test_stale_worker_cannot_publish_but_a_saved_profile_does_not_discard_the_work(app_env):
     with db.session() as s:
         t = Task(kind="tailor", status="running", attempts=1, payload={"profile_revision": material_inputs.profile_revision()})
         s.add(t)
@@ -70,9 +70,8 @@ def test_stale_worker_cannot_publish_or_overwrite_profile(app_env):
         assert exc.value.detail == "task_superseded"
     t.payload = {"profile_revision": "before"}
     t.attempts = 2
-    with material_inputs.running(t), db.session() as s, pytest.raises(HTTPException) as exc:
-        material_inputs.check_task(s)
-    assert exc.value.detail == "profile_changed"
+    with material_inputs.running(t), db.session() as s:
+        material_inputs.check_task(s)      # the profile was saved meanwhile: the result is still published
 
 
 def test_job_actions_reject_stale_pages_and_an_overlapping_plan(app_env):
@@ -120,31 +119,26 @@ def test_default_change_only_is_prospective_but_reactivation_needs_new_approval(
             delivery_review._verify(s, manifest, final=True)
 
 
-def test_fact_revocation_blocks_an_in_flight_form_and_approved_body(app_env):
-    from autoapply import config, delivery_review, fact_review, knowledge
-    from autoapply.agent import brief, work
-    from autoapply.models import Application, Draft
+def test_an_excluded_story_leaves_the_brief_without_stopping_a_run_in_flight(app_env):
+    from autoapply import config, fact_review, knowledge
+    from autoapply.agent import brief
+    from autoapply.models import Application
     from test_onboarding_facts import _review
     from test_onboarding_delivery import _app
 
     config.STORIES_MD.write_text(knowledge.EMPTY_STORIES + "\n## Storage intern\n\nI maintained a queue.\n", encoding="utf8")
     aid = _app()
-    snapshot = _review(fact_review.snapshot(), "once", aid)
     with db.session() as s:
         job_id = s.get(Application, aid).job_id
         task = Task(kind="apply", status="running", attempts=1, payload={"job_id": job_id})
         s.add(task)
         s.flush()
-    did = work.keep_record(aid, {"answers": [{"question": "Example", "entered": "I maintained a queue.", "from": "story"}]},
-                           {}, "https://example.invalid/job")
     with material_inputs.running(task):
-        assert "maintained a queue" in brief.applicant_on_file("web", job_id=job_id).stories
-        _review(snapshot, "revoke", aid, rid="revoke")
+        assert "maintained a queue" in brief.applicant_on_file("web", job_id=job_id).stories      # no grant needed
+        _review(fact_review.snapshot(), "exclude", rid="exclude")
+        assert "maintained a queue" not in brief.applicant_on_file("web", job_id=job_id).stories
         with db.session() as s:
-            with pytest.raises(HTTPException, match="facts_changed"):
-                material_inputs.check_task(s)
-            with pytest.raises(delivery_review.Conflict, match="facts_changed"):
-                delivery_review._verify(s, delivery_review.current(s, s.get(Draft, did)))
+            material_inputs.check_task(s)
 
 
 def test_company_exception_can_only_be_changed_from_the_seen_list(app_env):
@@ -181,28 +175,26 @@ def test_approval_while_company_is_manual_cannot_later_reserve_a_web_send(app_en
 
 
 def test_editing_subject_does_not_certify_previous_availability(app_env, monkeypatch):
-    from autoapply import config, delivery_review, outbox, mail
+    """A mail whose text rests on a profile line that changed is held. Changing its subject or address says nothing
+    about that text: it stays held. Rewriting the text is the applicant's word on it: it goes as they wrote it."""
+    from autoapply import delivery_review, knowledge, outbox, mail
     from test_onboarding_delivery import _app, _seen
 
-    config.PROFILE_MD.write_text("## Availability\n- Saturday", encoding="utf8")
+    knowledge.write("profile", "## Availability\n- Saturday")
     oid = outbox.compose(_app(), kind="application", to="test@example.invalid",
                          subject="Position", body="Available every Saturday")
-    config.PROFILE_MD.write_text("## Availability\n- Monday", encoding="utf8")
+    knowledge.write("profile", "## Availability\n- Monday")
     assert "profile_changed" in outbox.get(oid)["reasons"]
     monkeypatch.setattr(mail, "send_message", lambda **kwargs: pytest.fail("stale body delivered"))
-    for index, updates in enumerate(({"subject": "Updated"}, {"to": "new@example.invalid"},
-                                     {"body": "Hello. Available every Saturday"})):
+    for index, updates in enumerate(({"subject": "Updated"}, {"to": "new@example.invalid"})):
         outbox.edit(oid, updates, seen=_seen(oid, f"edit-{index}"))
         assert "profile_changed" in outbox.get(oid)["reasons"]
         with pytest.raises(delivery_review.Conflict, match="profile_changed"):
             outbox.send(oid, seen=_seen(oid, f"send-{index}"))
-    updated = outbox.edit(oid, {"body": "Available on Monday"}, seen=_seen(oid, "new-body"))
-    assert not updated["can_act"] and "profile_changed" in updated["reasons"]
     profile = outbox.get(oid)["profile_review"]
     assert "Monday" in profile["text"]
-    updated = outbox.edit(oid, {"profile_reviewed": True, "profile_digest": profile["digest"]},
-                          seen=_seen(oid, "reconcile"))
-    assert updated["can_act"]
+    updated = outbox.edit(oid, {"body": "Available on Monday"}, seen=_seen(oid, "new-body"))
+    assert updated["can_act"] and updated["reasons"] == []
 
 
 def test_budget_and_handoff_resume_preserve_the_selection_and_grant(app_env):

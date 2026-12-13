@@ -77,9 +77,10 @@ class Resting(RuntimeError):
     it asked, and longer each time it says it again, also across restarts (it is kept in the settings). Its boards are
     read through their own pages in the browser meanwhile (``workday_in_page``)."""
 
-    def __init__(self, who: str, until: float) -> None:
+    def __init__(self, who: str, until: float, asked: float | None = None) -> None:
         self.seconds = max(0.0, until - time.monotonic())
         self.who, self.minutes = who, max(1, round(self.seconds / 60))
+        self.asked = asked      # how long the service itself said to wait (Retry-After), None when it did not say
         super().__init__(f"{who} asked for fewer requests (HTTP 429); it is left alone for {self.minutes} min")
 
 
@@ -404,7 +405,7 @@ _ASK = """async ({method, url, body}) => {
   const r = await fetch(url, {method, credentials: 'same-origin', headers: {'Accept': 'application/json', 'Content-Type': 'application/json'},
                               body: body ? JSON.stringify(body) : undefined});
   let json = null; try { json = await r.json() } catch (e) {}
-  return {status: r.status, json};
+  return {status: r.status, json, retry: r.headers.get('Retry-After') || ''};
 }"""
 
 
@@ -435,7 +436,7 @@ def workday_in_page(page: Any, host: str, tenant: str, site: str, *, search: str
         got = page.evaluate(_ASK, {"method": method, "url": base + path, "body": body}) or {}
         status = int(got.get("status") or 0)
         if status == 429:
-            raise Resting(who, time.monotonic() + _rested(who, 1800.0))
+            raise Resting(who, time.monotonic() + _rested(who, 1800.0), asked=_retry_after(str(got.get("retry") or "")))
         if status == 200:
             return got.get("json") or {}
         if method == "POST":

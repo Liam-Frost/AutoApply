@@ -6,13 +6,6 @@ export const ready = item => !item.error && !item.building && !item.preview &&
 export const canPrepare = sheet => !sheet.locked && !sheet.posting_changed &&
   ['waiting', 'check'].includes(sheet.phase) && !sheet.questions.length && sheet.items.every(ready)
 
-export const canGenerate = item => ['history', 'portfolio'].includes(item.kind) &&
-  (!item.formats.length || item.formats.includes('pdf'))
-
-export function draftText(history, selected) {
-  return history.filter(x => selected.includes(x.id)).map(x => x.text.trim()).join('\n\n')
-}
-
-
-export const canCombine = item => item.kind === 'other' &&
+// The agent writes these from the applicant's profile and résumé (a transcript, a proof or a reference letter: never).
+export const canGenerate = item => ['history', 'portfolio', 'other'].includes(item.kind) &&
   (!item.formats.length || item.formats.includes('pdf'))

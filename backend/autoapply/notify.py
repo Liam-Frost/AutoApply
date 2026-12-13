@@ -272,7 +272,10 @@ def send(category: str, card: Card | str, *, ref: str = "", path: str = "", tag:
     base = str(db.get_setting("app.base_url"))
     text = card.plain(base)       # the record kept in the program stays in the source language; the interface translates what it shows
     out = card.localized()        # what leaves the program follows the interface language
-    enabled = bool(db.get_setting(f"notify.{category}")) or tag in ALWAYS
+    failed_card = category == "todo" and todo_id and ref.startswith("application:") and tag == "application_failed"
+    result_enabled = failed_card and db.get_setting("notify.task_result")
+    category_enabled = bool(db.get_setting(f"notify.{category}")) or tag in ALWAYS
+    enabled = category_enabled or result_enabled
     sent, err = False, ""
     hold = enabled and not through_quiet and quiet_now()
     if hold:
@@ -289,7 +292,7 @@ def send(category: str, card: Card | str, *, ref: str = "", path: str = "", tag:
             log.exception("the buttons of a card could not be made")
             buttons = []
         for ch in _channels():
-            if not _wants(ch, category, tag):
+            if not ((category_enabled and _wants(ch, category, tag)) or (result_enabled and _wants(ch, "task_result", ""))):
                 continue
             try:
                 rich = getattr(ch, "send_card", None)
@@ -335,7 +338,8 @@ def add_todo(kind: str, title: str, *, body: str = "", ref: str = "", payload: d
         s.flush()
         tid = t.id
     if push:
-        send("todo", messages.todo(kind, title, body, payload=payload), ref=ref, todo_id=tid)
+        send("todo", messages.todo(kind, title, body, payload=payload), ref=ref, todo_id=tid,
+             tag="application_failed" if kind == "failed" and ref.startswith("application:") else "")
     return tid
 
 

@@ -1,4 +1,8 @@
-"""An application permission names an exact, applicant-owned source range."""
+"""The applicant's saved experience, item by item, and the exclusions they set.
+
+Everything the applicant saved (profile, stories, résumés) is the agent's to use. A choice recorded here can only
+take an item out ("exclude"); nothing has to be granted first. Explicit grants ("applications", "once", "lock") are
+still recorded and returned by ``permitted`` for the callers that pin exactly what an approval rested on."""
 
 from __future__ import annotations
 
@@ -33,7 +37,7 @@ def _parts(text):
             heading = line.lstrip("# ").strip()
             kind = ("project" if re.search(r"proj|\u9879\u76ee", heading, re.I) else "history") if SECTION.fullmatch(heading) else ""
             label, lines = "", []
-        elif kind and line and not SKIP.search(line) and not SENSITIVE.search(line):
+        elif kind and line and not SKIP.search(line):
             bullet = re.match(r"^[-+*•▪]\s+(.+)$", line)
             if not bullet or line.startswith("### "):
                 if label and lines:
@@ -48,8 +52,7 @@ def _parts(text):
 
 def _item(source, ref, kind, title, lines, revision=None):
     bullets = [line for _, line in lines]
-    if (not bullets or any(SENSITIVE.search(t) or SKIP.search(t) or material_selection.PLACEHOLDER.search(t)
-                           for t in [title, *bullets])):
+    if not bullets or any(material_selection.PLACEHOLDER.search(t) for t in [title, *bullets]):
         return None
     identity = (title or bullets[0]).strip().casefold()
     key = digest([source, ref, identity])
@@ -112,10 +115,12 @@ def _snapshot(s, *, readonly=False):
     for row in rows:
         groups[row["group"]].add(digest(row["bullets"]))
         copies[row["key"]] += 1
+    excluded = {f.evidence_json.get("group") for f in records.values()
+                if not f.revoked_at and f.permitted_scope == "exclude" and f.evidence_json}
     for row in rows:
         prior = records.get(row["key"])
         current = prior and not prior.revoked_at and prior.source_digest == row["source_revision"]
-        row.update(conflict=len(groups[row["group"]]) > 1, ambiguous=copies[row["key"]] > 1,
+        row.update(conflict=len(groups[row["group"]]) > 1, ambiguous=copies[row["key"]] > 1, excluded=row["group"] in excluded,
                    scope=prior.permitted_scope if current else "", application_id=prior.application_id if current else None,
                    revision=prior.revision if prior else 0)
     for key, prior in records.items():
@@ -200,25 +205,72 @@ def permitted(s, application_id=None, requirements=None, *, readonly=False):
     return [p for p in result.values() if p]
 
 
-def application_context(s, application_id, requirements, *, used=None):
-    """Project and work sections are reconstructed only from the authorised source ranges."""
-    allowed = {heading.casefold() for heading in knowledge.PROFILE_SECTIONS}
-    allowed.difference_update({"experience", "materials"})
-    allowed.update({"identity", "contact", "identité"})
-    sections = [section for section in knowledge.split_sections(knowledge.read("profile"))
-                if section["title"].casefold() in allowed and section["body"].strip()]
-    keys = (requirements or {}).get("project_keys")
-    history, projects, stories = [], [], []
-    for item in permitted(s, application_id, requirements):
-        if item["kind"] != "history" and keys is not None and item["key"] not in keys:
+def _excluded(s):
+    """The items the applicant took out, by identity: a new wording of an excluded project stays out."""
+    return {f.evidence_json.get("group") for f in _latest(s).values()
+            if not f.revoked_at and f.permitted_scope == "exclude" and f.evidence_json}
+
+
+def _scoped_out(s, row, requirements):
+    """A file the applicant limited to some channels or directions lends its experience only there."""
+    if row["source_kind"] != "document":
+        return False
+    from . import material_versions
+
+    perm = material_versions.permission(s, int(row["source_ref"]))
+    return bool(perm and material_selection.scope_problem(perm.allowed_for_json, requirements or {}))
+
+
+def usable(s, application_id=None, requirements=None, *, readonly=False, snap=None):
+    """Every saved item the applicant did not exclude, each with a reference to what it rests on. Two wordings of one
+    project are both kept; only identical copies are given once."""
+    records, excluded = _latest(s), _excluded(s)
+    snap = snap or _snapshot(s, readonly=readonly)
+    out, seen = [], set()
+    for row in snap["items"]:
+        if row.get("missing") or row["key"] in seen or row["group"] in excluded or _scoped_out(s, row, requirements):
             continue
+        seen.add((row["group"], tuple(row["bullets"])))
+        seen.add(row["key"])
+        f = records.get(row["key"])
+        if (f and not f.revoked_at and f.source_digest == row["source_revision"]
+                and f.permitted_scope in {"applications", "once", "lock"}):
+            ref = {"id": f.id, "fact_key": f.fact_key, "revision": f.revision, "project_key": f.project_key}
+        else:
+            ref = {"id": None, "fact_key": row["key"], "revision": 0, "project_key": row["key"]}
+        out.append({**row, "ref": {**ref, "source_kind": row["source_kind"], "source_ref": row["source_ref"],
+                                   "source_revision": row["source_revision"]}})
+    unique = {}
+    for row in out:
+        unique.setdefault((row["group"], tuple(row["bullets"])), row)
+    return list(unique.values())
+
+
+def application_context(s, application_id, requirements, *, used=None):
+    """The applicant's whole profile and stories as they saved them, every section whatever its title, plus the
+    experience their résumés list. Only what the applicant excluded is left out; nothing needs a grant first."""
+    snap = _snapshot(s)
+    excluded = _excluded(s)
+    gone = {line.strip().casefold() for row in snap["items"] if row["group"] in excluded and row["source_kind"] == "profile"
+            for line in [row["title"], *row["bullets"]] if line}
+
+    def kept(line):
+        text = re.sub(r"^\s*(?:#+|[-+*\u2022\u25aa]|\d+[.)])\s*", "", line).strip().strip("*").strip().casefold()
+        return not text or text not in gone
+
+    profile = "\n".join(line for line in knowledge.read("profile").splitlines() if kept(line)).strip()
+    stories = [sec for sec in knowledge.split_sections(knowledge.stories())
+               if sec["title"] == "preamble" or digest(sec["title"].strip().casefold()) not in excluded]
+    story_text = knowledge.join_sections(stories).strip()
+    resume, extra = [], []
+    for item in usable(s, application_id, requirements, snap=snap):
         if used is not None:
             used.append(item["ref"])
-        target = (history if item["kind"] == "history" else
-                  stories if item["source_kind"] in {"stories", "story"} else projects)
-        target.append("\n".join([*([f"### {item['title']}"] if item["title"] else []),
-                                 *["- " + line for line in item["bullets"]]]))
-    for title, rows in (("Experience", history), ("Projects", projects)):
-        if rows:
-            sections.append({"title": title, "body": "\n\n".join(rows)})
-    return knowledge.join_sections(sections).strip(), "\n\n".join(stories)
+        block = "\n".join([*([f"### {item['title']}"] if item["title"] else []), *["- " + line for line in item["bullets"]]])
+        if item["source_kind"] == "document":
+            resume.append(block)
+        elif item["source_kind"] == "story":
+            extra.append(block)
+    if resume:
+        profile = (profile + "\n\n## Experience listed in the résumé\n\n" + "\n\n".join(resume)).strip()
+    return profile, "\n\n".join(filter(None, [story_text, *extra]))

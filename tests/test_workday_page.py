@@ -240,6 +240,7 @@ def test_boards_refused_from_inside_the_page_are_read_in_the_other_browser(app_e
 
     monkeypatch.setattr(browser, "open_page", open_page)
     monkeypatch.setattr(public, "workday_in_page", rows)
+    monkeypatch.setattr(employers, "_wait", lambda page, seconds: None)      # (the stand-in page cannot wait)
     boards = [{"id": f"e{i}", "name": f"Demo {i}", "kind": "workday",
                "ref": {"host": f"demo{i}.wd1.myworkdayjobs.com", "tenant": f"demo{i}", "site": "External", "search": ""}} for i in (1, 2)]
     got = employers.read_in_browser(boards, ["intern"], lambda *a: True)
@@ -250,3 +251,72 @@ def test_boards_refused_from_inside_the_page_are_read_in_the_other_browser(app_e
     got = employers.read_in_browser(boards, ["intern"], lambda *a: True)
     assert opened == ["nodriver"]                       # refused there too: said so, no moving back and forth
     assert all(isinstance(err, public.Resting) for _, _, err in got)
+
+
+class Busy(Board):
+    """One page for several boards; the boards named in ``refuse`` are answered 429 (with Retry-After ``retry``)."""
+
+    def __init__(self, refuse=(), retry=""):
+        super().__init__(posts=POSTS[:2])
+        self.refuse, self.retry = set(refuse), retry
+
+    def evaluate(self, js, arg):
+        if arg["url"].split("/")[3] in self.refuse:
+            self.asked.append((arg["method"], arg["url"], self.clock))
+            return {"status": 429, "json": None, "retry": self.retry}
+        return super().evaluate(js, arg)
+
+
+@pytest.fixture
+def several(app_env, monkeypatch):
+    from autoapply import browser, employers
+
+    pages: list[Board] = []
+
+    @contextmanager
+    def open_page(tenant_key=None, **k):
+        yield pages[-1]
+
+    monkeypatch.setattr(browser, "open_page", open_page)
+    boards = [{"id": f"b{i}", "name": f"Board {i}", "kind": "workday",
+               "ref": {"host": f"b{i}.wd1.myworkdayjobs.com", "tenant": f"b{i}", "site": "External", "search": ""}} for i in (1, 2, 3, 4)]
+    return boards, pages
+
+
+def test_a_429_inside_the_page_is_waited_out_once_and_the_next_board_is_read(several):
+    """One board's 429 from inside its page: waited out as long as the service asked (at most WAIT_IN_SCAN), and the
+    boards after it are still read. A second 429 ends the turn of the boards that are left."""
+    from autoapply import employers
+    from autoapply.sources import public
+
+    boards, pages = several
+    pages.append(Busy(refuse={"b1"}, retry="5"))
+    got = employers.read_in_browser(boards, ["intern"], lambda *a: True)
+    assert isinstance(got[0][2], public.Resting) and got[0][2].asked == 5.0
+    assert [err for _, _, err in got[1:]] == [None, None, None] and all(len(rows) == 2 for rows, _, _ in got[1:])
+    first_after = next(t for _, u, t in pages[-1].asked if "/b2/" in u)
+    assert 5 <= first_after < public.WAIT_IN_SCAN          # waited as long as asked, not the longest wait
+
+    db.set_setting(employers.LAST_READ, None)
+    pages.append(Busy(refuse={"b1", "b2"}, retry="3600"))      # (asked for an hour: waited the longest a scan waits)
+    got = employers.read_in_browser(boards, ["intern"], lambda *a: True)
+    assert [type(err) for _, _, err in got] == [public.Resting] * 4 and got[2][0] is None
+    assert not any("/b3/" in u or "/b4/" in u for _, u, _ in pages[-1].asked)      # not asked after the second refusal
+    assert public.WAIT_IN_SCAN <= next(t for _, u, t in pages[-1].asked if "/b2/" in u) < 2 * public.WAIT_IN_SCAN
+
+
+def test_each_scan_starts_after_the_board_read_last(several):
+    """A refusal that ended the reading early does not starve the boards at the end of the list: the next scan starts
+    with the board after the one read last."""
+    from autoapply import employers
+
+    boards, pages = several
+    pages.append(Busy(refuse={"b2", "b3"}))
+    employers.read_in_browser(boards, ["intern"], lambda *a: True)
+    assert [u.split("//")[1].split(".")[0] for u in pages[-1].visited] == ["b1", "b2", "b3"]     # b4 not reached
+    assert db.get_setting(employers.LAST_READ) == "b1"
+    pages.append(Busy())
+    got = employers.read_in_browser(boards, ["intern"], lambda *a: True)
+    assert [u.split("//")[1].split(".")[0] for u in pages[-1].visited] == ["b2", "b3", "b4", "b1"]
+    assert [err for _, _, err in got] == [None] * 4 and [rows[0]["tenant"].split(".")[0] for rows, _, _ in got] == ["b1", "b2", "b3", "b4"]
+    assert db.get_setting(employers.LAST_READ) == "b1"

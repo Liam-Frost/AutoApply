@@ -412,7 +412,7 @@ def test_unknown_submission_on_pending_job_enters_original_verification_only(app
         assert s.get(Job, jid).application.status == UNKNOWN
 
 
-def test_source_target_change_after_approval_needs_a_new_approval_without_a_queue_loop(app_env, monkeypatch):
+def test_source_target_change_after_approval_is_a_note_and_sends_without_a_queue_loop(app_env, monkeypatch):
     from autoapply import chain, employers
     from autoapply.models import Task
 
@@ -433,16 +433,15 @@ def test_source_target_change_after_approval_needs_a_new_approval_without_a_queu
     with db.session() as s:
         job = s.get(Job, jid)
         assert job.apply_url == "https://jobs.lever.co/demo/2" and job.career_pending == "target"
-    # the approval was for the other address: the run prepares again for the applicant's approval, it does not send
-    assert _mode_of_next_run(monkeypatch, jid) == "prepare"
-    with db.session() as s:
-        assert s.get(Job, jid).career_pending == "target"
-    # what the chain queues for the approved application is worked (prepared again), not skipped and queued again
+    # The changed address is a note beside the posting; it holds nothing up. Whether the approval still covers the
+    # application is the approval's own business (delivery_review), not this note's.
+    assert _mode_of_next_run(monkeypatch, jid) == "send"
+    # what the chain queues for the approved application is worked, not skipped and queued again
     chain.mend(settled=jid)
     chain.mend(settled=jid)
     with db.session() as s:
         assert s.query(Task).filter_by(kind="apply", ref=f"job:{jid}", status="queued").count() <= 1
-    assert _mode_of_next_run(monkeypatch, jid) == "prepare"
+    assert _mode_of_next_run(monkeypatch, jid) == "send"
     _reapprove(app_id)
     assert _mode_of_next_run(monkeypatch, jid) == "send"
     with db.session() as s:
@@ -538,10 +537,10 @@ def test_distinct_form_queries_and_fragment_routes_are_not_pair_evidence(app_env
         assert s.query(Application).filter_by(status="draft_ready").count() == 3
 
 
-def test_first_unanswered_press_is_only_verified_after_public_job_reopens(app_env, monkeypatch):
+def test_unanswered_press_on_an_employer_site_is_taken_up_again(app_env, monkeypatch):
     import json
     from autoapply.agent import work, run
-    from autoapply.models import Application, Draft, Task, UNKNOWN
+    from autoapply.models import Application, Draft, Task
 
     from autoapply import delivery_review
 
@@ -578,19 +577,20 @@ def test_first_unanswered_press_is_only_verified_after_public_job_reopens(app_en
         return run.Result(outcome=outcome, record={"summary": "Draft still on file" if outcome == "ready" else "No confirmation"})
 
     monkeypatch.setattr(run, "apply", simulate)
-    assert work.work(jid, page=object())["status"] == UNKNOWN
+    # A press with no answer on a web form is taken up again, for an employer's site as for every source (resubmitting
+    # a web application is fine); its outcome is not set to unknown.
+    assert work.work(jid, page=object())["status"] == "pressed_no_answer"
     with db.session() as s:
         job = s.get(Job, jid)
         # a detail check without a conclusion changes nothing
-        assert job.application.status == UNKNOWN and job.career_pending is None
+        assert job.application.status == "approved" and job.career_pending is None
         assert job.application.drafts[0].review_status == "approved"
         task = s.query(Task).filter_by(kind="apply", status="queued").one()
         assert task.payload["job_id"] == jid and task.due_at is not None
         careers.observe(job, "original", "open", now().isoformat())
-    assert work.work(jid, page=object())["status"] == UNKNOWN
-    assert work.work(jid, page=object())["status"] == "not_sent"
-    assert modes == ["send", "verify", "verify"]
-    assert presses == ["https://demo.test/jobs/123"]
+    assert work.work(jid, page=object())["status"] == "pressed_no_answer"
+    assert modes == ["send", "send"]
+    assert presses == ["https://demo.test/jobs/123"] * 2
     with db.session() as s:
         job = s.get(Job, jid)
         assert job.application.status == "approved" and not job.career_pending
@@ -616,7 +616,10 @@ def test_secondary_notices_and_submit_controls_never_prove_closure(monkeypatch):
         assert careers_review.check("https://demo.test/jobs/123") == "unknown"
 
 
-def test_unknown_cannot_be_resolved_by_checking_another_posting(app_env, monkeypatch):
+def test_an_unknown_outcome_is_looked_for_where_the_posting_is_and_a_source_does_not_move_it(app_env, monkeypatch):
+    """A source that names another address does not move an application whose outcome is not known. The applicant's
+    own correction of the address is theirs: the outcome is looked for there (a verifying run, not a stop)."""
+    import pytest
     from autoapply.agent import work
     from autoapply.api import main
     from autoapply.models import Application, UNKNOWN
@@ -634,11 +637,16 @@ def test_unknown_cannot_be_resolved_by_checking_another_posting(app_env, monkeyp
     with db.session() as s:
         assert s.get(Job, jid).apply_url == "https://demo.test/jobs/456"
 
-    def unexpected(*args, **kwargs):
-        raise AssertionError("checking a different posting cannot resolve the original submission")
+    looked = []
 
-    monkeypatch.setattr(work.run, "apply", unexpected)
-    assert work.work(jid, page=object())["status"] == UNKNOWN
+    def verify(page, posting, *args, **kwargs):
+        looked.append((kwargs["mode"], posting.url))
+        raise RuntimeError("end before browser")
+
+    monkeypatch.setattr(work.run, "apply", verify)
+    with pytest.raises(RuntimeError, match="end before browser"):
+        work.work(jid, page=object())
+    assert looked == [("verify", "https://demo.test/jobs/456")]
     with db.session() as s:
         assert s.get(Job, jid).application.status == UNKNOWN
 

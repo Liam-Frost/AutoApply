@@ -1060,16 +1060,18 @@ def _store_recruitment_followup(s: Any, application: Application, mail: MailEven
     """Persist the dated part of a signal in the same transaction as its source and round."""
     from . import clock, recruitment, reminders
 
+    title = f"{application.job.company} · {application.job.title}"
     if disposition != "applied":
-        return 0, "", None
+        # Mail for an application that has ended (a rejection on file) is still announced: never dropped silently.
+        ended = not mail_outcomes.is_result(mail) and recruitment.lifecycle_of(application) in recruitment.TERMINAL
+        return 0, title if disposition in {"review", "associated", "stale"} and ended and mail.category != "other" else "", None
     signal = mail.recruitment_signal or {}
     kind = signal["kind"]
     if kind == "outcome" and signal.get("scope") == "application":
-        return 1, f"{application.job.company} · {application.job.title}", None
+        return 1, title, None
     row = s.get(RecruitmentRound, mail.round_id)
     if row is None:
         return 0, "", None
-    title = f"{application.job.company} · {application.job.title}"
     category = "assessment" if row.type in recruitment.ASSESSMENTS else "interview"
     if row.type in recruitment.INFORMATION or kind == "additional_information":
         category = "info_request"
@@ -1078,7 +1080,7 @@ def _store_recruitment_followup(s: Any, application: Application, mail: MailEven
     if kind in mail_recruitment.OPENING and category in {"assessment", "interview"}:
         updated, _, _ = _record(application.id, category, mail.summary, mail.received_at, mail.message_id, session=s)
     if recruitment.lifecycle_of(application, has_rounds=True) in recruitment.TERMINAL:
-        return updated, "", None
+        return updated, title, None     # (on record; announced, as any mail for it)
     if kind == "outcome":
         return updated, "", None
     if kind == "assessment_expired":
@@ -1157,9 +1159,13 @@ def _record(app_id: int, category: str, summary: str, received: datetime | None,
     s = session
     a = s.get(Application, app_id)
     title = f"{a.job.company} · {a.job.title}"
-    if category == "rejection" or a.status == "rejected":
-        return 0, False, ""
+    if category == "rejection":
+        return 0, False, ""     # (a rejection is read with its evidence: mail_recruitment / mail_outcomes)
     a.last_event = f"{category}{'' if event in ('', 'new') else ' (' + event + ')'}: {summary}"[:500]
+    if a.status == "rejected":
+        # Mail after a rejection is on record and announced as before 2.2.0 - never dropped. A later interview,
+        # assessment or offer says the rejection no longer stands (or was misread): the application is open again.
+        return int(reopen_after_rejection(s, a, category, received, event)), False, title
     if event == "cancelled" and category in ("interview", "assessment", "offer"):
         if a.status == new_status:
             from .models import ApplicationEvent
@@ -1184,6 +1190,30 @@ def _record(app_id: int, category: str, summary: str, received: datetime | None,
     if category == "confirmation" and not early:
         lifecycle.add_evidence(a, {"mail_id": mid})
     return updated, early, title
+
+
+POSITIVE = ("interview", "assessment", "offer")
+
+
+def reopen_after_rejection(s: Any, a: Application, category: str, received: datetime | None, event: str = "new") -> bool:
+    """A rejected application that an interview, assessment or offer arrives for after the rejection is open again, at
+    that stage. Not for a mail older than the rejection (read back later), one that calls something off, or an
+    application the applicant ended themselves. Returns whether it was reopened."""
+    if a.status != "rejected" or category not in POSITIVE or event == "cancelled" or a.recruitment_end:
+        return False
+    from .models import ApplicationEvent
+
+    times = [m.received_at for m in s.query(MailEvent).filter_by(application_id=a.id, category="rejection")
+             if m.received_at and (m.recruitment_signal or {}).get("disposition") == "applied"]
+    if not times:
+        times = [e.at for e in s.query(ApplicationEvent).filter_by(application_id=a.id, new="rejected") if e.at]
+    if received is not None and times and _utc(received) <= max(_utc(t) for t in times):
+        return False
+    since = mail_outcomes._closed_at(s, a)
+    reopened = lifecycle.move(a, STATUS_FOR[category], source="mail", back=True, note=T("server.mail.reopenedByLaterMail"))
+    if reopened and since is not None:
+        mail_outcomes.restore(s, a, since)      # (what closing it stopped comes back, as after an undo)
+    return reopened
 
 
 def _utc(d: datetime | None) -> datetime | None:

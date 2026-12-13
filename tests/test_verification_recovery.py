@@ -133,7 +133,9 @@ def test_uncertain_never_replays(scenario, risk):
         assert not s.query(Task).filter_by(kind="apply").count()
 
 
-def test_complete_rejection_waits_for_user(scenario):
+def test_complete_rejection_is_tried_again_after_the_cool_down(scenario):
+    """The site refused the human verification. After its cool-down the application is tried again by itself - the
+    applicant is not left with a reminder to press "continue". (A new verification is handed to them if the site asks.)"""
     ctx, clock = scenario
     token = (ctx["app_id"], ctx["snapshot"]["draft"], "approved")
     approval.reserve(token, {})
@@ -142,15 +144,33 @@ def test_complete_rejection_waits_for_user(scenario):
     clock[0] += timedelta(hours=1)
     assert not take(ctx)
     clock[0] += timedelta(minutes=15)
-    assert not take(ctx)
-    assert state()["phase"] == "ready"
-    assert r.action(ctx["app_id"], state()["generation"], "continue")
+    assert not take(ctx)              # (the cool-down is over: the recovery schedules the next try at once)
+    assert state()["phase"] == "resume"
+    with db.session() as s:
+        assert not s.get(Draft, ctx["snapshot"]["draft"]).schema["submission_authorization"]["pressed"]
+        assert s.query(Task).filter_by(kind="mail", ref=f"confirm:{ctx['app_id']}").count() == 1
     assert take(ctx)
     approval.reserve(token, {})
     with pytest.raises(ValueError):
         approval.reserve(token, {})
     tasks.recover()
     assert state()["phase"] == "unknown"
+
+
+def test_complete_rejection_with_a_later_press_is_looked_into_first(scenario):
+    from autoapply.agent.work import folder_of
+
+    ctx, clock = scenario
+    approval.reserve((ctx["app_id"], ctx["snapshot"]["draft"], "approved"), {})
+    ctx.update(diagnostic=dict(click_seen=True, writes=[rejection()]))
+    assert r.finish()["status"] == "rejected"
+    folder = folder_of(ctx["app_id"])
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / "journal.jsonl", "a", encoding="utf-8") as f:      # something was pressed after the refusal
+        f.write('{"at": "2030-01-01T00:10:00", "kind": "sending"}\n')
+    clock[0] += timedelta(hours=2)
+    assert not take(ctx)
+    assert state()["phase"] == "ready"
 
 
 def test_receipt_cancels_pending_once(scenario):
@@ -169,7 +189,9 @@ def test_retry_header():
 
 
 @pytest.mark.parametrize("with_reminder", [False, True])
-def test_edited_pause_requires_fresh_approval_and_keeps_retry_time(scenario, with_reminder):
+def test_the_applicants_own_edit_keeps_the_approval_and_the_retry_time(scenario, with_reminder):
+    """Their edit is their word on the record: the approval stays, and the recovery goes on with the edited version
+    at the time it had (it used to need a fresh approval)."""
     from autoapply import drafts
     from autoapply.models import Draft
 
@@ -185,12 +207,11 @@ def test_edited_pause_requires_fresh_approval_and_keeps_retry_time(scenario, wit
     due = state()["due"]
     assert r.action(ctx["app_id"], state()["generation"], "pause")
     stale = state()["generation"]
-    drafts.edit_answer(did, "q1", "May")
-    assert not state()["approved"] and not state()["can_continue"]
-    assert not r.action(ctx["app_id"], stale, "continue")
     if with_reminder:
         assert r.action(ctx["app_id"], state()["generation"], "remind")
-    drafts.approve(did)
+    drafts.edit_answer(did, "q1", "May")
+    assert state()["approved"]
+    assert not r.action(ctx["app_id"], stale, "continue")
     with pytest.raises(drafts.AlreadyApproved):
         drafts.approve(did)
     assert state()["phase"] == "resume" and state()["due"] == due
@@ -234,15 +255,14 @@ def _check_radio_approval(ctx):
             d = s.get(Draft, did)
             d.answers = [dict(label="Available?", value="No"), dict(label="Relocate?", value="Yes")]
             d.schema = dict(url=page.url, submission_authorization=approval.authorization(d))
-            approval.check_page(page, d)
+            assert approval.check_page(page, d) == []
         token = (ctx["app_id"], did, "approved")
         page.locator('[data-aa="2"]').check()
-        with pytest.raises(ValueError, match="differs"):
-            approval.reserve(token, {}, preflight=page)
+        # the form now differs from the record: a note for the run's record, not a stop
+        notes = approval.reserve(token, {}, preflight=page)
+        assert notes == ['The record says "No" for "Available?"; the form has "Yes".']
         with db.session() as s:
-            assert not s.get(Draft, did).schema["submission_authorization"]["pressed"]
-        page.locator("input").last.check()
-        approval.reserve(token, {}, preflight=page)
+            assert s.get(Draft, did).schema["submission_authorization"]["pressed"]
         approval.reserve(token, {}, page=page)
         browser.close()
 
@@ -472,15 +492,16 @@ def test_manual_scheduled_check_preserves_handoff_window(scenario, monkeypatch, 
     assert state_used is None and away and profile
 
 
-def test_queue_priority_and_concurrent_claim(scenario):
+def test_do_it_now_clears_a_recoverys_delay_and_one_worker_claims_it(scenario):
+    """"Do it now" is the applicant's word: the recovery's own waiting time gives way (it used to stay)."""
     ctx, clock = scenario
     r.remember("network")
     with db.session() as s:
         tid = s.query(Task).filter_by(kind="apply").one().id
     tasks.first(tid)
     with db.session() as s:
-        assert s.get(Task, tid).due_at is not None
-    clock[0] += timedelta(minutes=15)
+        assert s.get(Task, tid).due_at is None
+        assert datetime.fromisoformat(s.get(r.Recovery, ctx["app_id"]).state["due"]) <= clock[0]
 
     def acquire(_):
         token = r.current.set({})
@@ -553,7 +574,7 @@ def test_rejected_history_survives_fresh_context(scenario):
     assert r.finish()["status"] == "rejected"
     clock[0] += timedelta(hours=2)
     assert not take(ctx)
-    assert r.action(ctx["app_id"], state()["generation"], "continue")
+    assert state()["phase"] == "resume"      # (tried again by itself after the cool-down)
     db.reset_engine()
     fresh = dict(app_id=ctx["app_id"])
     token = r.current.set(fresh)
@@ -738,3 +759,45 @@ def test_chrome_stays_on_test_desktop_during_handoff():
         check_windows(pid)
         assert show_window(page)
         check_windows(pid)
+
+
+def test_cancelling_a_scheduled_recovery_cancels_it(scenario):
+    """The applicant cancels the retry the recovery scheduled: it is cancelled (it used to be turned into a pause)."""
+    ctx, _ = scenario
+    r.remember("network")
+    with db.session() as s:
+        tid = s.query(Task).filter_by(kind="apply", status="queued").one().id
+    tasks.cancel(tid)
+    with db.session() as s:
+        assert s.get(Task, tid).status == "cancelled"
+        assert s.get(r.Recovery, ctx["app_id"]) is None
+    assert state() is None
+
+
+def test_a_recovery_run_that_fails_on_its_way_is_tried_again(scenario, monkeypatch):
+    """A scheduled recovery whose run failed for a passing reason (the browser would not start) is scheduled again,
+    not left paused for the applicant."""
+    from autoapply.agent import work
+
+    ctx, clock = scenario
+    r.remember("network")
+    clock[0] += timedelta(minutes=15)
+    with db.session() as s:
+        app = s.get(Application, ctx["app_id"])
+        jid, tid = app.job_id, s.query(Task).filter_by(kind="apply", status="queued").one().id
+
+    def fails(job_id, **kwargs):
+        with db.session() as s:
+            s.execute(text("BEGIN IMMEDIATE"))
+            task = s.get(Task, tid)
+            assert r.claim(s, s.get(Application, ctx["app_id"]), task, "send")
+            task.status = "running"
+        raise RuntimeError("the browser would not start")
+
+    monkeypatch.setattr(work, "_work", fails)
+    with pytest.raises(RuntimeError):
+        work.work(jid, task_id=tid)
+    assert state()["phase"] == "network"
+    with db.session() as s:
+        again = s.query(Task).filter_by(kind="apply", status="queued").one()
+        assert again.id != tid and again.payload["_recovery"] == state()["generation"] and again.due_at is not None

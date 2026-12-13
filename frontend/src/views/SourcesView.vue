@@ -67,7 +67,7 @@ function lastOf(r) {
   <EmployersPanel />
 
   <div v-if="persona.features.portal === 'ubc'" class="card">
-    <CardHead title="UBC PD Portal" :help="$t('sources.theProgramReadsThe')">
+    <CardHead :title="$t('discovery.portalName')" :help="$t('sources.theProgramReadsThe')">
       <Status v-if="portal.account" :tone="portal.account.status === 'ok' ? 'ok' : 'warn'" :label="portal.account.status === 'ok' ? $t('sources.signedIn') : $t('sources.needsSigningInAgain')" />
       <Status v-else tone="warn" :label="$t('sources.neverSignedIn')" />
       <button @click="portalLogin"><Icon name="login" />{{ $t('sources.signInToPd') }}</button>

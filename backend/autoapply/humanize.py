@@ -48,6 +48,8 @@ TASK_STATUS = {"queued": (T("server.humanize.queued"), ""), "running": (T("serve
 
 
 def ats_name(ats: str) -> str:
+    if ats == "pdportal" and (db.get_setting("persona") or {}).get("portal") != "ubc":
+        return T("server.humanize.archivedSource")
     return ATS.get(ats or "", (ats or "").capitalize())
 
 
@@ -60,7 +62,7 @@ def site(tenant_key: str) -> dict[str, str]:
             rows = s.query(Job.company).filter(Job.apply_url.like(f"%{tenant}%")).all()
         elif ats == "pdportal":
             rows = []
-            name = "UBC PD Portal"
+            name = ats_name(ats)
         else:
             rows = s.query(Job.company).filter(Job.ats == ats, Job.tenant == tenant).all()
             if not rows:  # tenant "tmx.wd3" vs stored "tmx"
@@ -102,11 +104,29 @@ _RULES: list[tuple[str, str]] = [
     (r"no confirmation after submit", T("server.humanize.submitWasClickedBut")),
     (r"could not determine the form structure", T("server.humanize.couldntUnderstandThisSites")),
     (r"no résumé|No résumé", T("server.humanize.noRSumUploaded")),
+    (r"ValueError: identity\b", T("server.humanize.theCoverLetterNeedsName")),
     (r"cover-letter|cover letter", T("server.humanize.theCoverLetterCouldnt")),
     (r"interrupted|superseded", T("server.humanize.thisRunWasInterrupted")),
     (r"Locator\.|waiting for locator|TimeoutError|Timeout \d+ms|strict mode violation|is not an? <", T("server.humanize.thePageDidnT")),
     (r"KeyError|TypeError|AttributeError|ValueError|AssertionError|Traceback", T("server.humanize.somethingWentWrongInside")),
 ]
+
+
+# A reason the program names by a code: "ValueError: missing_text", "Conflict: consent_changed", "HTTPException: 409: x".
+_CODE = re.compile(r"\b(?:ValueError|Conflict|RevisionConflict|HTTPException|LookupError)\b[:\s\d]*['\"]?([a-z][a-z0-9_]{2,60})['\"]?\s*$")
+
+
+def refusal(text: str | None) -> str:
+    """The sentence for a refusal code (one table: server.refusal.* in locales/server), or "" when the text names none
+    the table has. The text may be the bare code or an exception written as "<Type>: <code>"."""
+    raw = (text or "").strip()
+    m = _CODE.search(raw) or re.fullmatch(r"([a-z][a-z0-9]*_[a-z0-9_]+)", raw)
+    if not m:
+        return ""
+    from . import say
+
+    key = "server.refusal." + m.group(1)
+    return T(key) if key in say._catalog(say.FALLBACK) else ""
 
 
 def explain(text: str | None) -> dict[str, str]:
@@ -121,9 +141,15 @@ def explain(text: str | None) -> dict[str, str]:
         return {"message": f"{MAIL[m.group(1)][1]}：{m.group(2)}", "detail": ""}
     if re.search(r"not on the last step of the form|could not tell which button submits", raw):
         return {"message": T("server.humanize.theFormIsFilled"), "detail": raw}
-    for pat, msg in _RULES:
+    for pat, msg in _RULES[:-1]:
         if re.search(pat, raw, re.I):
             return {"message": msg, "detail": "" if raw == msg else raw}
+    said = refusal(raw)
+    if said:        # a known reason, named by its code: its sentence, never "something went wrong inside"
+        return {"message": said, "detail": raw}
+    pat, msg = _RULES[-1]
+    if re.search(pat, raw, re.I):
+        return {"message": msg, "detail": raw}
     cjk = len(_CJK.findall(raw))
     if cjk >= 6 and not re.search(r"Error:|Exception|Locator|Call log", raw):
         return {"message": raw, "detail": ""}

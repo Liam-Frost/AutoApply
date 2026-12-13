@@ -199,7 +199,7 @@ def test_e2_reopen_legacy_settings_and_same_named_files(browser_page, app_env):
         assert {d["version_id"]: d["sha256"] for d in files} == {
             vid: hashlib.sha256(path.read_bytes()).hexdigest() for _, vid, path in versions}
         assert config.PROFILE_MD.read_text(encoding="utf-8") == "## Work\n- SQL reporting\n"
-        assert not consents.enabled("schedule") and not consents.enabled("prepare")
+        assert consents.enabled("schedule") and consents.enabled("prepare")     # reopening the guide turns nothing off
         assert page.request.get(f"/api/drafts/{approved}").json()["review_status"] == "approved"
         assert page.request.get(f"/api/mail/out/{oid}").json()["status"] == "draft"
         assert page.request.get(f"/api/applications/{interrupted}").json()["status"] == UNKNOWN

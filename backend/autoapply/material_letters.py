@@ -1,4 +1,9 @@
-"""Validate settings against the current template. Preview exactly the ranges Word may edit."""
+"""Who a letter is signed by, and the optional conventions of the applicant's Word template.
+
+Nothing here must be filled in before a letter can be written. The name and contact line come from what the applicant
+already gave: what they told the agent (a saved correction), their profile, their résumé - and a Word template's own
+name lines are left as they are. The three template conventions (bold terms, links, fixed replacements) are optional.
+"""
 
 from __future__ import annotations
 
@@ -9,101 +14,146 @@ import re
 from fastapi import HTTPException
 
 from . import convert, db
-from .material_language import LANGUAGE
 from .delivery_review import digest
+from .material_language import LANGUAGE
 from .material_selection import PLACEHOLDER, open_docx, paragraphs, safe_link
 
 OPTIONS = ("bold_terms", "links", "replace")
 FIXED = (2, 3, 20)
 BODY = (12, 14, 16, 18)
 PREFS = "cover_letter.preferences"
-FIELDS = ("name", "contact", "major", "portfolio", "direction", "regions", "language", "pages", "writing")
+_L = LANGUAGE["labels"]      # label words in the three document languages (templates/application/language.json)
+# "<some> name[ on forms]: **Value**" anywhere in a line ("Name on forms: **A** ... Legal name: **B**")
+NAMES = re.compile(r"(" + _L["person_name"] + r")\s*" + _L["colon"] + r"\s*\*\*([^*\n]{1,80})\*\*", re.I)
+# "- Preferred name: Value" as the whole line
+LABEL = re.compile(r"^\s*(?:[-*+]\s+)?\**(" + _L["person_name"] + r")\**\s*" + _L["colon"] + r"\s*(.{1,80})$", re.I)
+NOT_A_PERSON = re.compile(r"\b(?:user|company|employer|school|file|account|business|domain|host|display|screen)\b", re.I)
+# What the applicant told the agent: "Sign letters as Robin Vale", "Signature: Robin Vale"
+TOLD = re.compile(r"(?:\bsign(?:ed|ing)?\b[^:\n]{0,30}?\bletters?\b[^:\n]{0,20}?\b(?:as|with)\b|\bsignature(?:\s+name)?\s*" + _L["colon"] + r")\s*[\"\u201c']?([^\"\u201d'()\n,;]{2,80})", re.I)
+CONTACT = re.compile(r"^\s*(?:[-*+]\s+)?\**(?:" + _L["contact_line"] + r")\**\s*" + _L["colon"] + r"\s*(.{3,200})$", re.I)
+
+
+def _rank(label: str) -> int:
+    label = label.casefold().strip()
+    if "on forms" in label or label.startswith(("preferred", "used", "known")):
+        return 0
+    if re.fullmatch(_L["plain_name"], label):
+        return 1
+    if label.startswith("legal"):
+        return 2
+    return 3
+
+
+def _clean(value: str) -> str:
+    value = re.sub(r"\s*\((?:agent|user|profile)[^)]*\)\s*$", "", value.replace("**", "")).strip(" .\t")
+    return "" if PLACEHOLDER.search(value) or not re.search(r"\w", value) else value
+
+
+def _from_profile(profile: str) -> tuple[str, str]:
+    """(name, where it came from). A correction the applicant saved wins; then the best name line of the profile."""
+    from . import knowledge
+
+    told = ""
+    for line in profile.splitlines():
+        if m := TOLD.search(line.replace("**", "")):
+            told = _clean(m.group(1)) or told      # the latest line wins
+    if told:
+        return told, "told"
+    found = []
+    for section in knowledge.split_sections(profile):
+        for line in section["body"].splitlines():
+            plain = line.replace("：", ":")
+            pairs = [(m.group(1), m.group(2)) for m in NAMES.finditer(plain)]
+            if not pairs and (m := LABEL.match(plain)):
+                pairs = [(m.group(1), m.group(2))]
+            for label, value in pairs:
+                value = _clean(value)
+                if value and not NOT_A_PERSON.search(label) and len(value.split()) <= 6:
+                    found.append((_rank(label), len(found), value))
+    return (min(found)[2], "profile") if found else ("", "")
+
+
+def _from_resume() -> str:
+    """The first line of the applicant's newest résumé, as the built-in layout of 2.2.0 signed with."""
+    from . import material_selection, material_versions
+    from .models import Document
+
+    with db.session() as s:
+        for d in s.query(Document).filter(Document.active == 1, Document.job_id.is_(None),
+                                          Document.kind.in_(("resume_site", "resume_docx", "resume_portal"))).order_by(Document.id.desc()):
+            v = material_versions.current(s, d.id)
+            if not v or not v.storage_key:
+                continue
+            try:
+                text = material_selection.read_text(Path(v.storage_key))
+            except Exception:  # noqa: BLE001 - an unreadable file: the next one
+                continue
+            lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+            if lines:
+                name = re.split(r"\s*[(|·,]", lines[0])[0].strip()
+                if name and len(name.split()) <= 6 and not PLACEHOLDER.search(name):
+                    return name
+    return ""
+
+
+def sender() -> dict:
+    """The name a letter is signed with and its contact line, chosen without asking: what the applicant told the agent
+    (a saved correction) -> the profile (a "name on forms" line first) -> the résumé's first line. Empty when none of
+    them has one: the built-in layout then has no name line, and a Word template keeps its own."""
+    from . import knowledge
+
+    saved = db.get_setting(PREFS) or {}
+    profile = knowledge.read("profile")
+    told = saved.get("name") or {}
+    if told.get("state") in ("accepted", "manual") and _clean(str(told.get("value") or "")):
+        name, source = _clean(told["value"]), "told"      # a name the applicant set before this was automatic
+    else:
+        name, source = _from_profile(profile)
+    if not name:
+        name = _from_resume()
+        source = "resume" if name else ""
+    contacts = []
+    for section in knowledge.split_sections(profile):
+        for line in section["body"].splitlines():
+            if (m := CONTACT.match(line.replace("：", ":"))) and not PLACEHOLDER.search(line):
+                contacts.append(m.group(1).replace("**", "").strip())
+    return {"name": name, "source": source, "contact": " · ".join(dict.fromkeys(contacts[:3]))}
 
 
 def _suggestions(s, settings, template):
-    """Only labelled fields from an applicant-saved profile qualify. Login mail has a distinct source."""
-    from . import knowledge, persona, fact_review
-    from .models import ProfileVersion
+    """Optional conventions the template could use: its own links, the applicant's links, a fixed text to correct."""
+    from . import fact_review, knowledge
 
-    result = {field: [] for field in (*FIELDS, *OPTIONS)}
+    result = {field: [] for field in OPTIONS}
 
     def add(field, value, origin, excerpt):
         if value == "" or value is None:
             return
-        proof = digest([field, value, origin, excerpt, template["template"] if field in OPTIONS else ""])
+        proof = digest([field, value, origin, excerpt, template["template"]])
         if not any(row["proof"] == proof for row in result[field]):
             result[field].append({"source": origin, "value": value, "excerpt": excerpt, "proof": proof})
 
     profile = knowledge.read("profile")
-    latest = s.query(ProfileVersion).filter_by(doc="profile").order_by(ProfileVersion.id.desc()).first()
-    if latest and latest.source == "user" and latest.content == profile:
-        keys = LANGUAGE["labels"]
-        for section in knowledge.split_sections(profile):
-            if section["title"].casefold() not in LANGUAGE["sections"]:
-                continue
-            for line in section["body"].splitlines():
-                label, _, value = line.lstrip("-* ").replace("**", "").replace("：", ":").partition(":")
-                value = value.strip()
-                if not value or len(value) > 500 or fact_review.SENSITIVE.search(line) or PLACEHOLDER.search(line):
-                    continue
-                for field, pattern in keys.items():
-                    if re.fullmatch(pattern, label.strip(), re.I):
-                        if field == "portfolio" and (not safe_link(value) or value.casefold().startswith("mailto:")):
-                            continue
-                        add(field, value, "profile", line)
-        grants = fact_review._latest(s)
-        for kind, title, lines in fact_review._parts(profile):
-            item = fact_review._item("profile", "profile", kind, title, lines)
-            grant = grants.get(item["key"]) if item else None
-            if (title and grant and grant.confirmed_at and not grant.revoked_at and grant.permitted_scope in ("applications", "lock")
-                    and grant.source_digest == item["source_revision"]):
-                add("bold_terms", title, "experience", title)
-    mail = settings.get("account.email")
-    if isinstance(mail, str) and safe_link("mailto:" + mail):
-        add("contact", mail, "account", mail)
-    p = settings.get("persona") or {}
-    if p:
-        targets = ", ".join(p.get("targets") or [p.get("field") or ""])
-        add("direction", targets, "search", targets)
-        regions = ", ".join(p.get("countries") or [])
-        add("regions", regions, "search", regions)
-        if p.get("stage") in persona.STAGES:
-            add("pages", str(persona.template(p)["tailor.target_pages"]), "stage", p["stage"])
-        add("writing", persona.writing_guide(p), "search", " / ".join(filter(None, [p.get("stage"), p.get("field")])))
-    language = settings.get("ui.lang")
-    add("language", language, "interface", language)
+    for item in fact_review.usable(s, readonly=True):
+        if item["title"] and item["source_kind"] == "profile":
+            add("bold_terms", item["title"], "experience", item["title"])
     for link in template["links"]:
         add("links", link, "template", link["text"])
-    for row in [*result["contact"], *result["portfolio"]]:
-        if row["source"] != "profile":
+    for line in profile.splitlines():
+        m = CONTACT.match(line.replace("：", ":"))
+        if not m or PLACEHOLDER.search(line):
             continue
-        value = row["value"]
+        value = m.group(1).replace("**", "").strip()
+        if re.fullmatch(r"[\w-]+(?:\.[\w-]+)+(?:/\S*)?", value) and "@" not in value:
+            value = "https://" + value        # ("github.com/someone": the address they mean)
         url = value if safe_link(value) else "mailto:" + value
-        if safe_link(url):
-            add("links", {"text": value, "url": url}, "profile", row["excerpt"])
-        if url.startswith("mailto:") and safe_link(url):
-            for old in re.findall(r"[\w.+-]+@[\w.-]+\.\w+", template["fields"].get(3, "")):
-                if old != value:
-                    add("replace", {"find": old, "with": value, "template": template["template"]}, "profile", row["excerpt"])
+        if safe_link(url) and (url.startswith("mailto:") and "@" in value or not url.startswith("mailto:")):
+            add("links", {"text": value, "url": url}, "profile", line.strip())
+            if url.startswith("mailto:"):
+                for old in re.findall(r"[\w.+-]+@[\w.-]+\.\w+", template["fields"].get(3, "")):
+                    if old != value:
+                        add("replace", {"find": old, "with": value, "template": template["template"]}, "profile", line.strip())
     return result
-
-
-def sender():
-    from .material_plans import identity
-
-    profile, saved = identity(), db.get_setting(PREFS) or {}
-
-    def value(key):
-        row = saved.get(key) or {}
-        return row.get("value", "") if row.get("state") in ("accepted", "manual", "empty") else profile.get(key, "")
-
-    return {"name": value("name"), "contact": " · ".join(dict.fromkeys(filter(None, [value("contact"), value("portfolio")])))}
-
-
-def writing():
-    saved = db.get_setting(PREFS) or {}
-    return {key: saved[key]["value"] for key in ("major", "direction", "regions", "language", "writing")
-            if saved.get(key, {}).get("state") in ("accepted", "manual")}
 
 
 def _options(settings, template):
@@ -180,17 +230,19 @@ def preview():
         out["review"] = True
         if not out["template"]:
             out["layout"] = "invalid"
-    saved = dict(settings.get(PREFS) or {})
+    stored = settings.get(PREFS) or {}
+    saved = {key: stored[key] for key in OPTIONS if key in stored}
     for key in OPTIONS:
         value = settings.get("cover_letter." + key)
         if value:
             saved.setdefault(key, {"state": "manual", "value": value})
-    pages = str(settings.get("tailor.target_pages", 0))
-    if (pages != "0" or "pages" in saved) and (saved.get("pages", {}).get("value") or "0") != pages:
-        saved["pages"] = {"state": "manual", "value": pages}
+    signed = sender()
     with db.session() as s:
         latest = s.query(PreferenceRevision).filter_by(scope="letter").order_by(PreferenceRevision.revision.desc()).first()
-        out.update(suggestions=_suggestions(s, settings, out), saved=saved, previous=latest.values_json["previous"] if latest else {})
+        previous = {k: v for k, v in (latest.values_json["previous"] if latest else {}).items() if k in OPTIONS}
+        out.update(suggestions=_suggestions(s, settings, out), saved=saved, previous=previous)
+    # Read-only: who the letter is signed as, and where that came from. Changing it is a word to the agent.
+    out["signature"] = {"name": signed["name"], "source": signed["source"]}
     out["digest"] = digest([out["template"], out["layout"], out["fields"], saved, out["suggestions"],
                             [settings.get("cover_letter." + key) for key in OPTIONS]])
     return out
@@ -249,27 +301,18 @@ def _preference(key, row, current):
     if state == "accepted":
         if not proposal:
             raise HTTPException(409, "version_changed")
-        expected = [proposal["value"]] if key in OPTIONS else proposal["value"]
-        if value != expected:
+        if value != [proposal["value"]]:
             raise HTTPException(422, "preference")
         return {**proposal, "value": value, "state": state}
     if state == "empty":
-        return {"state": state, "value": [] if key in OPTIONS else ""}
+        return {"state": state, "value": []}
     if state != "manual":
         raise HTTPException(422, "preference")
-    if key not in OPTIONS:
-        if not isinstance(value, str) or not value.strip() or len(value) > 500 or any(c in value for c in "\r\n\x00"):
-            raise HTTPException(422, "preference")
-        value = value.strip()
-        if key == "portfolio" and (not safe_link(value) or value.lower().startswith("mailto:")):
-            raise HTTPException(422, "unsafe_link")
-        if key == "pages" and not re.fullmatch("[0-5]", value):
-            raise HTTPException(422, "preference")
     return {"state": state, "value": value}
 
 
 def save_settings(settings):
-    """Consume the letter settings together, leaving unrelated settings for the normal handler."""
+    """Consume the optional template conventions together, leaving unrelated settings for the normal handler."""
     keys = [k for k in settings if k.startswith("cover_letter.")]
     seen = settings.pop("letter_preview", None)
     if not keys:
@@ -289,24 +332,23 @@ def save_settings(settings):
         patch["letter_preview"] = seen
         validate_settings(patch, current)
         incoming = patch.get(PREFS, {})
-        if not isinstance(incoming, dict) or set(incoming) - set(FIELDS + OPTIONS):
+        if not isinstance(incoming, dict) or set(incoming) - set(OPTIONS):
             raise HTTPException(422, "preference")
         before = current["saved"]
         saved, previous = dict(before), dict(current["previous"])
-        for field in (*FIELDS, *OPTIONS):
+        for field in OPTIONS:
             row = incoming.get(field)
             if field in incoming and row != before.get(field):
                 saved[field] = _preference(field, row, current)
-            if field in OPTIONS:
-                key = "cover_letter." + field
-                if key in patch and patch[key] != stored.get(key):
-                    if row == before.get(field) or field not in incoming:
-                        saved[field] = {"state": "manual" if patch[key] else "empty", "value": patch[key]}
-                    elif saved[field].get("state") == "manual":
-                        # Replacement pairs receive a server-bound template digest during validation.
-                        saved[field]["value"] = patch[key]
-                    elif saved[field].get("value") != patch[key]:
-                        raise HTTPException(422, "preference")
+            key = "cover_letter." + field
+            if key in patch and patch[key] != stored.get(key):
+                if row == before.get(field) or field not in incoming:
+                    saved[field] = {"state": "manual" if patch[key] else "empty", "value": patch[key]}
+                elif saved[field].get("state") == "manual":
+                    # Replacement pairs receive a server-bound template digest during validation.
+                    saved[field]["value"] = patch[key]
+                elif saved[field].get("value") != patch[key]:
+                    raise HTTPException(422, "preference")
             if saved.get(field) != before.get(field):
                 previous[field] = before.get(field, {"state": "unset"})
         if saved == before:
@@ -318,11 +360,6 @@ def save_settings(settings):
             validate_settings(options, current)
             for key, value in options.items():
                 saved[key.removeprefix("cover_letter.")]["value"] = value
-        if saved.get("pages") != before.get("pages"):
-            pages = int(saved["pages"].get("value") or 0)
-            if settings.pop("tailor.target_pages", pages) != pages:
-                raise HTTPException(409, "version_changed")
-            onboarding_fields._write(s, "tailor.target_pages", pages)
         for key, value in {PREFS: saved, **options}.items():
             onboarding_fields._write(s, key, value)
         prior = s.query(PreferenceRevision).filter_by(scope="letter").order_by(PreferenceRevision.revision.desc()).first()
@@ -341,15 +378,14 @@ def prepare(template, body):
     return {**options, "template": fingerprint, "hits": hits(fields, options)}
 
 
-def verify_word(template, rendered, options, body, name):
-    """Inspect the saved file, independently of the result of Word's Find/Replace calls."""
+def verify_word(template, rendered, options, body):
+    """Inspect the saved file, independently of the result of Word's Find/Replace calls. The template's own lines
+    (its name lines among them) are the applicant's and are not checked against anything."""
     from collections import Counter
 
     source, doc = _source(template), open_docx(rendered)
-    if len(doc.paragraphs) < 21 or any(doc.paragraphs[i].text.strip() != name for i in (0, 20)):
-        raise ValueError("identity")
-    if any(PLACEHOLDER.search(text) for _, _, text in paragraphs(doc)):
-        raise ValueError("placeholder")
+    if len(doc.paragraphs) < 21:
+        raise ValueError("layout")
     for line in FIXED:
         expected = source[line]
         for pair in options["replace"]:

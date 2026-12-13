@@ -23,6 +23,7 @@ A derived view of every decision log and ADR. The source column says where the f
 | D-20261213-careers-routing | 2026-12-13 | B | active | agent | false | 读取入口与最后一次完整结果 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-scroll | 2026-12-13 | B | active | agent | false | Oracle 列表加载与读取预算 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-snapshot | 2026-12-13 | B | active | agent | false | 扫描、复核和申请时的身份检查 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261213-discovery-select | 2026-12-13 | B | active | agent | true | 下拉框与滚动 | docs/iterations/2026-12-13-materials-discovery/decisions.md |
 | D-20261213-interview-cards | 2026-12-13 | B | active | agent | true | 已排期的面试直接显示日程入口 | docs/iterations/2026-12-13-interview-scheduling/decisions.md |
 | D-20261213-interview-contract | 2026-12-13 | D | active | human | true | 确认执行合同 | docs/iterations/2026-12-13-interview-scheduling/decisions.md |
 | D-20261213-interview-evidence | 2026-12-13 | B | active | agent | true | 首次排期要求来信中可核对的时区和最近邀请 | docs/iterations/2026-12-13-interview-scheduling/decisions.md |
@@ -30,19 +31,41 @@ A derived view of every decision log and ADR. The source column says where the f
 | D-20261213-interview-review | 2026-12-13 | B | active | agent | true | 复核状态从现有邮件读取 | docs/iterations/2026-12-13-interview-scheduling/decisions.md |
 | D-20261213-interview-scheduling | 2026-12-13 | C | active | human | true | 面试确认自动关联、摘要与待复核信息的验收边界 | docs/iterations/2026-12-13-interview-scheduling/decisions.md |
 | D-20261213-mail-outcomes-contract | 2026-12-13 | D | active | human | true | 确认执行合同与本机更新 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
-| D-20261213-outcome-batch | 2026-12-13 | B | active | agent | false | 先处理同批邮件中的进展 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
-| D-20261213-outcome-boundary | 2026-12-13 | B | active | agent | false | 分类与证据核验共用当前正文 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
-| D-20261213-outcome-chronology | 2026-12-13 | B | active | agent | false | 已投递事实与投递日期分别核验 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
-| D-20261213-outcome-manual | 2026-12-13 | B | active | agent | false | 人工确认与更正保留来源 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
-| D-20261213-outcome-proof | 2026-12-13 | B | active | agent | false | 自动结案要求原文与唯一岗位同时成立 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
-| D-20261213-outcome-replay | 2026-12-13 | B | active | agent | false | 先核对全组选项再逐封提交 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
-| D-20261213-outcome-review | 2026-12-13 | B | active | agent | false | 预演、复核与撤销均检查当前记录 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
-| D-20261213-outcome-revision | 2026-12-13 | B | active | agent | false | 复核令牌保护已显示的决定 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-auto-close | 2026-12-13 | C | active | human | true | 拒信什么时候自动结案，结案之后的邮件怎么办？ | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-batch | 2026-12-13 | B | active | agent | true | 先处理同批邮件中的进展 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-boundary | 2026-12-13 | B | active | agent | true | 分类与证据核验共用当前正文 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-chronology | 2026-12-13 | B | superseded | agent | true | 已投递事实与投递日期分别核验 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-manual | 2026-12-13 | B | active | agent | true | 人工确认与更正保留来源 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-proof | 2026-12-13 | B | active | agent | true | 自动结案要求原文与唯一岗位同时成立 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-replay | 2026-12-13 | B | active | agent | true | 先核对全组选项再逐封提交 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-review | 2026-12-13 | B | active | agent | true | 预演、复核与撤销均检查当前记录 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-outcome-revision | 2026-12-13 | B | active | agent | true | 复核令牌保护已显示的决定 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-project-layout | 2026-12-13 | B | active | agent | true | 工程入口与资料提取 | docs/iterations/2026-12-13-materials-discovery/decisions.md |
 | D-20261213-rejection-scope | 2026-12-13 | C | active | human | true | 如何区分申请被拒、单轮未通过与其他招聘结果 | docs/decisions/log.md |
 | D-20261213-remind-interval | 2026-12-13 | B | active | human | true | 验证恢复的稍后提醒可配置 | docs/decisions/log.md |
-| D-20261213-supplement-preparation | 2026-12-13 | B | active | agent | false | 补件生成与交接如何保留版本？ | docs/iterations/2026-12-13-application-supplements/decisions.md |
-| D-20261213-supplement-sources | 2026-12-13 | B | active | agent | false | 如何限定生成、选件和识别？ | docs/iterations/2026-12-13-application-supplements/decisions.md |
-| D-20261213-supplement-state | 2026-12-13 | B | active | agent | false | 如何判断交接中断和恢复？ | docs/iterations/2026-12-13-application-supplements/decisions.md |
+| D-20261213-rr-empty-folder-not-graced | 2026-12-13 | B | active | agent | true | “最近一小时内写入过的不清理”用到没有 index.html 的目录时，空目录除外：空目录仍然立即删除 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-rr-failed-build-removed | 2026-12-13 | B | active | agent | true | 本地构建脚本在复制或装依赖失败（含被中断）时删掉它自己建的版本目录，再原样抛出错误 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-rr-fresh-copy-grace | 2026-12-13 | B | active | agent | true | 版本副本清理：目录在最近一小时内被写入过的可用副本不删，不论名额是否已满 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-rr-grace-accepted | 2026-12-13 | C | active | human | true | 认可“最近一小时内写入过的副本不清理”作为对 Contract 范围第 3 条“最多留三份”的例外，并把它同样用到没有 frontend/dist/index.html 的目录上 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-rr-hardlink-check | 2026-12-13 | B | active | agent | true | 硬链接检查的口径：看 site-packages 里前 2000 个文件（不含 .dist-info），九成以上链接数大于 1 算生效；脚本无条件设置 UV_CACHE_DIR 和 UV_LINK_MODE | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-rr-in-use-kept-without-ui | 2026-12-13 | B | active | agent | true | 在用的副本即使没有 frontend/dist/index.html 也保留，并计入三份 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-rr-in-use-snapshot | 2026-12-13 | B | active | agent | true | “在用”的集合在 after_start 开头取，早于结清切换状态 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-rr-own-decision-log | 2026-12-13 | C | active | human | true | 本轮的决定记在本文件并随 PR 提交；执行期原先记在 2026-12-13-file-management/decisions.md 的十条已移到这里 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-rr-q1-deferred | 2026-12-13 | C | active | human | true | Contract 的未决问题 Q1：本轮不改启动器，让本地构建的切换更新 previous 这件事推到 2026-12-13-file-management 那一轮；在此之前，本地构建场景下“回退一步”不作保证 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-rr-q1-not-raised | 2026-12-13 | B | active | agent | true | 在用的副本达到三份、上一个本地构建因此被删时，按“不改启动器”处理，没有就 Contract 的未决问题 Q1 停下来问 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-rr-stage-dist-first | 2026-12-13 | B | active | agent | true | 本地构建脚本先复制 frontend/dist，再复制其余目录 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-rr-sweep-errors-logged | 2026-12-13 | B | active | agent | true | 清理中任何未预料的异常都吞掉，只记日志，不影响启动 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-rr-tie-break-by-name | 2026-12-13 | B | active | agent | true | 两份副本修改时间相同时，按目录名倒序决定去留 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-rr-unreadable-marker | 2026-12-13 | B | active | agent | true | 托盘标记文件存在但读不出来时，这次启动不清理任何版本副本 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-rr-unusable-not-counted | 2026-12-13 | B | active | agent | true | 版本副本清理：没有 frontend/dist/index.html 的目录不占三份的名额，不在用就删；删一份副本时先删这个文件再删目录 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-school-history | 2026-12-13 | B | active | agent | true | 偏好写入和学校历史 | docs/iterations/2026-12-13-materials-discovery/decisions.md |
+| D-20261213-school-rescan | 2026-12-13 | C | active | human | true | 重新启用学校功能后要不要另外手动开扫描？ | docs/iterations/2026-12-13-materials-discovery/decisions.md |
+| D-20261213-school-surfaces | 2026-12-13 | C | active | human | true | 规则摘要与学校历史展示 | docs/iterations/2026-12-13-materials-discovery/decisions.md |
+| D-20261213-school-visibility | 2026-12-13 | B | active | agent | true | 校园功能可见性 | docs/iterations/2026-12-13-materials-discovery/decisions.md |
+| D-20261213-supplement-agent-chooses | 2026-12-13 | C | active | human | true | 补充材料由谁选、由谁写？ | docs/iterations/2026-12-13-application-supplements/decisions.md |
+| D-20261213-supplement-preparation | 2026-12-13 | B | superseded | agent | true | 补件生成与交接如何保留版本？ | docs/iterations/2026-12-13-application-supplements/decisions.md |
+| D-20261213-supplement-sources | 2026-12-13 | B | active | agent | true | 如何限定生成、选件和识别？ | docs/iterations/2026-12-13-application-supplements/decisions.md |
+| D-20261213-supplement-state | 2026-12-13 | B | active | agent | true | 如何判断交接中断和恢复？ | docs/iterations/2026-12-13-application-supplements/decisions.md |
 | D-20261212-application-materials | 2026-12-12 | C | active | human | true | 一份申请如何选取事实、版式和附件，并保留用户批准的版本？ | docs/decisions/log.md |
 | D-20261212-careers-acceptance | 2026-12-12 | C | active | human | true | 90% 识别率的分母和多系统成功条件是什么？如何判定规则复用、改版恢复和两家旧来源迁移达到验收要求？ | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261212-careers-access | 2026-12-12 | C | active | human | true | 官网跳到第三方时，哪些证据足以确认雇主归属并允许自动访问？Oracle 缺少公开接口时，公开页面读取能否计为达标？ | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
@@ -107,3 +130,4 @@ A derived view of every decision log and ADR. The source column says where the f
 | ADR-0010 | accepted | 直接导入并编辑 LaTeX 工程 | 接收已有 LaTeX 工程，分别验证导入、本地编译、按岗编辑与最终投递能力。 | docs/adr/ADR-0010-latex-projects.md |
 | ADR-0011 | accepted | 原库增量迁移与统一版本核验 | 保留原编号和可兼容读取，统一核对界面、通知及后台实际使用的内容版本。 | docs/adr/ADR-0011-materials-compatibility.md |
 | ADR-0012 | accepted | 以申请中的具体要求为单位补材料 | 申请内记录缺项和所选版本，草案与材料库均进入同一项。 | docs/adr/ADR-0012-application-supplements.md |
+| ADR-0013 | accepted | 产品原则与不变量同级，新增用户触点先问 | 七条产品原则写进宪章并注入每个会话；“禁止放松发送规则”收窄；设计冻结恢复默认自动。 | docs/adr/ADR-0013-product-principles.md |

@@ -278,6 +278,7 @@ def run_one(t: Task) -> None:
 
 
 def _run_one(t: Task) -> None:
+    single_run = bool(t.payload.get("single_run"))
     fn = _handlers.get(t.kind)
     usage = llm.reset_usage()
     metering.begin_task(t.id, t.kind, t.ref)     # every model request until the task ends belongs to it
@@ -307,13 +308,13 @@ def _run_one(t: Task) -> None:
             # The subscription's quota is used up for now. Try again later instead of dropping the work.
             notify.add_todo("config", T("server.tasks.theAiServicesUsage") + (T("server.tasks.allBackupsWereTried") if "所有配置的 AI 服务" in str(e) else ""), ref="config:llm-limit",
                             body=T("server.tasks.tasksThatNeedThe", p0=str(e)[:200]))
-            if t.kind in ("apply", "score") and int(t.payload.get("_limit_retries", 0)) < 12:
+            if not single_run and t.kind in ("apply", "score") and int(t.payload.get("_limit_retries", 0)) < 12:
                 enqueue_later(t.kind, ref=t.ref, payload={**t.payload, "_limit_retries": int(t.payload.get("_limit_retries", 0)) + 1}, minutes=30, priority=t.priority)
         else:
             notify.add_todo("config", T("server.tasks.aiModelUnavailable"), body=str(e), ref="config:llm")
             # (not the application's failure either: it is taken up again when the model can be reached - a few times,
             # and then the application says that it did not get done)
-            if t.kind == "apply" and int(t.payload.get("_model_retries", 0)) < 4:
+            if not single_run and t.kind == "apply" and int(t.payload.get("_model_retries", 0)) < 4:
                 enqueue_later(t.kind, ref=t.ref, payload={**t.payload, "_model_retries": int(t.payload.get("_model_retries", 0)) + 1}, minutes=30, priority=t.priority)
     except Exception as e:  # noqa: BLE001
         if unreachable(e):
@@ -321,7 +322,7 @@ def _run_one(t: Task) -> None:
             # that timed out is the same thing, wherever in the run it happened). Try again later; nobody needs to do
             # anything. The first time soon: a network that dropped for a moment is back in minutes.
             n = int(t.payload.get("_down_retries", 0))
-            again, wait = t.kind == "apply" and n < 6, 5 if n == 0 else 30
+            again, wait = not single_run and t.kind == "apply" and n < 6, 5 if n == 0 else 30
             status, error = "failed", T("server.tasks.siteTemporarilyUnavailable", p0=str(e).splitlines()[0][:200]) + (T("server.tasks.retryingAutomaticallyInMinutes", p0=wait) if again else "")
             log.warning("task %s (%s): the site did not answer: %s", t.id, t.kind, str(e).splitlines()[0][:200])
             if again:
@@ -333,9 +334,9 @@ def _run_one(t: Task) -> None:
             # that was locked, a model that could not be reached. It is tried again twice, later, before anybody is
             # told that the application failed (chain.py then makes the card that says so).
             n = int(t.payload.get("_error_retries", 0))
-            if t.kind == "apply" and n < 2:
+            if not single_run and t.kind == "apply" and n < 2:
                 enqueue_later(t.kind, ref=t.ref, payload={**t.payload, "_error_retries": n + 1}, minutes=10 if n == 0 else 60, priority=t.priority)
-            elif t.kind == "apply":  # an application the applicant waits for: say why it failed
+            elif not single_run and t.kind == "apply":  # an application the applicant waits for: say why it failed
                 from . import messages
 
                 notify.send("task_result", messages.task_failed(t.kind, error), ref=t.ref)
@@ -348,7 +349,14 @@ def _run_one(t: Task) -> None:
         row.status, row.result, row.error, row.finished_at = status, result, error, now()
         if status == "waiting_human":      # what it waits for: handlers.resume_waiting() puts it back when that is dealt with
             row.payload = {**(row.payload or {}), "waits_for": waits_for}
-        if result.get("status") == "upgrade_checkpoint":
+        if single_run and t.kind == "apply" and status == "failed":
+            # The chain reconciler also retries failed work. Leave a terminal card instead.
+            from . import lifecycle
+            app = application_of(s, t.ref)
+            if app and app.status in ("executing", "recon", "approved"):
+                lifecycle.move(app, "failed", source="run")
+                app.last_event = error[:300]
+        if not single_run and result.get("status") == "upgrade_checkpoint":
             row.status = "queued"
         row.stages = stages
         if usage.calls:
@@ -475,14 +483,17 @@ def cancel(task_id: int) -> None:
         if t.status not in ("queued", "waiting_human", "held"):
             raise NotNow(T("server.tasks.thisTaskHasAlready"))
         if t.kind == "apply" and (t.payload or {}).get("_recovery"):
+            # The applicant cancels a scheduled recovery: it is cancelled. The recovery has nothing left scheduled
+            # (an application whose outcome is not known stays so: that is looked for, not resent).
             from . import verification_recovery as recovery
             a = application_of(s, t.ref)
             row = s.get(recovery.Recovery, a.id) if a else None
-            if row and row.generation == t.payload["_recovery"]:
-                if row.phase == "rejected":
-                    raise NotNow(T("server.recovery.rejected"))
-                recovery.transition(s, a, row, row.state["previous"] if row.phase == "reminder" else "paused")
-                return
+            if row and row.generation == t.payload["_recovery"] and row.phase in recovery.WAIT:
+                recovery.clear(s, a)
+                notify_ref = f"recovery:{a.id}"
+                from .models import Todo
+                for card in s.query(Todo).filter_by(ref=notify_ref, status="open"):
+                    card.status, card.done_at = "done", now()
         t.status, t.error, t.finished_at = "cancelled", T("server.tasks.youCancelledThisTask"), now()
         s.flush()
         if t.kind == "prep_research":       # (cancelled from the work plan: its round does not stay "being researched" for ever)
@@ -544,8 +555,12 @@ def first(task_id: int) -> None:
             raise NotNow(T("server.tasks.onlyATaskThat2"))
         lowest = min([x.priority for x in s.query(Task).filter(Task.status == "queued")] or [0])
         t.status, t.priority = "queued", min(lowest, t.priority) - 1
-        if not (t.payload or {}).get("_recovery"):
-            t.due_at = None
+        t.due_at = None
+        if t.kind == "apply" and (t.payload or {}).get("_recovery"):
+            # "do it now" is the applicant's word: a recovery's own waiting time gives way to it as well
+            from . import verification_recovery
+
+            verification_recovery.now_due(s, application_of(s, t.ref), t.payload["_recovery"])
         t.payload = {**(t.payload or {}), "_by_hand": True}
     _wake.set()
 
@@ -644,7 +659,12 @@ def recover(owner: str | None = None) -> None:
                 if app is not None and app.status not in SENT and work._was_sending(work.folder_of(app.id), None, recovering=True):
                     lifecycle.move(app, UNKNOWN, source="recover")
                     app.last_event = T("server.tasks.theProgramWasInterrupted")
-                    t.status, t.error = "queued", ""
+                    t.status, t.error = ("failed", "interrupted") if t.payload.get("single_run") else ("queued", "")
+                    continue
+                if t.payload.get("single_run"):
+                    t.status, t.error = "failed", "interrupted"
+                    if app and app.status in ("approved", "recon", "executing"):
+                        lifecycle.move(app, "failed", source="recover")
                     continue
             t.status = "queued" if t.attempts < 2 else "failed"
             if t.status == "failed":

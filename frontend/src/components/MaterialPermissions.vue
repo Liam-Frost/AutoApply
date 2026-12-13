@@ -6,7 +6,7 @@ import { materials, channels, versioned } from '../materialForms'
 import { listed } from '../i18n/format'
 import { t } from '../i18n/catalog'
 import { requestId, words } from '../onboarding'
-import { toast } from '../ui'
+import { toast, visibleKind, visibleChannel } from '../ui'
 
 const props = defineProps({ row: { type: Object, required: true } })
 const emit = defineEmits(['saved'])
@@ -79,7 +79,8 @@ async function apply() {
     <template v-if="!row.capabilities.project">
       <p v-for="why in row.capabilities.reasons" :key="why" class="hint">{{ $t('materialPlan.reason.' + why) }}</p>
     </template>
-    <details v-if="!row.job_id">
+    <p v-if="!row.job_id && visibleKind(row.kind) && row.ext === 'docx' && row.kind !== 'cl_template' && (editable || row.capabilities.reasons?.includes('empty') || row.capabilities.reasons?.includes('placeholder'))" class="hint">{{ $t('discovery.blank') }}</p>
+    <details v-if="!row.job_id && visibleKind(row.kind)">
       <summary class="t-primary">{{ $t('materialPlan.permissions') }}</summary>
       <div class="fields">
         <label class="f">{{ $t('materialPlan.roleLabel') }}
@@ -91,15 +92,15 @@ async function apply() {
         <label class="f">{{ $t('materialPlan.directions') }}<input v-model="directions" /></label>
         <label class="f">{{ $t('materialPlan.expires') }}<input type="date" v-model="form.expires" /></label>
       </div>
-      <div class="hint">{{ $t('materialPlan.anyChannel') }}</div>
+      <div class="hint">{{ $t(channelsFor.some(c => !visibleChannel(c)) ? 'discovery.restricted' : 'materialPlan.anyChannel') }}</div>
       <div class="actions">
-        <label v-for="c in channels" :key="c"><input type="checkbox" :value="c" v-model="channelsFor" /> {{ $t('materialPlan.channels.' + c) }}</label>
+        <label v-for="c in channels.filter(visibleChannel)" :key="c"><input type="checkbox" :value="c" v-model="channelsFor" /> {{ $t('materialPlan.channels.' + c) }}</label>
       </div>
       <label><input type="checkbox" v-model="form.default" /> {{ $t('materialPlan.default') }}</label>
       <label v-if="form.role === 'reviewed'"><input type="checkbox" v-model="form.reviewed" /> {{ $t('materialPlan.reviewed') }}</label>
       <details v-if="editable">
         <summary>{{ $t('materialPlan.map') }}</summary>
-        <p class="hint">{{ $t('materialPlan.mappingHelp') }}</p>
+        <p class="hint">{{ $t(mapping.length ? 'materialPlan.mappingHelp' : 'discovery.noArea') }}</p>
         <div class="fields">
           <label v-for="field in mapping" :key="field.key" class="f">
             {{ field.key }} · {{ field.label || $t('materialPlan.blank') }}
@@ -123,7 +124,7 @@ async function apply() {
         <span class="hint">{{ $t('materialPlan.state.' + v.state) }} · {{ v.sha256.slice(0, 12) }}</span>
         <button v-if="v.version_id !== row.version_id && v.state === 'active'" type="button" class="sm" :disabled="saving" @click="revoke(v)">{{ $t('materialPlan.revokeVersion') }}</button>
       </div>
-      <template v-if="!row.job_id">
+      <template v-if="!row.job_id && visibleKind(row.kind)">
         <p class="hint">{{ $t('materialPlan.replaceHelp') }}</p>
         <FileButton class="sm" :disabled="saving" @change="replace">{{ $t('materialPlan.replace') }}</FileButton>
       </template>

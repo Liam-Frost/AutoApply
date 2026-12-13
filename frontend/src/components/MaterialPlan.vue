@@ -5,6 +5,7 @@ import { channels, methods, planBody, versioned } from '../materialForms'
 import { t } from '../i18n/catalog'
 import { listed } from '../i18n/format'
 import MaterialFacts from './MaterialFacts.vue'
+import { visibleKind, visibleChannel } from '../ui'
 
 const props = defineProps({ job: Object, applicationId: Number })
 const emit = defineEmits(['selected'])
@@ -51,10 +52,15 @@ watch(() => [props.job?.id, props.job?.material_revision, props.applicationId], 
   if (id !== prevId) Object.assign(form, blank())
   if (details.value?.open) load()
 })
-const eligible = computed(() => documents.value.filter(d => d.active && !d.job_id && d.version_id &&
-  ['resume_docx', 'resume_site', 'resume_portal', ...(form.method === 'compose' ? ['source'] : [])].includes(d.kind)))
-const projects = computed(() => (facts.value?.items || []).filter(p => p.scope && p.scope !== 'exclude' &&
-  (p.scope !== 'once' || p.application_id === props.applicationId) && !p.missing))
+const eligible = computed(() => documents.value.filter(d => {
+  if (!d.active || d.job_id || !d.version_id || d.missing || (!visibleKind(d.kind) && channel.value !== 'portal')) return false
+  const resume = ['resume_docx', 'resume_site', 'resume_portal'].includes(d.kind)
+  if (form.method === 'direct') return resume && (d.capabilities?.can_send || (d.role === 'reviewed' && d.reviewed && d.capabilities?.reasons?.includes('image_only')))
+  if (form.method === 'adjust') return resume && d.ext === 'docx' && d.capabilities?.can_read && d.role !== 'template'
+  return (resume || d.kind === 'source') && d.capabilities?.can_edit
+}))
+// Everything the applicant saved and did not exclude can be picked; nothing needs a grant first.
+const projects = computed(() => (facts.value?.items || []).filter(p => !p.excluded && p.scope !== 'exclude' && !p.missing))
 async function load() {
   if (!details.value?.open || !props.job?.id) return
   const id = ++readId
@@ -98,7 +104,10 @@ async function submit(generate = false) {
 
 <template>
   <details v-if="job?.id" ref="details" class="card job-materials" @toggle="load">
-    <summary class="card-title">{{ $t('materialPlan.title') }}</summary>
+    <summary class="card-title">{{ $t('materialPlan.title') }} · {{ $t('discovery.choose') }}</summary>
+    <p class="hint">{{ $t('discovery.plan') }}</p>
+    <p class="hint"><router-link :to="{ path: '/files', query: { open: file?.id } }">{{ $t('profile.openTheLibrary') }}</router-link>
+      · <router-link to="/profile">{{ $t('profile.myInfo') }}</router-link></p>
     <p class="hint">{{ $t('materialPlan.onlyHere') }}</p>
     <div class="fields">
       <label class="f">{{ $t('materialPlan.method') }}
@@ -119,7 +128,7 @@ async function submit(generate = false) {
       </label>
       <label class="f">{{ $t('materialPlan.channel') }}
         <AaSelect v-model="channel" :aria-label="$t('materialPlan.channel')">
-          <option v-for="c in channels" :key="c" :value="c">{{ $t('materialPlan.channels.' + c) }}</option>
+          <option v-for="c in channels.filter(c => visibleChannel(c) || c === channel)" :key="c" :value="c">{{ $t('materialPlan.channels.' + c) }}</option>
         </AaSelect>
       </label>
       <label class="f">{{ $t('materialPlan.language') }}<input v-model.trim="form.language" /></label>
@@ -127,6 +136,9 @@ async function submit(generate = false) {
       <label v-if="form.method === 'compose'" class="f">{{ $t('materialPlan.capacity') }}<input type="number" min="1" max="40" v-model.number="form.capacity" /></label>
       <label v-if="form.method === 'adjust'" class="f">{{ $t('materialPlan.instructions') }}<textarea v-model="form.instructions" rows="2"></textarea></label>
     </div>
+    <p v-if="form.method === 'compose' && file?.capabilities?.project && !file.fields?.body" class="callout warn">
+      {{ $t('discovery.unmapped') }} <router-link :to="{ path: '/files', query: { open: file.id } }">{{ file.name }}</router-link>
+    </p>
     <label><input v-model="form.completeHistory" type="checkbox" /> {{ $t('materialPlan.fullHistory') }}</label>
     <p v-if="form.completeHistory" class="hint">{{ $t('materialPlan.fullHistoryHelp') }}</p>
     <MaterialFacts v-if="form.method === 'compose' || form.completeHistory" :snapshot="facts" :application-id="applicationId" @saved="reviewed" />

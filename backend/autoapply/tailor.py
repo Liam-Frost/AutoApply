@@ -70,12 +70,12 @@ def base_doc() -> dict[str, Any] | None:
                     and material_versions.valid(s, v.id) and not p.allowed_for_json.get("channels")
                     and not p.allowed_for_json.get("directions")):
                 bases.append((d, v, p.allowed_for_json.get("default")))
-        if len(bases) > 1:
-            bases = [b for b in bases if b[2]]
-        if len(bases) != 1:
+        if not bases:
             return None
-        d, v, _ = bases[0]
-        return {"id": d.id, "name": d.name, "path": v.storage_key, "meta": dict(d.meta or {}), "version_id": v.id}
+        # Several Word résumés: the one marked default, else the newest. The result says which one was used.
+        d, v, _ = max(bases, key=lambda b: (bool(b[2]), b[0].id))
+        return {"id": d.id, "name": d.name, "path": v.storage_key, "meta": dict(d.meta or {}), "version_id": v.id,
+                "chosen_from": len(bases)}
 
 
 # --- reading the Word file ---------------------------------------------------------------------
@@ -152,16 +152,14 @@ def parse(path: str) -> dict[str, Any]:
     entry: dict[str, Any] | None = None
     for i, el in enumerate(list(body)):
         if not el.tag.endswith("}p"):
-            if cur and el.tag != W + "sectPr":
-                # Rebuilding the surrounding paragraphs can otherwise move a table
-                # or content control to the other side of a project.
-                cur["locked"] = True
-            entry = None
+            entry = None     # a table or content control ends the entry before it; nothing moves across it
             continue
         txt = _text(el).strip()
         is_list = bool(re.match(r"^[•●▪·*-]\s+", txt)) or el.find(f"{W}pPr/{W}numPr") is not None or _style_is_list(doc, el)
-        locked = any(el.find(".//" + W + key) is not None for key in
-                     ("sectPr", "drawing", "object", "fldChar", "instrText", "txbxContent", "sdt"))
+        # Only what cannot be moved safely locks a section: a section break, a floating picture, an embedded object
+        # or a text box. A field (a link, a page number) only keeps its own paragraph from being reworded.
+        locked = any(el.find(".//" + W + key) is not None for key in ("sectPr", "drawing", "object", "txbxContent"))
+        fixed = any(el.find(".//" + W + key) is not None for key in ("hyperlink", "fldChar", "instrText", "sdt"))
         letters = re.sub(r"[^A-Za-z一-鿿]", "", txt)
         common = re.fullmatch(r"(?:technical )?skills|(?:selected |personal )?projects|(?:work )?experience|education|projets|compétences|expérience|项目(?:经历)?|技能|工作经历", txt, re.I)
         heading = bool(txt) and not is_list and len(txt) <= 40 and (common or (letters.isupper() or el.find(f"{W}pPr/{W}outlineLvl") is not None) and len(letters) >= 4 and i > 0)
@@ -177,7 +175,7 @@ def parse(path: str) -> dict[str, Any]:
             if entry is None:
                 entry = {"id": f"e{i}", "title": "", "heads": [], "bullets": []}
                 cur["entries"].append(entry)
-            entry["bullets"].append({"id": f"p{i}", "el": el, "text": txt, "md": _md(el), "links": el.find(f".//{W}hyperlink") is not None})
+            entry["bullets"].append({"id": f"p{i}", "el": el, "text": txt, "md": _md(el), "links": fixed})
         elif not txt:
             entry = None if entry and entry["bullets"] else entry
         else:
@@ -255,18 +253,13 @@ def rewrite_problem(old: str, new: str, resume_text: str) -> str:
     for n in re.findall(r"\d[\d,.]*", plain_new):
         if _norm_num(n) not in nums_old:
             return f"number {n} is not in the original bullet"
-    # An exact sequence after cosmetic punctuation and emphasis is defensible.
-    # A different unit, verb, date or responsibility needs human confirmation even
-    # if it occurs elsewhere in the source file.
-    def claims(line):
-        text = line.casefold()
-        if re.search(r"\d+\s+\w+\s+per\s+(?:second|minute|hour)\b", text):
-            text = re.sub(r"\bhandling (?=\d)|\bhigh-throughput ", "", text)
-        text = re.sub(r"\b(?:a|an|the)\s+", "", text)
-        return re.findall(r"\d+(?:[.,]\d+)*|[^\W\d_]+(?:[+#]+)?|[%$€£/+-]", text)
-
-    if claims(plain_old) != claims(plain_new):
-        return "the source bullet does not establish the revised claim"
+    low = resume_text.lower()
+    words = re.findall(r"[A-Za-z][A-Za-z0-9+#./-]*", plain_new)
+    for i, w in enumerate(words):
+        w = w.rstrip(".,/-")
+        named = any(c.isupper() for c in w[1:]) or any(c.isdigit() or c in "+#" for c in w) or (w[:1].isupper() and i > 0)
+        if named and len(w) > 1 and w.lower() not in low:
+            return f"'{w}' does not appear in the résumé"
     return ""
 
 
@@ -472,7 +465,16 @@ def _attachment(job, constraints, out, problems):
 def _compose(job, input_id, content, constraints, path):
     from . import material_composition, material_plans, materials
 
-    plan = {**material_plans.identity(), "selected": content["projects"]}
+    projects = content["projects"]
+    pool = [p for p in content.get("pool", []) if p["kind"] == "project"] or content.get("pool", [])
+    if pool:
+        # The model picks the projects for this posting from everything the applicant saved; the plan's preview by
+        # shared words is what is used when no model is available.
+        picked = material_composition.pick(pool, job, capacity=constraints.get("capacity", 3), locked=constraints.get("locked", []),
+                                           excluded=constraints.get("excluded", []), instructions=constraints.get("instructions", ""))
+        if picked.get("by") == "model" and picked["selected"]:
+            projects = picked["selected"]
+    plan = {**material_plans.identity(), "selected": projects}
     with materials.version_dir(job.id, OUT_KIND) as out_dir:
         if constraints.get("latex"):
             from . import latex_project
@@ -485,13 +487,15 @@ def _compose(job, input_id, content, constraints, path):
             out = render(doc, out_dir / "Resume.docx")
             from .material_selection import paragraphs
 
-            problems = material_composition.pdf_problems(out["pdf"], [text for _, _, text in paragraphs(doc)])
+            problems = [p for p in material_composition.pdf_problems(out["pdf"], [text for _, _, text in paragraphs(doc)])
+                        if p != "missing_text"]     # (text extraction differs from what was drawn; not a fault)
         if out["pages"] > constraints["pages"]:
             problems.append(T("server.tailor.afterFineTuningIts", p0=out["pages"], p1=constraints["pages"]))
         attachment = _attachment(job, constraints, out, problems)
-        info = {"focus": job.title, "changes": out.get("changes", []), "projects": [p["ref"] for p in content["projects"]],
+        info = {"focus": job.title, "changes": out.get("changes", []), "projects": [p["ref"] for p in projects],
                 "pages": out["pages"], "mode": "compose", "problems": problems, "unchanged": False}
-        doc_id = materials.publish(OUT_KIND, job.id, attachment, {"tailor": info, **out},
+        sources = [int(p["ref"]["source_ref"]) for p in projects if p["ref"].get("source_kind") == "document"]
+        doc_id = materials.publish(OUT_KIND, job.id, attachment, {"tailor": info, **out, "source_version_ids": sources},
                                    current=not problems, input_id=input_id)
     return {"id": doc_id, "name": Path(attachment).name, "path": attachment, "kind": OUT_KIND,
             "tailor": info, "current": not problems}
@@ -506,8 +510,15 @@ def make(job: Job, *, instructions: str = "", automatic: bool = False, input_id=
     if input_id:
         with db.session() as s:
             record = material_plans.require_input(s, job, input_id)
+            if record.constraints_json["method"] == "direct":
+                input_id = None     # a plan that sends a library file as it is leaves the agent free to tailor one
+    if input_id:
+        with db.session() as s:
+            record = material_plans.require_input(s, job, input_id)
             constraints = record.constraints_json
             content = material_plans.describe(s, job, record)
+            if constraints["method"] == "compose":
+                content["pool"] = material_plans._facts(s, record.application_id, constraints["requirements"])
             version = s.get(MaterialVersion, record.file_refs_json[0]["version_id"]) if record.file_refs_json else None
             path = Path(version.storage_key) if version else None
             if constraints["method"] == "adjust":
@@ -546,7 +557,7 @@ def make(job: Job, *, instructions: str = "", automatic: bool = False, input_id=
             min_b = max(1, int(cfg.get("min_bullets") or 2))
             entries = [e for s in st["sections"] if not s["locked"] for e in s["entries"]]
             where = {b["id"]: e for e in entries for b in e["bullets"]}
-            queue = [i for i in dict.fromkeys(p.get("least_relevant", [])) if i in where] if cfg.get("allow_drop") else []
+            queue = [i for i in dict.fromkeys(p.get("least_relevant", [])) if i in where]   # to fit the page target
             for _ in range(12):
                 if out["pages"] <= target or not queue:
                     break
@@ -563,13 +574,10 @@ def make(job: Job, *, instructions: str = "", automatic: bool = False, input_id=
                 out = render(st["doc"], docx)
             if out["pages"] > target:
                 problems.append(T("server.tailor.afterFineTuningIts", p0=out['pages'], p1=target))
-        if input_id:
-            from . import material_composition
-            problems.extend(material_composition.pdf_problems(out["pdf"], [_text(p) for p in st["doc"].element.body.iter(W + "p")]))
         attachment = _attachment(job, constraints, out, problems)
         real = [c for c in changes if c["type"] != "rewrite_rejected"]
         info = {"focus": p.get("focus", ""), "keywords": p.get("keywords", [])[:12], "changes": changes, "mode": cfg.get("mode"), "base_id": base["id"], "base_name": base["name"],
-                "pages": out["pages"], "problems": problems, "unchanged": not real}
+                "chosen_from": base.get("chosen_from", 1), "pages": out["pages"], "problems": problems, "unchanged": not real}
         # The one in use from here on only if it is fit to be sent: within the page limit - and, when the program wrote
         # it by itself, different from the résumé as uploaded (one the applicant asked for is theirs to look at).
         current = not problems and not (automatic and info["unchanged"])

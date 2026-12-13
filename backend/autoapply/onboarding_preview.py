@@ -83,20 +83,21 @@ async def direct_request(chosen: dict, snippets: dict, instruction: str, max_tok
 
 
 def _profile(ref: dict):
-    """A local comparison can read ordinary profile lines. Projects require the same grant as a real plan."""
+    """A local comparison reads the profile as an application does: every line, and every saved item the applicant
+    did not exclude (no grant first)."""
     from . import fact_review, material_plans
 
     text = knowledge.read("profile")
     if knowledge.blank(text) or ref.get("revision") != digest(text):
         raise HTTPException(409, "preview_changed")
     with db.session() as s:
-        facts = [p for p in fact_review.permitted(s, readonly=True) if p["source_kind"] == "profile"]
+        facts = [p for p in fact_review.usable(s, readonly=True) if p["source_kind"] == "profile"]
     identity = material_plans.identity()
     if knowledge.read("profile") != text:
         raise HTTPException(409, "preview_changed")
     lines = [line for section in knowledge.split_sections(text) if not fact_review.SECTION.fullmatch(section["title"])
              for line in section["body"].splitlines()
-             if not knowledge.blank(line) and not fact_review.SENSITIVE.search(line) and not fact_review.SKIP.search(line)]
+             if not knowledge.blank(line) and not fact_review.SKIP.search(line)]
     for fact in facts:
         lines.extend([fact["title"], *fact["bullets"]])
     return "\n".join(lines), identity, facts

@@ -4,6 +4,7 @@ import { api, ROOT } from '../api'
 import { requestId } from '../onboarding'
 import { t } from '../i18n/catalog'
 import { listed } from '../i18n/format'
+import { toast } from '../ui'
 
 const props = defineProps({ row: { type: Object, required: true } })
 const emit = defineEmits(['saved'])
@@ -57,6 +58,7 @@ async function handle(baseline) {
       const fields = { body: selected.value, identity: identity.value }
       if (first.value || last.value) fields.lines = [Number(first.value), Number(last.value)]
       await api.post(path, { ...body, fields })
+      toast(t('discovery.rangeSaved'))
       emit('saved')
     }
   } catch (e) { error.value = reason(e.message) }
@@ -79,6 +81,8 @@ async function handle(baseline) {
     </template>
     <template v-else-if="project.entries.length">
       <p class="hint">{{ $t('texFile.note') }}</p>
+      <p class="hint">{{ $t('discovery.engine') }}</p>
+      <p v-if="row.entry && (row.fields?.body || row.fields?.projects || row.fields?.lines)" class="hint">{{ $t(row.kind === 'cl_template' ? 'discovery.letterReady' : 'discovery.resumeReady') }}</p>
       <label>{{ $t('texFile.entry') }}
         <AaSelect :aria-label="$t('texFile.entry')" v-model="entry">
           <option disabled value="">{{ $t('texFile.choose') }}</option>
@@ -119,6 +123,7 @@ async function handle(baseline) {
 
 <style scoped>
 .tex-project { display: grid; gap: 10px; min-width: 0; overflow-wrap: anywhere }
-.tex-project select, .tex-project input { max-width: 100% }
+.tex-project label { min-width: 0; }
+.tex-project .sel, .tex-project input { max-width: 100% }
 .tex-project pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14rem; overflow: auto }
 </style>

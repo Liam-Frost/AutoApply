@@ -32,14 +32,19 @@ def test_rejections_do_not_transfer_between_attempts(recover):
             recover.history(events, press["url"])
 
 
-def test_legacy_record_never_self_authorizes(agent):
+def test_an_approval_from_before_submission_records_is_honoured_once(agent):
+    """An approval given before approvals carried a submission record is still the applicant's approval: the press is
+    marked on it (resubmitting a web application costs nothing), and a second press in the same run is refused."""
     agent.ends.append(READY)
     did = agent.work.work(agent.job)["draft_id"]
     with db.session() as session:
         draft = session.get(Draft, did)
         draft.review_status = "approved"
         token = draft.application_id, did, "approved"
-    with pytest.raises(ValueError, match="Legacy approval"):
+    approval.reserve(token, {})
+    with db.session() as session:
+        assert session.get(Draft, did).schema["submission_authorization"]["pressed"]
+    with pytest.raises(ValueError, match="already started"):
         approval.reserve(token, {})
 
 

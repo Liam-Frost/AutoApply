@@ -17,7 +17,7 @@ import DateTimeCell from '../components/cells/DateTimeCell.vue'
 import EntityCell from '../components/cells/EntityCell.vue'
 import { dataState, useRefresh } from '../data'
 import { deadlineLabel } from '../dates'
-import { fmtTime, run } from '../ui'
+import { fmtTime, run, visibleTask } from '../ui'
 import { dayRange, shortDayOf, shortDayText } from '../i18n/format'
 
 const router = useRouter()
@@ -75,7 +75,7 @@ const thisWeek = computed(() => (weekly.value.length ? weekly.value[weekly.value
 
 async function read() {
   ;[todos.value, drafts.value, sent.value] = await Promise.all([api.get('/todos'), api.get('/drafts'), api.get('/analytics/sent')])
-  todos.value = todos.value.filter((t) => !t.snoozed_until)       // what was put off until later is not "waiting for you" until then
+  todos.value = todos.value.filter((t) => visibleTask(t) && !t.snoozed_until)       // what was put off until later is not "waiting for you" until then
 }
 const scan = () => run(() => api.post('/tasks', { kind: 'discover' }), T('home.scanningForNewPostings'), reload)
 const mail = () => run(() => api.post('/tasks', { kind: 'mail' }), T('home.startCheckingEmail'), reload)

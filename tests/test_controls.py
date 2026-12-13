@@ -194,7 +194,7 @@ def test_persona_drives_defaults_display_and_wording(app_env):
     assert f["known"] and not f["term"] and f["portal"] == "" and "summary_sheet" not in f["doc_kinds"] and "transcript" in f["doc_kinds"]
     assert "new graduate" in prompts.get("letter_write") and "business" in prompts.get("letter_write") and "new graduate" not in prompts.get("scoring")
     assert persona.features({"stage": "mid", "field": "software"})["job_columns"] == ["source", "salary"]
-    assert persona.template({"stage": "senior", "field": "business", "targets": []})["submit.policy"] == "approve"
+    assert persona.template({"stage": "senior", "field": "business", "targets": []})["submit.policy"] == "auto"
 
     # an install that already has postings keeps what it was running with
     db.set_setting("intake.title_any", ["mine"])

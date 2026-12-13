@@ -13,7 +13,7 @@ Approving something you cannot explain is how understanding erodes without anyon
 
 2. **Write three questions** that someone who understands the material could answer in a sentence or two each:
    - one about **why**: the reason behind the main choice, or why an alternative was rejected
-   - one about **consequence**: what breaks, or what must change, if a stated assumption turns out false
+   - one about **consequence**: what breaks, or what must change, if a stated assumption turns out false; or, when the material adds or removes a user touchpoint, what the product's user now has to do that they did not before
    - one about a **specific spot**: a line, a default or an edge case picked from the material
 
    Do not ask about trivia, naming or anything answerable by skimming headings.

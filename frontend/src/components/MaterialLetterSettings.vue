@@ -2,9 +2,10 @@
 import { computed } from 'vue'
 import { invalidPair, letterMatches } from '../materialForms'
 
+// Who signs the letter is chosen without asking (what the applicant told the agent, then the profile, then the
+// résumé): this shows it, read-only. The three conventions of a Word template below are optional.
 const props = defineProps({ form: { type: Object, required: true }, preview: Object, saved: Object })
 const kinds = ['bold_terms', 'links', 'replace']
-const fields = ['name', 'contact', 'major', 'portfolio', 'direction', 'regions', 'language', 'pages', 'writing']
 const key = kind => 'cover_letter.' + kind
 const prefs = key('preferences')
 const copy = value => JSON.parse(JSON.stringify(value))
@@ -15,21 +16,14 @@ const savedChoice = field => props.preview?.saved?.[field] || { state: 'unset' }
 const choice = field => props.form[prefs]?.[field] || savedChoice(field)
 const suggestions = field => (props.preview?.suggestions?.[field] || []).filter(row =>
   !savedChoice(field).dismissed?.includes(row.proof) && row.proof !== choice(field).proof)
+const signature = computed(() => props.preview?.signature || {})
 function change(field, row) {
   props.form[prefs] = { ...props.form[prefs], [field]: copy(row) }
-  if (kinds.includes(field)) props.form[key(field)] = copy(row.value || [])
-  if (field === 'pages') props.form['tailor.target_pages'] = Number(row.value || 0)
-}
-function edit(field, value) {
-  change(field, { state: value.trim() ? 'manual' : 'empty', value })
+  props.form[key(field)] = copy(row.value || [])
 }
 function adopt(field, proposal) {
-  const list = kinds.includes(field)
-  if (list && rows(field).length) { set(field, [...rows(field), copy(proposal.value)]); return }
-  change(field, { ...proposal, state: 'accepted', value: list ? [proposal.value] : proposal.value })
-}
-function decline(field, proposal) {
-  change(field, { state: 'decline', proof: proposal.proof, value: savedChoice(field).value || '' })
+  if (rows(field).length) { set(field, [...rows(field), copy(proposal.value)]); return }
+  change(field, { ...proposal, state: 'accepted', value: [proposal.value] })
 }
 function previous(field) { change(field, { ...props.preview.previous[field], restore: true }) }
 function set(kind, list) { change(kind, { state: list.length ? 'manual' : 'empty', value: list }) }
@@ -43,8 +37,7 @@ function restore(field) {
   if (original) form[field] = copy(original)
   else delete form[field]
   props.form[prefs] = form
-  if (kinds.includes(field)) props.form[key(field)] = copy(props.saved?.[key(field)] || [])
-  if (field === 'pages') props.form['tailor.target_pages'] = props.saved?.['tailor.target_pages'] || 0
+  props.form[key(field)] = copy(props.saved?.[key(field)] || [])
 }
 </script>
 
@@ -52,41 +45,15 @@ function restore(field) {
   <section v-if="preview" class="letter-options">
     <p class="t-primary">{{ $t('materialPlan.layout.' + preview.layout) }}</p>
     <p v-if="preview.review || stale" class="callout warn">{{ $t('materialPlan.templateChanged') }}</p>
-    <details class="letter-prefs">
-      <summary class="t-primary">{{ $t('letterPrefill.title') }}</summary>
-      <p class="hint">{{ $t('letterPrefill.help') }}</p>
-      <div v-for="field in fields" :key="field" :data-pref="field" class="pref">
-        <label class="f">{{ $t('letterPrefill.field.' + field) }}
-          <input :value="choice(field).value || ''" :type="field === 'pages' ? 'number' : field === 'portfolio' ? 'url' : 'text'"
-                 min="0" max="5" maxlength="500" @input="edit(field, $event.target.value)" />
-        </label>
-        <p class="hint">{{ $t('letterPrefill.scope.' + (field === 'pages' ? 'resume' : ['name', 'contact', 'portfolio'].includes(field) ? 'sender' : 'writing')) }}</p>
-        <p class="t-secondary">{{ $t('letterPrefill.saved') }} · {{ $t('letterPrefill.state.' + savedChoice(field).state) }}
-          <span v-if="savedChoice(field).source"> · {{ $t('letterPrefill.source.' + savedChoice(field).source) }}</span>
-          <span v-if="savedChoice(field).value"> · {{ savedChoice(field).value }}</span>
-        </p>
-        <div v-for="proposal in suggestions(field)" :key="proposal.proof" class="proposal">
-          <span>{{ $t('letterPrefill.source.' + proposal.source) }} · {{ proposal.excerpt }}</span>
-          <p v-if="proposal.value !== proposal.excerpt" class="t-secondary">{{ proposal.value }}</p>
-          <div class="actions">
-            <button type="button" class="sm adopt" @click="adopt(field, proposal)">{{ $t('letterPrefill.use') }}</button>
-            <button type="button" class="sm ghost decline" :disabled="JSON.stringify(choice(field)) !== JSON.stringify(savedChoice(field))"
-                    @click="decline(field, proposal)">{{ $t('letterPrefill.decline') }}</button>
-          </div>
-        </div>
-        <div class="actions form-acts">
-          <button type="button" class="sm ghost empty" @click="edit(field, '')">{{ $t('letterPrefill.blank') }}</button>
-          <button type="button" class="sm ghost" @click="restore(field)">{{ $t('materialPlan.restore') }}</button>
-          <button v-if="preview.previous?.[field]" type="button" class="sm ghost previous" @click="previous(field)">
-            {{ $t('letterPrefill.previous') }} · {{ preview.previous[field].value || $t('letterPrefill.state.' + preview.previous[field].state) }}
-          </button>
-        </div>
-      </div>
-    </details>
+    <p class="hint signature">
+      <template v-if="signature.name">{{ $t('letterPrefill.signedAs', { name: signature.name, source: $t('letterPrefill.source.' + signature.source) }) }}</template>
+      <template v-else>{{ $t('letterPrefill.signedByTemplate') }}</template>
+    </p>
     <template v-if="preview.layout === 'word'">
       <p class="hint">{{ $t('materialPlan.optional') }}</p>
       <details v-for="kind in kinds" :key="kind">
         <summary class="t-primary">{{ $t('materialPlan.option.' + kind) }}</summary>
+        <p v-if="suggestions(kind).length" class="hint">{{ $t('discovery.prefill') }}</p>
         <p class="hint">{{ $t('materialPlan.optionHelp.' + kind) }}</p>
         <p v-if="!Array.isArray(form[key(kind)])" class="callout warn">{{ $t('materialPlan.invalid') }}</p>
         <div v-for="(item, i) in rows(kind)" :key="i" class="option">
@@ -133,7 +100,5 @@ function restore(field) {
 .letter-options details, .option { margin-block: var(--s3); }
 .letter-options .actions { flex-wrap: wrap; }
 .letter-options .fields { grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr)); }
-.letter-options .pref { margin-block: var(--s4); padding-block-end: var(--s3); border-bottom: 1px solid var(--line); }
 .letter-options .proposal { padding-inline-start: var(--s3); margin-block: var(--s2); border-inline-start: 2px solid var(--accent); }
-.letter-options .pref input { max-width: 100%; }
 </style>

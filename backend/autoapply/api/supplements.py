@@ -25,7 +25,7 @@ class Command(BaseModel):
     input_id: int | None = Field(None, gt=0)
     version_id: int = 0
     text: str = Field("", max_length=24000)
-    sources: list[int] = Field(default_factory=list, max_length=40)
+    sources: list[int | str] = Field(default_factory=list, max_length=40)
     originals: list[int] = Field(default_factory=list, max_length=20)
     confirmed: bool = False
 
@@ -36,7 +36,8 @@ def current(s, aid):
         raise HTTPException(404, "not_found")
     d = app.drafts[-1] if app.drafts else None
     sheet = s.get(SupplementSheet, aid)
-    token = review.digest([aid, material_plans.job_revision(app.job), sheet.revision if sheet else 0,
+    # (the posting's own text being read again does not make what the applicant sees out of date: where it is applied at does)
+    token = review.digest([aid, [app.job.apply_url, app.job.channel], sheet.revision if sheet else 0,
                            review.reference(review.current(s, d)) if d else None])
     return app, d, sheet, token
 
@@ -77,7 +78,7 @@ def view(s, aid):
             "events": sheet.events if sheet else [], "channel": sup.channel(app),
             "target": app.job.apply_url,
             "history": sup.history(s, app) if not locked and any(i["kind"] == "history" for i in items) else [],
-            "questions": d.unresolved if d else [], "posting_changed": bool(sheet and sheet.posting != material_plans.job_revision(app.job))}
+            "questions": d.unresolved if d else [], "posting_changed": False}
 
 
 @router.get("/applications/{aid}/supplements")
@@ -174,17 +175,16 @@ def change(s, app, d, sheet, cmd, upload):
             raise review.Conflict("invalid_format")
         item["url"] = cmd.text
     elif cmd.action == "generate":
-        if item["kind"] not in ("history", "portfolio", "other") or not cmd.confirmed or (item["formats"] and "pdf" not in item["formats"]):
-            raise review.Conflict("unverified_attachment")
-        if item["kind"] == "other" and (cmd.text.strip() or not cmd.originals):
+        # The agent writes the document (supplement_build): what the applicant typed is an instruction and may be empty.
+        # A document only its issuer can produce is never written.
+        if item["kind"] not in supplement_build.WRITTEN or not cmd.confirmed or (item["formats"] and "pdf" not in item["formats"]):
             raise review.Conflict("unverified_attachment")
         prior = item.get("recipe", {})
         if prior.get("history") and prior["text"] == cmd.text.strip() and not set(prior["history"]) <= set(cmd.sources):
             raise review.Conflict("facts_changed")
         if cmd.sources and (item["kind"] != "history" or not set(cmd.sources) <= {x["id"] for x in sup.history(s, app)}):
             raise review.Conflict("facts_changed")
-        if (item["kind"] == "history" and cmd.originals or item["kind"] == "portfolio" and not cmd.originals
-                or not cmd.originals and not cmd.text.strip()):
+        if item["kind"] == "history" and cmd.originals:
             raise review.Conflict("material_missing")
         refs = [sup.candidate(s, app, item, vid, ingredient=True) for vid in cmd.originals]
         item["recipe"] = {"history": cmd.sources, "refs": refs, "text": cmd.text.strip()}
@@ -213,26 +213,30 @@ def apply(aid, cmd, upload=None):
             raise review.Conflict("application_closed")
         review.ensure_idle(s, d)
         if cmd.action == "continue":
-            if not sheet or sheet.phase == "prepared" or d.unresolved:
+            if not sheet or d.unresolved:      # (documents already in place: the applicant may still have the agent go on)
                 raise review.Conflict("material_missing")
             sup.ready(s, app, sheet)
-            m = drafts._changed(s, d, "revision_requested")
+            # The documents are the applicant's own choice: the run goes on in the mode they set (in "auto" it
+            # finishes and sends; an approved record stays approved) - not a forced preparation and a new approval.
+            m = drafts._changed(s, d, "documents_chosen", requeue=False)
             s.flush()
+            from ..agent import work
+            approved = d.review_status == "approved"
+            prepare = not approved and work.policy(app.job.company) != "auto"
             tid = drafts._again(app.job_id, tasks.deadline_priority(app.job.deadline), m, cmd.model_dump(),
-                                review_only=True, session=s, scope=scope)
+                                review_only=prepare, continuation=not prepare and not approved, session=s, scope=scope)
             task = s.get(Task, tid)
-            if not task or not task.payload.get("review_only") or task.payload.get("manifest_id") != m.id:
+            if not task or task.payload.get("manifest_id") != m.id:
                 raise review.Conflict("version_changed")
             sheet.task_id = tid
             sup.update(sheet, sheet.items, "queued", "queued")
         else:
-            if sheet and sheet.posting != material_plans.job_revision(app.job):
-                if cmd.action != "correct":
-                    raise review.Conflict("posting_changed")
+            if sheet:
                 sheet.posting = material_plans.job_revision(app.job)
             sheet = change(s, app, d, sheet, cmd, upload)
-            drafts._changed(s, d, "revision_requested")
-            lifecycle.move(app, "needs_input", source="draft")
+            drafts._changed(s, d, "documents_chosen", requeue=False)
+            if d.review_status != "approved":
+                lifecycle.move(app, "needs_input", source="draft")
         sup.sync_card(s, d, sheet)
         s.flush()
         return view(s, aid)

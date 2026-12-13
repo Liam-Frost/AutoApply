@@ -370,11 +370,12 @@ def entries():
 
 
 def sources():
+    listed = employers.listing()      # (read before the write lock is taken: nothing else is waited on while it is held)
     with edit() as (s, rows):
         _expire(s)
         persisted = {r["id"] for r in rows}
         result = []
-        for e in employers.listing():
+        for e in listed:
             if not e.get("enabled", True):
                 continue
             follow = s.get(CareerFollow, e["id"])

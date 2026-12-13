@@ -1,16 +1,18 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { ref, watch } from 'vue'
 import { api } from '../api'
 import { selectedFacts } from '../materialForms'
 import { t } from '../i18n/catalog'
 import { toast } from '../ui'
 
+// Everything the applicant saved is used; a choice here only takes an item out ("exclude") or puts it back.
 const props = defineProps({ snapshot: Object, applicationId: Number })
 const emit = defineEmits(['saved'])
 const choices = ref({})
 const busy = ref(false)
 const notice = ref('')
-const scopes = computed(() => ['', 'applications', ...(props.applicationId ? ['once'] : []), 'lock', 'exclude', 'revoke'])
+const scopes = ['', 'exclude', 'revoke']
+const state = row => row.excluded || row.scope === 'exclude' ? 'exclude' : 'used'
 watch(() => props.snapshot?.revision, () => { choices.value = {} })
 async function save() {
   busy.value = true
@@ -36,7 +38,7 @@ async function save() {
         <div class="t-meta">{{ $t('materialPlan.source.' + row.source_kind) }} · {{ row.source_ref }}</div>
         <ul><li v-for="(bullet, n) in row.bullets" :key="n">{{ bullet }}</li></ul>
       </details>
-      <span class="t-meta">{{ $t('materialPlan.scope.' + (row.scope || 'unset')) }}</span>
+      <span class="t-meta">{{ $t('materialPlan.scope.' + state(row)) }}</span>
       <p v-if="row.conflict || row.ambiguous || row.missing" class="hint">{{ $t('materialPlan.conflict') }}</p>
       <AaSelect small v-model="choices[row.key]" :aria-label="$t('materialPlan.facts')" :placeholder="$t('materialPlan.unchanged')">
         <option v-for="scope in scopes" :key="scope" :value="scope" :disabled="!!scope && scope !== 'revoke' && (row.ambiguous || row.missing)">

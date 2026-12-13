@@ -196,6 +196,7 @@ def edit(outgoing_id: int, changes: dict[str, Any], *, seen: dict | None = None)
             revised = review.confirm_mail_profile(s, o, m, changes["profile_digest"])
             _authorized(s, o, revised, "user")
             return _describe(s, o)
+        held = bool(missing(o.body) or missing(o.subject))
         if "to" in changes:
             o.to = _addresses(changes["to"])
         if "cc" in changes:
@@ -207,7 +208,19 @@ def edit(outgoing_id: int, changes: dict[str, Any], *, seen: dict | None = None)
         if "remove_attachment" in changes:
             o.attachments = [a for a in (o.attachments or []) if a.get("name") != changes["remove_attachment"]]
         review.record(s, o)
-        return {**as_dict(o), **review.describe(s, o)}
+        out = {**as_dict(o), **review.describe(s, o)}
+        # A mail that waited only for what the applicant had to fill in, filled in now: with their mail setting on
+        # "auto" it goes by itself, as it would have when it was written (their edit is their word on it).
+        goes = held and not (missing(o.body) or missing(o.subject)) and out["can_act"] and o.kind == "reply"
+    if goes and policy() == "auto":
+        from . import mail
+
+        if mail.can_send():
+            try:
+                return {**send(outgoing_id, by="auto"), "sent_automatically": True}
+            except Exception as e:  # noqa: BLE001 - the mail is kept; the applicant can send it themselves
+                log.info("mail %s was not sent by itself after the edit (%s)", outgoing_id, type(e).__name__)
+    return out
 
 
 def discard(outgoing_id: int, *, seen: dict | None = None) -> None:
@@ -245,12 +258,10 @@ def _authorized(s: Any, o: Outgoing, m: Any, by: str) -> None:
     from .agent import work
 
     if by == "auto":
-        if policy() != "auto" or m.previous_id or (o.kind == "application" and not m.input_id):
+        # Sent by itself while the applicant's mail setting is "auto" - an edited mail too (their edit is their
+        # word on it). A revision of the setting that leaves the choice where it was takes nothing back.
+        if policy() != "auto" or (o.kind == "application" and not m.input_id):
             raise review.Conflict("consent_changed")
-        if m.input_id:
-            grants = s.get(MaterialInput, m.input_id).consent_ids_json[0]
-            if grants["mail"] != consents.revision("mail"):
-                raise review.Conflict("consent_changed")
     if o.kind == "application":
         app = s.get(Application, o.application_id) if o.application_id else None
         if not app:
@@ -258,8 +269,6 @@ def _authorized(s: Any, o: Outgoing, m: Any, by: str) -> None:
         choice = work.policy(app.job.company)
         if choice == "hand_over":
             raise review.Conflict("manual_only")
-        if by == "auto" and (choice != "auto" or grants.get("web") != consents.revision("web")):
-            raise review.Conflict("consent_changed")
         if app.drafts:
             d = app.drafts[-1]
             if d.unresolved or review.conflicts(s, review.latest(s, d)):
@@ -442,8 +451,8 @@ def draft_reply(todo_id: int, *, task_payload: dict | None = None) -> dict[str, 
     subject = original["subject"] if original["subject"].lower().startswith("re:") else "Re: " + original["subject"]
     oid = compose(app_id, kind="reply", to=original["reply_to"] or original["from"], subject=subject, body=body,
                   in_reply_to=str(p["message_id"]), todo_id=todo_id, reply_version=version)
-    automatic = task_payload is None or consents.still_valid(task_payload, "mail")
-    if automatic and policy() == "auto" and not missing(body) and mail.can_send():
+    # (the mail setting as it is now decides: a revision of it that left "auto" where it was takes nothing back)
+    if policy() == "auto" and not missing(body) and mail.can_send():
         send(oid, by="auto")
         return {"outgoing_id": oid, "sent": True}
     return {"outgoing_id": oid, "sent": False, "missing": len(missing(body))}

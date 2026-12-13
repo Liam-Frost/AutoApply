@@ -254,9 +254,9 @@ def _app(job_id):
 def test_an_employer_the_applicant_sends_to_themselves_and_an_installation_from_before(agent):
     from autoapply.models import Application, Job
 
-    assert db.get_setting("submit.policy") == "approve" and agent.work.policy("Acme") == "approve"
+    assert db.get_setting("submit.policy") == "auto" and agent.work.policy("Acme") == "auto"      # the default (consents.DEFAULTS)
     db.set_setting("policy.manual_companies", ["acme"])
-    assert agent.work.policy("Acme Robotics") == "hand_over" and agent.work.policy("Northwind") == "approve"
+    assert agent.work.policy("Acme Robotics") == "hand_over" and agent.work.policy("Northwind") == "auto"
     # what an installation's old settings come to - an update does not switch on sending without being asked
     assert agent.work.policy_from_before() is None                                                           # nothing was ever set, nothing was ever done
     db.set_setting("onboarding.done", True)
@@ -764,6 +764,7 @@ def test_a_posting_applied_to_by_email_is_the_agents_like_any_other(agent):
     from autoapply import tasks
     from autoapply.models import Job
 
+    db.set_setting("submit.policy", "approve")      # (the applicant approves records first: the run prepares the mail)
     with db.session() as session:
         session.get(Job, agent.job).channel = "email"
     agent.ends.append(READY)
@@ -1042,3 +1043,66 @@ def test_a_posting_whose_address_is_the_form_itself_is_still_found_to_be_the_sam
     with db.session() as s:
         first, second = (s.query(Application).filter_by(job_id=j).one() for j in (agent.job, twin_id))
         assert first.status == "draft_ready" and second.status == "withdrawn" and s.get(Job, twin_id).duplicate_of == agent.job
+
+
+def test_two_resumes_that_fit_equally_the_newest_is_used_and_noted(agent, tmp_path):
+    """Two résumés that match the posting equally used to stop the application with "choose a résumé". The run goes
+    on with the default - else the newest - and says which on the application's journal."""
+    from docx import Document as Word
+    from autoapply import material_versions, tasks
+    from autoapply.models import Document, Task
+
+    with db.session() as s:
+        for name in ("Robin-Vale-2025.docx", "Robin-Vale-2026.docx"):
+            path = tmp_path / name
+            doc = Word()
+            doc.add_paragraph("Robin Vale - backend developer, Python and SQL")
+            doc.save(path)
+            row = Document(name=name, path=str(path), active=1, kind="resume_site")
+            s.add(row)
+            material_versions.ensure(s, row)
+    agent.ends.append(READY)
+    tid = tasks.enqueue("apply", ref=f"job:{agent.job}", payload={"job_id": agent.job})
+    assert tasks.drain() == 1
+    with db.session() as s:
+        assert s.get(Task, tid).status == "done"
+    files = agent.seen[-1]["files"]
+    assert "Robin-Vale-2026.docx" in files and "Robin-Vale-2025.docx" not in files
+    notes = [e["text"] for e in agent.work.journal(_app(agent.job)) if e["kind"] == "note"]
+    assert any("used 'Robin-Vale-2026.docx', the newest" in n for n in notes), (notes, agent.seen[-1]["files"])
+
+
+def test_an_approved_run_has_the_resume_and_documents_and_is_not_stopped_by_a_rewritten_posting(agent, tmp_path):
+    """An approved run was given only the approved files - no résumé text, no documents - and rewrote a list of 66
+    skills from memory. Every run that fills the form has them. A posting whose text is read again while the run
+    works does not stop it."""
+    from autoapply import drafts, material_versions, tasks
+    from autoapply.agent import run
+    from autoapply.models import Document, Job
+    from test_onboarding_journeys import _pdf
+
+    db.set_setting("submit.policy", "approve")
+    transcript = tmp_path / "Robin-Vale-transcript.pdf"
+    _pdf(transcript)
+    with db.session() as s:
+        row = Document(name=transcript.name, path=str(transcript), active=1, kind="transcript")
+        s.add(row)
+        material_versions.ensure(s, row)
+    agent.ends.append(READY)
+    tasks.enqueue("apply", ref=f"job:{agent.job}", payload={"job_id": agent.job})
+    assert tasks.drain() == 1
+    with db.session() as s:
+        did = s.get(Job, agent.job).application.drafts[-1].id
+    drafts.approve(did)
+
+    def rescanned():
+        with db.session() as s:
+            job = s.get(Job, agent.job)
+            job.jd_text, job.deadline = "The same role, described again.", "2031-02-01"
+        run._guards.get()[2]()      # the run's own check before its next action: it goes on
+
+    agent.ends.append({**SENT, "during": rescanned})
+    assert tasks.drain() == 1
+    last = agent.seen[-1]
+    assert last["mode"] == "send" and transcript.name in last["files"]
+    assert _state(agent.job)[0] == "submitted"

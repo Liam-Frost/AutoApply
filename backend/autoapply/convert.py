@@ -62,7 +62,8 @@ def docx_to_pdf(docx: str | Path, *, timeout: int = 180) -> Path:
                            capture_output=True, text=True, timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if not r.returncode and pdf.exists() and pdf.stat().st_size:
             return pdf
-        raise RuntimeError("word_export_failed")
+        err = "word_export_failed"      # LibreOffice, when there is one, converts it instead
+        pdf.unlink(missing_ok=True)
     if (lo := _soffice()):
         # its own profile folder, so a LibreOffice window the user has open does not block the conversion
         prof = config.DATA / "tmp" / "lo-profile"

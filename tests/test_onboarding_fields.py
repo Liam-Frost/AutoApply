@@ -34,7 +34,7 @@ def test_fields_use_union_and_global_restrictions_with_real_program_exceptions(a
         assert not intake.check({"source": source, "title": "Other", "location": "Singapore"})
     assert intake.check({**rows[0], "location": "Singapore"}) == "country"
     assert intake.not_for_me("Open To All Majors: No\nTargeted Co-op Programs:\nChemical Engineering", {"computer"})
-    assert db.get_setting("submit.policy") == "approve"
+    assert db.get_setting("submit.policy") == "auto"      # the guide does not touch the default
     choices = employers.recommendations(persona.get())["employers"]
     assert any(e["matched_fields"] == ["software", "business"] for e in choices)
     assert len({e["url"] for e in choices}) == len(choices)

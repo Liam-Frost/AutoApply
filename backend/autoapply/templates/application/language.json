@@ -3,7 +3,11 @@
     "name": "(?:full )?name|nom(?: complet)?|姓名",
     "contact": "contact|e-?mail|courriel|phone|téléphone|邮箱|电话|联系方式",
     "major": "major|program(?:me)?|spécialité|专业",
-    "portfolio": "portfolio|作品集(?:链接)?|portefeuille"
+    "portfolio": "portfolio|作品集(?:链接)?|portefeuille",
+    "person_name": "(?:[A-Za-z][A-Za-z-]* ){0,2}name(?: on forms)?|姓名|nom(?: complet)?",
+    "plain_name": "name|full name|姓名|nom|nom complet",
+    "contact_line": "e-?mail|courriel|phone|t[eé]l[eé]phone|邮箱|电话|portfolio|website|linkedin|github|作品集",
+    "colon": "[:：]"
   },
   "sections": [
     "contact",

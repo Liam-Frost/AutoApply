@@ -11,6 +11,8 @@ import OnboardingConsent from '../components/OnboardingConsent.vue'
 import OnboardingPreview from '../components/OnboardingPreview.vue'
 import { editableGroup, groupValues, words, recommendations, latestRequest, requestId, validGroups } from '../onboarding'
 import { temporary } from '../onboardingApi'
+import MaterialTexProject from '../components/MaterialTexProject.vue'
+import { uploadKind } from '../materialForms'
 import FileButton from '../components/FileButton.vue'
 import Icon from '../components/Icon.vue'
 import Status from '../components/Status.vue'
@@ -32,8 +34,17 @@ watch(step, () => {
 }, { flush: 'post' })
 const meta = ref(null)
 const p = ref({ stage: '', field: '', targets: [], countries: ['CA'], sponsorship: false, portal: '', strategy: 'volume' })
-const portals = ref([])
-api.get('/portals').then((d) => (portals.value = d.portals)).catch(() => {})
+const projects = ref([])
+const currentProject = ref('')
+const project = computed(() => projects.value.find(d => String(d.id) === currentProject.value))
+let projectRead = 0
+async function loadProjects(preferred) {
+  const seq = ++projectRead
+  const docs = await api.get('/documents')
+  if (seq !== projectRead) return
+  projects.value = docs.filter(d => d.active && !d.job_id && d.capabilities?.project && ['source', 'resume_docx', 'resume_site'].includes(d.kind))
+  currentProject.value = String(projects.value.find(d => String(d.id) === String(preferred))?.id || projects.value[0]?.id || '')
+}
 
 const s = ref({})   // llm settings for the AI panel
 const sec = ref({ claude_oauth_token: '' })
@@ -93,6 +104,7 @@ async function load() {
   failure.value = ''
   try {
     const data = await api.get('/persona')
+    p.value.portal = data.features.portal
     if (data.persona.stage || data.groups.length) p.value = { ...p.value, ...data.persona, countries: data.rules.countries }
     groups.value = data.groups.map(g => editableGroup(data.fields.find(f => f.key === g.field), g))
     kinds.value = data.rules.title_any.join(', ')
@@ -104,6 +116,7 @@ async function load() {
     resume.value.uploaded = data.resume_uploaded
     meta.value = data
     piLoad().catch(() => {})
+    if (data.resume_uploaded) loadProjects().catch(() => toast(T('onboarding.refresh'), 'bad'))
     const d = await api.get('/settings')
     s.value = d.settings
     info.value = d
@@ -133,15 +146,14 @@ async function upload(ev) {
   const f = retryFile.value.file
   busy.value = 'up'
   try {
-    const word = /\.docx$/i.test(f.name)
-    const fd = new FormData(); fd.append('kind', word ? 'resume_docx' : 'resume_site'); fd.append('file', f)
+    const fd = new FormData(); fd.append('kind', uploadKind(f.name)); fd.append('file', f)
     fd.append('profile_init', 'off')
     fd.append('request_id', retryFile.value.request)
     const result = await api.upload('/documents', fd)
     retryFile.value = null
     resume.value.readable = result.capabilities?.can_read
     resume.value.uploaded = true; resume.value.name = f.name
-    await piLoad()
+    await Promise.all([piLoad(), loadProjects(result.capabilities?.project ? result.id : currentProject.value)])
   } catch (e) { toast(e.message, 'bad') }
   busy.value = ''
 }
@@ -258,12 +270,15 @@ onMounted(load)
         <div class="hint">{{ $t('welcome.leaveAllUnselectedFor') }}</div></div>
       <div class="field"><label><input v-model="p.sponsorship" type="checkbox" /> {{ $t('welcome.iNeedEmployerVisa') }}</label></div>
       <div class="field">
+        <label class="set-check"><input v-model="p.portal" name="school-ubc" type="checkbox" true-value="ubc" false-value="" /> {{ $t('discovery.school') }}</label>
+        <p class="hint">{{ $t('discovery.schoolHint') }}</p>
+      </div>
+      <div class="field">
         <b>{{ $t('welcome.howDoYouPrefer') }}</b>
         <div class="row">
           <label><input v-model="p.strategy" type="radio" value="volume" /> {{ $t('welcome.applyBroadly') }}</label>
           <label><input v-model="p.strategy" type="radio" value="targeted" /> {{ $t('welcome.targeted') }}</label>
         </div>
-        <p class="hint">{{ $t('onboarding.permissionsHelp') }}</p>
       </div>
       <div class="row"><button @click="go(1)">{{ $t('welcome.back') }}</button><button class="primary" :disabled="!ready" @click="go(3)">{{ $t('welcome.next') }}</button></div>
     </div>
@@ -272,11 +287,19 @@ onMounted(load)
       <h2>{{ $t('welcome.uploadRSum') }}</h2>
       <p class="muted">{{ $t('onboarding.upload') }}</p>
       <div class="row">
-        <FileButton :class="{ primary: !resume.uploaded }" accept=".pdf,.docx" :disabled="busy === 'up'" @change="upload"><Icon name="inbox" />{{ busy === 'up' ? $t('welcome.uploading') : resume.uploaded ? $t('welcome.uploadAnother') : $t('welcome.chooseRSumFile') }}</FileButton>
+        <FileButton :class="{ primary: !resume.uploaded }" accept=".pdf,.docx,.tex,.zip" :disabled="busy === 'up'" @change="upload"><Icon name="inbox" />{{ busy === 'up' ? $t('welcome.uploading') : resume.uploaded ? $t('welcome.uploadAnother') : $t('welcome.chooseRSumFile') }}</FileButton>
         <button v-if="retryFile && busy !== 'up'" @click="upload()">{{ $t('welcome.tryAgain') }}</button>
         <Status v-else-if="resume.uploaded" tone="ok" :label="$t('welcome.uploadedOk')" />
       </div>
-      <p v-if="resume.readable === false" class="callout warn">{{ $t('onboarding.previewFailed') }}</p>
+      <p v-if="resume.name" class="hint">{{ resume.name }}</p>
+      <p v-if="resume.readable === false && !project" class="callout warn">{{ $t('onboarding.previewFailed') }}</p>
+      <div v-if="projects.length" class="mt-2">
+        <p class="hint">{{ $t('discovery.projectProfile') }}</p>
+        <AaSelect v-if="projects.length > 1" v-model="currentProject" :aria-label="$t('materialPlan.file')">
+          <option v-for="d in projects" :key="d.id" :value="String(d.id)">{{ d.name }}</option>
+        </AaSelect>
+        <MaterialTexProject v-if="project" :key="project.id + '/' + project.revision" :row="project" @saved="loadProjects(currentProject)" />
+      </div>
       <div v-if="resume.uploaded || hasProfile" class="mt-4">
         <p v-if="piWorking" class="callout"><Icon name="clock" /><span>{{ $t('welcome.theAiIsReading') }}</span></p>
         <template v-else>
@@ -284,7 +307,7 @@ onMounted(load)
           <p v-else-if="piPhase === 'proposal'" class="callout"><Icon name="check" /><span>{{ $t('welcome.aNewVersionWas') }}</span></p>
           <p v-else-if="hasProfile && piSt && piSt.todos" class="callout"><Icon name="check" /><span>{{ $t('welcome.yourProfileHasBeen', { p0: piSt.todos }) }}</span></p>
           <p v-else-if="hasProfile" class="callout"><Icon name="check" /><span>{{ $t('welcome.yourProfileHasBeen2') }}</span></p>
-          <button v-if="resume.uploaded" :class="{ primary: !hasProfile }" :disabled="busy === 'profile'" @click="makeProfile"><Icon name="edit" /><Trunc :text="piPhase === 'failed' ? $t('welcome.tryAgain') : hasProfile ? $t('welcome.writeANewVersion') : $t('welcome.generateProfile')" /></button>
+          <button v-if="piSt?.documents?.length" :class="{ primary: !hasProfile }" :disabled="busy === 'profile'" @click="makeProfile"><Icon name="edit" /><Trunc :text="piPhase === 'failed' ? $t('welcome.tryAgain') : hasProfile ? $t('welcome.writeANewVersion') : $t('welcome.generateProfile')" /></button>
         </template>
       </div>
       <p class="hint mt-3">{{ $t('onboarding.letter') }}</p>
@@ -295,6 +318,7 @@ onMounted(load)
     <div v-else-if="step === 4" class="card wiz-card">
       <h2>{{ $t('welcome.whatJobsToLook') }}</h2>
       <p class="t-secondary">{{ $t('onboardingFields.union') }}</p>
+      <p v-if="meta.suggest_service" class="hint">{{ $t('discovery.continue') }}</p>
       <p v-if="legacy" class="callout">{{ $t('onboardingFields.legacy') }}</p>
       <div class="field">
         <label for="onb-kinds">{{ $t('welcome.titleMustIncludeOne') }}</label>
@@ -338,13 +362,7 @@ onMounted(load)
         <div class="t-meta">{{ listed([...e.matched.map(g => g.name), ...e.regions]) }}</div>
       </div>
       <button v-if="shown.length" class="sm ghost" @click="showAll = !showAll">{{ showAll ? $t('settings.employers.collapse') : $t('settings.employers.all', { p0: shown.length }) }}</button>
-      <div class="field"><label>{{ $t('welcome.schoolCareerPortal') }}</label>
-        <AaSelect v-model="p.portal">
-          <option value="">{{ $t('welcome.noneOrNotFor') }}</option>
-          <option v-for="x in portals.filter((x) => x.status === 'supported')" :key="x.key" :value="x.key">{{ x.school }} · {{ x.name }}</option>
-          <option v-for="x in portals.filter((x) => x.status !== 'supported')" :key="x.key" :value="'other:' + x.key" disabled>{{ $t('welcome.portalOption', { name: (x.school ? x.school + ' · ' : '') + x.name, note: x.status === 'same_system' ? $t('welcome.sameSystemNotSupported') : $t('welcome.noImporterYet') }) }}</option>
-        </AaSelect>
-        <div class="hint">{{ $t('welcome.aSchoolPortalUses') }}</div></div>
+      <p v-if="p.portal === 'ubc'" class="hint">{{ $t('discovery.portalNext') }}</p>
 
       <div class="row mt-3"><button @click="go(4)">{{ $t('welcome.back') }}</button><button class="primary" @click="go(6)">{{ $t('welcome.next') }}</button></div>
     </div>
@@ -378,7 +396,7 @@ onMounted(load)
       <div class="row mt-3">
         <button v-if="!saved" :disabled="!!busy" @click="go(5)">{{ $t('welcome.back') }}</button>
         <button v-else :disabled="!!busy" @click="go(7)">{{ $t('onboarding.skipConsent') }}</button>
-        <button class="primary" :disabled="!!busy" @click="finish">{{ $t('onboarding.confirm') }}</button>
+        <button class="primary" :disabled="!!busy" @click="finish">{{ $t('welcome.done') }}</button>
       </div>
     </div>
   </div>

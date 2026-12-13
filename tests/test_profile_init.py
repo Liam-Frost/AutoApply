@@ -222,8 +222,10 @@ def test_while_the_profile_is_being_written_there_is_no_card_and_a_failure_makes
     monkeypatch.setattr(llm, "text", lambda prompt, **kw: WRITTEN)
     tasks.run_one(tasks._claim("background"))
     with db.session() as s:
-        assert s.query(Todo).count() == 0 and scored == []                 # on its way: nothing to tell
-    assert tasks.drain() == 2 and scored == [1]                            # written, and what waited for it was scored
+        assert s.query(Todo).count() == 0                                  # on its way: nothing to tell
+    tasks.drain()
+    # The Word résumé the applicant keeps is usable as it is: the posting is scored from it, written profile or not.
+    assert scored == [1]
     # the same again, and the writing fails
     _empty()
     monkeypatch.setattr(llm, "text", lambda prompt, **kw: "# Applicant profile\n\n## Identity & contact\n\n- TODO: everything\n")

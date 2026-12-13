@@ -1,3 +1,9 @@
+// A TeX project is an editable input. The file itself is never a submission.
+export function uploadKind(name, purpose = '') {
+  if ((!purpose && /\.docx$/i.test(name)) || ((!purpose || purpose === 'resume_site') && /\.(?:tex|zip)$/i.test(name))) return 'resume_docx'
+  return purpose || 'resume_site'
+}
+
 import { requestId } from './onboarding'
 
 export const materials = ['finished', 'source', 'template', 'example', 'scan', 'reviewed']
