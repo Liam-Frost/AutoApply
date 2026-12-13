@@ -11,6 +11,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
+if sys.platform == "win32":
+    import runpy
+
+    launcher = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts" / "windows_test_desktop.py"))
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_cmdline_main(config):
+        """A test may intentionally foreground a window. Isolate the whole run before collection."""
+        return launcher["isolate"](config.invocation_params.args)
+
+    def pytest_configure(config):
+        # A late conftest import must not bypass isolation.
+        launcher["check_desktop"](os.environ.get("AUTOAPPLY_TEST_DESKTOP", ""))
+
+
 class MemoryKeyring(KeyringBackend):
     priority = 1
 
