@@ -1,4 +1,5 @@
-import { addDays, iso, parseDay } from './calendar'
+import { addDays, at, dayKey, iso, parseDay } from './calendar'
+import { clockOf, dateOf, dateTimeOf } from './i18n/format'
 import { t as T } from './i18n/catalog'
 
 export const ROUND_TYPES = [
@@ -63,6 +64,53 @@ export function roundState(round) {
 }
 export const actionName = (action) => action ? T('recruitment.action.' + action.type) : ''
 export const nextAction = (application) => application.recruitment?.actions[0]
+export function applicationNotices(application) {
+  // Scheduled follow-ups still own their alarms, but no longer ask the user to book a slot.
+  const meetings = activeRounds(application).flatMap(round => round.events || [])
+    .filter(event => event.kind === 'interview' && event.start_at && event.status === 'scheduled')
+    .sort((a, b) => a.start_at.localeCompare(b.start_at))
+  const ids = new Set(meetings.map(event => event.id))
+  return { meetings, cards: application.cards.filter(card => !ids.has(card.id)) }
+}
+export function eventDate(event) {
+  const start = at({ start: event.start_at || event.due_at })
+  if (!Number.isFinite(start.getTime())) return ''
+  if (event.all_day) return T('calendar.allDayOn', { day: dateOf(start) })
+  const end = at({ start: event.end_at })
+  return end > start && end.toDateString() === start.toDateString()
+    ? T('time.dayAt', { day: dateOf(start), time: T('calendar.clockRange', { from: clockOf(start), to: clockOf(end) }) })
+    : dateTimeOf(start)
+}
+export const calendarLink = (event) => ({ path: '/calendar', query: { date: dayKey({ start: event.start_at || event.due_at }), item: 'todo:' + event.id } })
+export const reviewLink = (application, review = null) => ({
+  path: '/applications/' + application.id, hash: '#pipeline',
+  query: { review: review ? String(review.id) : 'first' },
+})
+export function reviewReason(reason) {
+  switch (reason) {
+    case 'confirm_rejection': return T('recruitment.review.confirm')
+    case 'unverified_quote':
+    case 'incomplete_quote': return T('recruitment.review.quote')
+    case 'unclear_scope': return T('recruitment.review.scope')
+    case 'other_decision': return T('recruitment.review.other')
+    case 'decision_conflict': return T('recruitment.review.mixed')
+    case 'ambiguous_application': return T('recruitment.review.application')
+    case 'before_submission':
+    case 'application_conflict':
+    case 'already_rejected': return T('recruitment.review.status')
+    case 'newer_fact': return T('recruitment.review.newer')
+    case 'manual_conflict': return T('recruitment.review.manual')
+    case 'closed_round': return T('recruitment.review.closed')
+    case 'uncertain_chronology': return T('recruitment.review.order')
+    case 'ambiguous_schedule':
+    case 'unidentified_schedule': return T('recruitment.review.session')
+    case 'insufficient_evidence':
+    case 'unknown_cancellation_scope': return T('recruitment.review.evidence')
+    case 'conflicting_identity':
+    case 'conflicting_state': return T('recruitment.review.conflict')
+    default: return T('recruitment.review.round')
+  }
+}
 export const pipelineLink = (application, action = null) => ({
   path: '/applications/' + application.id, hash: '#pipeline',
   query: action?.round_id ? { round: String(action.round_id) } : {},
