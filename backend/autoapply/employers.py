@@ -295,14 +295,20 @@ def read_in_browser(boards: list[dict[str, Any]], terms: list[str], keep: Callab
     for _ in range(3):
         try:
             with browser.open_page(BOARD_PAGES, url=url, operation="scan") as page:
-                return each(page)
+                got = each(page)
         except public.Challenged as err:
             refused = err
             # Shown a check while hidden: its pages open in a window from now on. Shown one in a window too: the
             # boards are read in the other browser from now on (as an application moves when a site refuses one).
             if not browser.needs_window(BOARD_PAGES) and not _other_browser(url):
                 break
-    return [(None, {}, refused) for _ in boards]
+            continue
+        # The page opened, and the service still refused every board from inside it: it refuses this browser, not
+        # the board. The other one is tried, once, and kept if it is the one that is let in.
+        if all(isinstance(err, (public.Resting, public.Refused)) for _, _, err in got) and _other_browser(url):
+            continue
+        return got
+    return [(None, {}, refused) for _ in boards] if refused is not None else got
 
 
 def _other_browser(url: str) -> bool:
@@ -311,9 +317,9 @@ def _other_browser(url: str) -> bool:
 
     if not db.get_setting("browser.nodriver_enabled"):
         return False
-    now = browser_policy.select(BOARD_PAGES, url, "scan").backend
-    other = "nodriver" if now == "playwright" else "playwright"
-    return browser_policy.remember(BOARD_PAGES, other) and browser_policy.select(BOARD_PAGES, url, "scan").backend == other
+    if browser_policy.select(BOARD_PAGES, url, "scan").backend != "playwright":
+        return False                                   # (already in the browser of last resort: nothing to move to)
+    return browser_policy.remember(BOARD_PAGES, "nodriver") and browser_policy.select(BOARD_PAGES, url, "scan").backend == "nodriver"
 
 
 def priority_names() -> set[str]:

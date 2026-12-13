@@ -215,3 +215,38 @@ def test_boards_refused_in_one_browser_are_read_in_the_other(app_env, monkeypatc
     opened.clear()
     employers.read_in_browser([board], ["intern"], lambda *a: True)
     assert opened == ["nodriver"]                                       # remembered: no refused try first
+
+
+def test_boards_refused_from_inside_the_page_are_read_in_the_other_browser(app_env, monkeypatch):
+    """The page opens, the service answers 429 to its requests: that browser is refused; the other reads the boards."""
+    import time
+    from contextlib import contextmanager
+
+    from autoapply import browser, browser_policy, db, employers
+    from autoapply.sources import public
+
+    db.set_setting("browser.nodriver_enabled", True)
+    opened = []
+
+    @contextmanager
+    def open_page(tenant, **kw):
+        opened.append(browser_policy.select(tenant, kw.get("url", ""), kw.get("operation", "apply")).backend)
+        yield object()
+
+    def rows(page, host, tenant, site, **kw):
+        if opened[-1] == "playwright":
+            raise public.Resting("myworkdayjobs.com", time.monotonic() + 1800)
+        return iter([])
+
+    monkeypatch.setattr(browser, "open_page", open_page)
+    monkeypatch.setattr(public, "workday_in_page", rows)
+    boards = [{"id": f"e{i}", "name": f"Demo {i}", "kind": "workday",
+               "ref": {"host": f"demo{i}.wd1.myworkdayjobs.com", "tenant": f"demo{i}", "site": "External", "search": ""}} for i in (1, 2)]
+    got = employers.read_in_browser(boards, ["intern"], lambda *a: True)
+    assert opened == ["playwright", "nodriver"]
+    assert [err for _, _, err in got] == [None, None]
+    opened.clear()
+    monkeypatch.setattr(public, "workday_in_page", lambda *a, **kw: (_ for _ in ()).throw(public.Resting("myworkdayjobs.com", time.monotonic() + 1800)))
+    got = employers.read_in_browser(boards, ["intern"], lambda *a: True)
+    assert opened == ["nodriver"]                       # refused there too: said so, no moving back and forth
+    assert all(isinstance(err, public.Resting) for _, _, err in got)
