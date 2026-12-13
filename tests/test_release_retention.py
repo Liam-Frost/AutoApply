@@ -32,7 +32,7 @@ def _copy(rel: Path, name: str, age: int, *, usable: bool = True) -> Path:
     if usable:
         (d / "frontend" / "dist").mkdir(parents=True)
         (d / "frontend" / "dist" / "index.html").write_text("<html></html>", encoding="utf-8")
-    at = 1_800_000_000 - age * 86400
+    at = 1_700_000_000 - age * 86400
     os.utime(d, (at, at))
     return d
 
@@ -178,6 +178,22 @@ def test_a_folder_the_tray_could_not_start_does_not_count(releases, monkeypatch)
     monkeypatch.setattr(config, "ROOT", releases / "2026-12-03-running")
     updates.after_start()
     assert _names(releases) == {"2026-12-01-a", "2026-12-03-running"}      # (in use: kept whatever its state)
+
+
+def test_a_copy_still_being_built_is_left_alone(releases, monkeypatch):
+    from autoapply import config, db, updates
+
+    _ten(releases)
+    building = _copy(releases, "2026-12-13-local-run-being-built", age=0)
+    os.utime(building, None)                            # (written to just now: the staging script is still at it)
+    monkeypatch.setattr(config, "ROOT", releases / DATED[0])
+    db.set_setting(updates.STATE, {"previous": DATED[1], "staged": DATED[2]})      # (three in use: no place left)
+    updates.after_start()
+    assert _names(releases) == {*DATED[:3], building.name}
+    at = updates.time.time() - updates.FRESH - 60       # (an hour on, and still named nowhere: one more old copy)
+    os.utime(building, (at, at))
+    updates.after_start()
+    assert _names(releases) == set(DATED[:3])
 
 
 def test_a_marker_that_cannot_be_read_clears_nothing(releases):

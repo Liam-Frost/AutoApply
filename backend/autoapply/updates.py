@@ -25,6 +25,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 import zipfile
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -450,6 +451,7 @@ def after_start() -> None:
 
 
 KEEP = 3          # copies of the program kept in data/releases (more when more than that are in use)
+FRESH = 3600      # seconds a copy is left alone after its folder was last written to: it may still be being built
 
 
 def _usable(d: Path) -> bool:
@@ -477,7 +479,9 @@ def _sweep(used: set[str] | None) -> None:
     """Keep at most KEEP copies in data/releases, whatever they are named (a version, or the date of a build staged by
     hand). A copy in use (``used``: _in_use()) is never removed, even when more than KEEP are; the rest of the KEEP are the newest by the
     folder's modification time. A folder the tray could not start (a copy half removed at an earlier start) does not
-    count and goes too. Only real folders directly in data/releases; not in a container."""
+    count and goes too. A copy written to within the last hour stays whatever the count: scripts/stage_local_release.py
+    builds in place and names its folder in a marker only when it is done. Only real folders directly in
+    data/releases; not in a container."""
     rel = config.DATA / "releases"
     if kind() == "container" or not rel.is_dir():
         return
@@ -504,7 +508,8 @@ def _sweep(used: set[str] | None) -> None:
     if kept > KEEP:
         log.info("%d release copies are in use: all of them are kept", kept)
     spare.sort(reverse=True)
-    for d in broken + [d for _, _, d in spare[max(0, KEEP - kept):]]:
+    recent = time.time() - FRESH
+    for d in broken + [d for at, _, d in spare[max(0, KEEP - kept):] if at < recent]:
         try:
             # First the file a switch and a way back look for: a copy that cannot be removed whole (a file of it is
             # open) is then not one to start, and the next start removes what is left.

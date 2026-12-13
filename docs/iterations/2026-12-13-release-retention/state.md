@@ -14,10 +14,11 @@ prs: [197]                # 本轮迭代开过的 PR 编号
 - Contract 范围第 1 至 8 条都已实现，改动都在改动清单之内：
   - `backend/autoapply/updates.py`：`after_start()` 末尾改为调用 `_sweep()`。规则是在用的全留，其余按目录修改时间从新到旧补足三份；容器里不运行；只处理 `data/releases` 下真实的直接子目录。
   - `scripts/stage_local_release.py`：uv 缓存放在 `data/uv-cache`，要求硬链接，装完打印检查结果；先复制 `frontend/dist`。
-  - `tests/test_release_retention.py`：21 项，全部在 pytest 临时目录里用合成目录做。
+  - `tests/test_release_retention.py`：22 项，全部在 pytest 临时目录里用合成目录做。
   - 发布片段 `changes/fragments/2026-12-13-release-copies-keep-three-5cdf.md`。
 - 执行时发现，工作区里 `updates.py` 和 `launcher.py` 的“其他迭代的未提交改动”已经随 #195 合进 `origin/master`（136a3b0）。本地 `master` 停在 c502285，落后于远端。本轮的提交以 `origin/master` 为基。
-- 过程中的五条 B 档决定记在 `docs/iterations/2026-12-13-file-management/decisions.md`，编号以 `D-20261213-rr-` 开头，都还没有经负责人看过。
+- PR 197 上 Codex 的评审意见（P2）属实并已修复：在用的副本占满三份时，服务在本地构建期间启动会删掉正在构建的目录，因为脚本装完依赖才写 `next-release`。现在目录在最近一小时内被写入过的副本不清理（`updates.FRESH`），加了一条测试。改完后 AC-1、AC-2 加 `tests/test_clock.py` 共 66 项通过；全量没有重跑。
+- 过程中的六条 B 档决定记在 `docs/iterations/2026-12-13-file-management/decisions.md`，编号以 `D-20261213-rr-` 开头，都还没有经负责人看过。
   这份文件不在 PR 197 里：第一次提交带上了它，CI 的“Workflow documents”检查因此失败（那一轮有五条已生效的 C 档决定还缺负责人写的 `why`，决策简报和 `state.md` 也没有提交）。第二个提交把它从 PR 里拿掉，文件仍在工作区，随 `2026-12-13-file-management` 那一轮交付。五条决定的内容抄在 PR 描述里。
 - Q2 的本机验证：在开发检出的 `data/tmp` 下用同盘缓存和硬链接方式试装两个小包，45 个包文件里 43 个链接数大于 1，另外 2 个是环境自带的文件。说明 D 盘上硬链接生效。真实的本地构建没有做。
 
