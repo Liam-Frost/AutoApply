@@ -58,8 +58,11 @@ def what_i_apply_to() -> list[dict[str, str]]:
             out.append(_line("filter", T("server.rules.onlyPostingsFromThe", p0=int(r['max_age_days'])), FILTERS, T("server.rules.aPostingWithoutA")))
         if not any((r.get("groups"), r["title_any"], r["title_role_any"], r["title_none"], r["countries"], int(r["max_age_days"] or 0) > 0)):
             out.append(_line("filter", T("server.rules.theHardConditionsBefore2"), FILTERS))
-        if r.get("exempt_sources"):
+        exempt = r.get("exempt_sources") or []
+        if "pdportal" in exempt and (st.get("persona") or {}).get("portal") == "ubc":
             out.append(_line("filter", T("server.rules.theSchoolPortalAnd"), FILTERS))
+        elif "manual" in exempt:
+            out.append(_line("filter", T("server.rules.manualOnly"), FILTERS))
     fields = sorted(intake.my_fields())
     given = bool([x for x in (st["intake.programs"] or []) if str(x).strip()])
     if fields:
@@ -83,7 +86,7 @@ def what_i_apply_to() -> list[dict[str, str]]:
     watched = [e for e in employers.listing() if e.get("enabled", True)]
     # (whole sentences, not pieces put together: each of them is a text of the interface, and is translated as one)
     out.append(_line("source", T("server.rules.employerSWatchedOf", p0=len(watched), p1=len(prio)) if prio else T("server.rules.employerSWatched", p0=len(watched)), "/jobs/sources"))
-    if st["sources.pdportal"]:
+    if st["sources.pdportal"] and (st.get("persona") or {}).get("portal") == "ubc":
         out.append(_line("source", T("server.rules.theSchoolPortalIs"), "/jobs/sources"))
     if st["sources.search_terms"]:
         out.append(_line("source", T("server.rules.searchedForOnLarge", p0=_words(st['sources.search_terms'])), "/settings/goals/search"))

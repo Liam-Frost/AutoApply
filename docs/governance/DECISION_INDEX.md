@@ -8,6 +8,7 @@ A derived view of every decision log and ADR. The source column says where the f
 | ID | Date | Tier | Status | By | Reviewed | Decision | Source |
 |---|---|---|---|---|---|---|---|
 | D-20261213-application-supplements | 2026-12-13 | C | active | human | true | 申请缺材料时，用户如何选用或生成文件并交给 Agent 继续准备？ | docs/decisions/log.md |
+| D-20261213-discovery-select | 2026-12-13 | B | active | agent | false | 下拉框与滚动 | docs/iterations/2026-12-13-materials-discovery/decisions.md |
 | D-20261213-interview-cards | 2026-12-13 | B | active | agent | true | 已排期的面试直接显示日程入口 | docs/iterations/2026-12-13-interview-scheduling/decisions.md |
 | D-20261213-interview-contract | 2026-12-13 | D | active | human | true | 确认执行合同 | docs/iterations/2026-12-13-interview-scheduling/decisions.md |
 | D-20261213-interview-evidence | 2026-12-13 | B | active | agent | true | 首次排期要求来信中可核对的时区和最近邀请 | docs/iterations/2026-12-13-interview-scheduling/decisions.md |
@@ -23,6 +24,7 @@ A derived view of every decision log and ADR. The source column says where the f
 | D-20261213-outcome-replay | 2026-12-13 | B | active | agent | false | 先核对全组选项再逐封提交 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
 | D-20261213-outcome-review | 2026-12-13 | B | active | agent | false | 预演、复核与撤销均检查当前记录 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
 | D-20261213-outcome-revision | 2026-12-13 | B | active | agent | false | 复核令牌保护已显示的决定 | docs/iterations/2026-12-13-mail-outcomes/decisions.md |
+| D-20261213-project-layout | 2026-12-13 | B | active | agent | false | 工程入口与资料提取 | docs/iterations/2026-12-13-materials-discovery/decisions.md |
 | D-20261213-rejection-scope | 2026-12-13 | C | active | human | true | 如何区分申请被拒、单轮未通过与其他招聘结果 | docs/decisions/log.md |
 | D-20261213-remind-interval | 2026-12-13 | B | active | human | true | 验证恢复的稍后提醒可配置 | docs/decisions/log.md |
 | D-20261213-rr-empty-folder-not-graced | 2026-12-13 | B | active | agent | true | “最近一小时内写入过的不清理”用到没有 index.html 的目录时，空目录除外：空目录仍然立即删除 | docs/iterations/2026-12-13-release-retention/decisions.md |
@@ -40,6 +42,9 @@ A derived view of every decision log and ADR. The source column says where the f
 | D-20261213-rr-tie-break-by-name | 2026-12-13 | B | active | agent | true | 两份副本修改时间相同时，按目录名倒序决定去留 | docs/iterations/2026-12-13-release-retention/decisions.md |
 | D-20261213-rr-unreadable-marker | 2026-12-13 | B | active | agent | true | 托盘标记文件存在但读不出来时，这次启动不清理任何版本副本 | docs/iterations/2026-12-13-release-retention/decisions.md |
 | D-20261213-rr-unusable-not-counted | 2026-12-13 | B | active | agent | true | 版本副本清理：没有 frontend/dist/index.html 的目录不占三份的名额，不在用就删；删一份副本时先删这个文件再删目录 | docs/iterations/2026-12-13-release-retention/decisions.md |
+| D-20261213-school-history | 2026-12-13 | B | active | agent | false | 偏好写入和学校历史 | docs/iterations/2026-12-13-materials-discovery/decisions.md |
+| D-20261213-school-surfaces | 2026-12-13 | C | active | human | true | 规则摘要与学校历史展示 | docs/iterations/2026-12-13-materials-discovery/decisions.md |
+| D-20261213-school-visibility | 2026-12-13 | B | active | agent | false | 校园功能可见性 | docs/iterations/2026-12-13-materials-discovery/decisions.md |
 | D-20261213-supplement-preparation | 2026-12-13 | B | active | agent | false | 补件生成与交接如何保留版本？ | docs/iterations/2026-12-13-application-supplements/decisions.md |
 | D-20261213-supplement-sources | 2026-12-13 | B | active | agent | false | 如何限定生成、选件和识别？ | docs/iterations/2026-12-13-application-supplements/decisions.md |
 | D-20261213-supplement-state | 2026-12-13 | B | active | agent | false | 如何判断交接中断和恢复？ | docs/iterations/2026-12-13-application-supplements/decisions.md |

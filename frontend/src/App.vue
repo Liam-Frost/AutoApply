@@ -1,7 +1,7 @@
 <script setup>
 import { t as T } from './i18n/catalog'
 import { computed, nextTick, onMounted, onUnmounted, provide, reactive, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { hold } from './focus'
 import { clock } from './data'
 import { api, auth } from './api'
@@ -12,7 +12,7 @@ import BrandLogo from './components/BrandLogo.vue'
 import RemoteBanner from './components/RemoteBanner.vue'
 import { LANGS, lang, setLang } from './i18n'
 import { isBeta } from './i18n/catalog'
-import { dialog, dismissToast, persona, session, setTheme, theme, toasts } from './ui'
+import { dialog, dismissToast, loadPersona, persona, session, setTheme, theme, toasts } from './ui'
 import LoginView from './views/LoginView.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import TipLayer from './components/TipLayer.vue'
@@ -28,6 +28,7 @@ const link = reactive({ at: null, down: false })
 
 // --- the navigation on a narrow screen -------------------------------------------------------------------------------
 const route = useRoute()
+const router = useRouter()
 const NAMES = [['/home', T('app.overview')], ['/todos', T('app.needsYou')], ['/jobs/sources', T('app.sourcesAndWatchedEmployers')], ['/jobs', T('app.postings')], ['/applications', T('app.applications')], ['/preparation', T('app.preparation')], ['/profile', T('app.profile')],
   ['/files', T('app.files')], ['/contacts', T('app.contactsReferrals')], ['/accounts', T('app.siteAccounts')], ['/analytics', T('app.analytics')], ['/runs', T('app.activity')], ['/settings', T('app.settings')], ['/about', T('about.nav')], ['/welcome', T('app.setupGuide')], ['/remote', T('app.remoteWindow')]]
 const pageName = computed(() => (NAMES.find(([p]) => route.path === p || route.path.startsWith(p + '/')) || ['', ''])[1])
@@ -46,6 +47,11 @@ async function whoAmI() {
     const st = await api.get('/auth/state')
     Object.assign(session, { in: !st.required || st.signed_in, setup: st.required && st.setup, canSetup: st.can_setup, user: st.user, locked: st.locked })
   } catch (e) { if (e.status === 404) session.in = true }      // a server from before the login existed (the page was rebuilt first): no door; otherwise it is restarting - keep what is shown
+  // The initial route guard may run before the authentication check finishes.
+  if (session.in && !persona.loaded) {
+    await loadPersona()
+    if (!persona.done && route.path !== '/welcome' && !route.path.startsWith('/remote/')) await router.replace('/welcome')
+  }
   session.ready = true
 }
 auth.onLogin = () => { if (session.in) { session.in = false; whoAmI() } }      // the server said "sign in first": the login expired or was ended elsewhere

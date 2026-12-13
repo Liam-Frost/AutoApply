@@ -22,6 +22,7 @@ const alternative = (g, key) => props.proposal?.groups.find(row => row.id === g.
 <template>
   <div v-if="select" class="field">
     <b>{{ $t('onboardingFields.choose') }}</b>
+    <p class="hint">{{ $t('discovery.fields') }}</p>
     <div class="row">
       <label v-for="f in fields" :key="f.key" class="set-check">
         <input type="checkbox" :value="f.key" :checked="!!selected(f.key)" @change="toggle(f)" /> {{ f.name }}

@@ -251,7 +251,7 @@ def applications(w: Window, bucket: str = "") -> dict[str, Any]:
             progressed, decided, heard = got["progressed"], got["decided"], got["heard"]
             apps.append({
                 "status": outcome_status, "lifecycle": life, "score": j.score, "direction": j.direction if directions.valid(j.direction) else T("server.analytics.unlabeled"),
-                "channel": "UBC PD Portal" if (j.ats == "pdportal" or j.channel == "PD Portal") else (humanize.ats_name(j.ats) if j.ats and j.ats != "generic" else T("server.analytics.employerWebsite")),
+                "channel": humanize.ats_name("pdportal") if (j.ats == "pdportal" or j.channel == "PD Portal") else (humanize.ats_name(j.ats) if j.ats and j.ats != "generic" else T("server.analytics.employerWebsite")),
                 "auto": bool(a.auto_approved), "wait": (decisions[0] - sub_at).days if decisions else None,
                 "lead": (sub_at - _naive(j.first_seen)).days if j.first_seen else None, "month": _local(sub_at).strftime("%Y-%m"), "at": sub_at,
                 "progressed": progressed, "decided": decided, "heard": heard, "offer": outcome_status == "offer" or a.status == "offer" or "offer" in been[a.id]})

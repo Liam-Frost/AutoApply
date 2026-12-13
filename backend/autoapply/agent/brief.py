@@ -213,7 +213,10 @@ def applicant_on_file(channel: str = "", *, job_id=None, input_id=None, include_
         rows = list(s.query(Document).filter(Document.active == 1, Document.job_id.is_(None), Document.kind.in_(tuple(kinds))).order_by(Document.id.desc()))
         if chosen:
             rows = [s.get(Document, did) for did in chosen] + [d for d in rows if d.id not in chosen]
+        school = scope == "portal" or (db.get_setting("persona") or {}).get("portal") == "ubc"
         for d in rows:
+            if not school and d.kind in {"resume_portal", "summary_sheet"}:
+                continue
             resume = d.kind.startswith("resume") or d.kind == "tailored_resume"
             if job and resume and d.id not in chosen:
                 continue
