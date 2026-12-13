@@ -15,6 +15,7 @@ import Icon from '../components/Icon.vue'
 import IconButton from '../components/IconButton.vue'
 import Menu from '../components/Menu.vue'
 import PageHead from '../components/PageHead.vue'
+import SupplementPanel from '../components/SupplementPanel.vue'
 import RecordPanel from '../components/RecordPanel.vue'
 import SectionHead from '../components/SectionHead.vue'
 import Status from '../components/Status.vue'
@@ -86,6 +87,7 @@ const tab = ref('')
 const firstTab = () => {
   const h = (route.hash || '').slice(1)
   if (TABS.includes(h)) return h
+  if (hasRequests.value) return 'materials'
   if (d.value && ['pending', 'approved'].includes(d.value.review_status)) return 'record'
   if (a.value && (a.value.running_task || a.value.run_expected)) return 'agent'
   return 'record'
@@ -125,7 +127,9 @@ async function discard() {
 }
 function answer() { openTab('record') }
 
+const hasRequests = computed(() => notOut.value && ['waiting', 'queued'].includes(a.value?.supplements))
 const ACTIONS = {
+  supply: { label: () => T(a.value.supplements === 'queued' ? 'supplement.track' : 'supplement.title'), when: () => hasRequests.value, run: () => openTab('materials') },
   approve: { label: () => (d.value && d.value.policy === 'hand_over' ? T('application.do.approveHandOver') : T('application.do.approve')), when: () => pending.value,
     disabled: () => (d.value.unresolved.length ? T('application.answerFirst') : d.value.can_act ? '' : reviewReason(d.value.reasons?.[0])), run: () => actOnRecord(d.value, 'approve', T('application.approved')) },
   rework: { label: () => T('application.do.rework'), when: () => pending.value, run: () => actOnRecord(d.value, 'reanswer', T('application.reworkStarted'), { input_id: inputId.value }) },
@@ -153,6 +157,7 @@ const ACTIONS = {
 const mainKeys = computed(() => {
   const x = a.value
   if (!x) return []
+  if (hasRequests.value) return ['supply']
   if (x.recovery) {
     if (x.unknown) return ['check_mail', 'mark_submitted']
     if (pending.value && !d.value.locked && ['paused', 'ready', 'unavailable', 'reminder', 'network', 'cooldown', 'resume'].includes(x.recovery.phase)) {
@@ -179,7 +184,7 @@ const mainKeys = computed(() => {
 const LAST = ['withdraw', 'discard']
 const menuItems = computed(() => {
   if (!a.value) return []
-  const keys = Object.keys(ACTIONS).filter((k) => (!a.value.recovery || ['stop','note','withdraw','open_job','archive'].includes(k)) && ACTIONS[k].when() && !mainKeys.value.includes(k))
+  const keys = Object.keys(ACTIONS).filter((k) => (!hasRequests.value || !['approve', 'rework', 'execute', 'rerun', 'answer'].includes(k)) && (!a.value.recovery || ['stop','note','withdraw','open_job','archive'].includes(k)) && ACTIONS[k].when() && !mainKeys.value.includes(k))
   const item = (k) => ({ id: k, label: ACTIONS[k].label(), disabled: !!(ACTIONS[k].disabled && ACTIONS[k].disabled()), danger: LAST.includes(k) })
   const calm = keys.filter((k) => !LAST.includes(k)), last = keys.filter((k) => LAST.includes(k))
   return [...calm.map(item), ...(calm.length && last.length ? [{ divider: true }] : []), ...last.map(item)]
@@ -345,7 +350,7 @@ onMounted(async () => { await load(); tab.value = firstTab() })
     </div>
 
     <section v-if="tab === 'record'" id="record">
-      <RecordPanel v-if="d" :d="d" :input-id="inputId" @update="d = $event; if (a.recovery) load()" @reload="load" />
+      <RecordPanel v-if="d" :d="d" :application-id="a.id" :supplements="hasRequests" :input-id="inputId" @update="d = $event; if (a.recovery) load()" @reload="load" />
       <AppPrepBlock :key="a.id" :application-id="a.id" :offer="!!a.sent && !a.recruitment?.rounds.length" :has-rounds="!!a.recruitment?.rounds.length" />
       <details v-if="a.timeline.length" class="card">
         <summary>{{ $t('application.tab.timeline') }}</summary>
@@ -357,12 +362,14 @@ onMounted(async () => { await load(); tab.value = firstTab() })
 
     <RecruitmentPipeline v-else-if="tab === 'pipeline'" :application="a" @changed="load" @open-mail="showMail" />
     <section v-else-if="tab === 'agent'">
+      <RouterLink v-if="a.supplements" class="btn" :to="'/applications/' + a.id + '#materials'">{{ $t('supplement.track') }}</RouterLink>
       <AgentJournal :journal="a.journal || []" :spent="a.spent" :running-task="a.running_task || 0" :expected="!!a.run_expected" :application-id="a.id" :note="$t('application.journalNote')" @refresh="load" />
       <div v-if="!(a.journal || []).length && !a.running_task" class="card muted">{{ a.run_expected ? $t('application.agentQueued') : $t('application.agentNothing') }}</div>
     </section>
 
     <section v-else-if="tab === 'materials'" class="cols">
       <div>
+        <SupplementPanel v-if="a.supplements || (notOut && d)" :key="a.id" :aid="a.id" :input-id="inputId" @changed="load" />
         <div class="card">
           <MaterialPlan v-if="notOut" :key="a.id" :job="a.job" :application-id="a.id" @selected="inputId = $event" />
           <SectionHead :title="$t('application.materials')"><router-link v-if="a.materials.length" to="/files" class="btn sm ghost">{{ $t('application.inFiles') }}</router-link></SectionHead>

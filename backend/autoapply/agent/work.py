@@ -334,6 +334,21 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
             material_inputs.check_task(s)
             if input_id:
                 material_plans.require_input(s, job, input_id)
+        from .. import supplements
+        try:
+            sheet = s.get(supplements.SupplementSheet, app.id)
+            restarting = sheet and sheet.phase == "returned" and mode != "verify"
+            selected = [] if restarting else supplements.runtime(s, app, task_id, mode)
+        except delivery_review.Conflict as exc:
+            return {"skipped": exc.reason}
+        needs = supplements.posting_items(job) if not draft and mode != "verify" else []
+        if restarting:
+            needs = [{k: v for k, v in item.items() if k not in
+                      ("choice", "skip", "url", "preview", "building", "recipe", "evidence", "anchor")}
+                     for item in sheet.items]
+            supplements.update(sheet, needs, "waiting", "check")
+        elif all(i["level"] == "optional" for i in needs):
+            needs = []
         if not recovery.claim(s, app, task, mode):
             return {"skipped": "recovery is not due or has been superseded"}
         ctx = recovery.current.get()
@@ -360,8 +375,12 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
         return {"status": UNKNOWN}
     from .. import tasks
 
+    instructions_on_file = _instructions(folder, instructions)
+    if needs and not ctx["prior"]:
+        result = run.Result(outcome="ready", record={"supplements": needs, "mode": "prepare"})
+        return settle(app_id, job_id, title, site, "prepare", result, folder, task_payload=task_payload)
     heard = run.said_so_far(folder)      # (counted before their words are read for the brief: one said in between is heard twice, never missed)
-    for n, said in enumerate(_instructions(folder, instructions), 1):
+    for n, said in enumerate(instructions_on_file, 1):
         answers[f"(what the applicant said about this application, {n})"] = said
 
     if tasks.running_by_hand():      # the applicant asked for it: what counted "the same place again" starts anew
@@ -397,6 +416,9 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
             for name, (path, note) in run.made_files(folder, applicant.files).items():
                 applicant.files.setdefault(name, path)
                 applicant.file_notes.setdefault(name, note)
+    if selected:
+        with db.session() as session:
+            supplements.supply(session, session.get(Application, app_id), selected, applicant, answers)
     checkpoint = None
     if task_id is not None:
         with db.session() as session:
@@ -419,7 +441,7 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
 
         oid = outbox.compose(app_id, kind="application", to=to, cc=cc, subject=subject, body=body, attachments=[{"name": n, "path": p} for n, p in files.items()],
                              title=T("server.agent.work.theEMailIs", p0=title))
-        if mode not in ("auto", "send"):
+        if selected or mode not in ("auto", "send"):
             return {"id": oid, "sent": False, "why": "this run prepares and does not send"}
         if (outbox.policy() != "auto" or not consents.still_valid(task_payload, "mail")
                 or not consents.still_valid(task_payload, "web")):
@@ -456,6 +478,8 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
             if not active or lifecycle.closed_to_work(active) or material_plans.job_revision(active.job) != job_revision:
                 raise delivery_review.Conflict("posting_changed")
             material_inputs.check_task(session)
+            if selected:
+                supplements.runtime(session, active, task_id, mode)
             if attempt_id:
                 delivery_review.verify_attempt(session, attempt_id)
             elif approved:
@@ -880,6 +904,10 @@ def keep_record(app_id: int, record: dict[str, Any], files: dict[str, str], url:
             d.schema = {**d.schema, "review_required": True}
         s.add(d)
         if status:
+            from .. import supplements
+            status = supplements.outcome(s, app, record, status, mats)
+            if supplements.pending(s, app.id):
+                d.schema = {**d.schema, "review_required": True}
             lifecycle.move(app, status, source="run")
             app.last_event = reason
         s.flush()
@@ -970,7 +998,7 @@ def settle(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
         raise NeedsHuman(why, kind="mailbox", waits_for="config:gmail")
     if result.outcome == "material_pending":
         return {"status": "waiting_material", "material_task": int(rec["material_task"])}
-    if mode == "send" and result.outcome in ("ready", "needs_you") and not rec.get("asked") and not result.need:
+    if mode == "send" and result.outcome in ("ready", "needs_you") and not rec.get("asked") and not rec.get("supplements") and not result.need:
         # A model stopping for permission cannot mint a new draft from an already approved one.
         with db.session() as session:
             session.execute(text("BEGIN IMMEDIATE"))
@@ -1011,6 +1039,14 @@ def settle(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
         open_n = len(rec.get("asked") or [])
         draft_id = keep_record(app_id, rec, files, rec.get("url") or "", status="needs_input" if open_n else "draft_ready")
         notify.close_todos("answer", f"draft:{draft_id}")
+        from .. import supplements
+        with db.session() as s:
+            sheet = supplements.pending(s, app_id)
+            names = ", ".join(i["label"] for i in sheet.items) if sheet else ""
+        if names:
+            notify.add_todo("answer", title, body=T("server.supplements.required", names=names), ref=f"draft:{draft_id}",
+                            payload={"draft_id": draft_id, "application_id": app_id, "supplements": True, "questions": open_n})
+            return {"status": "needs_input", "draft_id": draft_id}
         if open_n:
             qs = "\n".join("· " + str(q["question"])[:120] for q in (rec.get("asked") or [])[:6])
             notify.add_todo("answer", title, body=T("server.agent.work.questionSNeedYour", p0=open_n, p1=qs), ref=f"draft:{draft_id}", payload={"draft_id": draft_id})

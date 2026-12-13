@@ -236,7 +236,9 @@ def context(s: Any, *, dates: bool = True) -> dict[str, Any]:
             nxt = {}
     from . import clock
 
-    return {"cards": cards, "work": work, "drafts": drafts, "next": nxt, "recruitment": recruitment.context(s), "at": clock.now(), "zone": clock.zone_name()}
+    from .models import SupplementSheet
+    supplements = dict(s.query(SupplementSheet.application_id, SupplementSheet.phase).filter(SupplementSheet.phase != "returned").all())
+    return {"supplements": supplements, "cards": cards, "work": work, "drafts": drafts, "next": nxt, "recruitment": recruitment.context(s), "at": clock.now(), "zone": clock.zone_name()}
 
 
 def _iso(d: datetime | None) -> str | None:
@@ -269,7 +271,11 @@ def _row(a: Application, ctx: dict[str, Any] | None = None) -> dict[str, Any]:
     # (the company as it is shown everywhere else: without the fields of the posting some sources glue to it)
     from . import material_plans
 
-    return {"id": a.id, "job_id": j.id, "material_revision": material_plans.job_revision(j), "company": company_name(j.company), "title": j.title, "location": j.location, "apply_url": j.apply_url,
+    phase = ctx.get("supplements", {}).get(a.id, "")
+    if phase == "waiting" and a.status == "needs_input":
+        st = {**st, "stage_label": T("server.supplements.title")}
+        todo, why = "", ""
+    return {"supplements": phase, "id": a.id, "job_id": j.id, "material_revision": material_plans.job_revision(j), "company": company_name(j.company), "title": j.title, "location": j.location, "apply_url": j.apply_url,
             "status": a.status, "status_label": humanize.APP_STATUS.get(a.status, a.status), **st,
             "lifecycle": lifecycle_status, "lifecycle_reason": a.recruitment_end_reason,
             "automation_status": None if a.status in SENT or a.status in ENDED else a.status,
@@ -553,6 +559,10 @@ def detail(application_id: int) -> dict[str, Any] | None:
                 continue
             line.append({"at": _iso(m.received_at), "kind": "mail", "label": messages.mail_label(m.category, m.event or "new")[1], "subject": m.subject, "message_id": m.message_id,
                          "category": m.category or "other", "event": m.event or "new", "summary": m.summary or "", "sender": m.sender or ""})
+        from .models import SupplementSheet
+        if sheet := s.get(SupplementSheet, a.id):
+            for event in sheet.events:
+                line.append({"at": event["at"], "kind": "supplement", "what": T(f"server.supplements.{event['action']}")})
         out["timeline"] = sorted(line, key=lambda x: x["at"] or "", reverse=True)
         refs = {f"application:{a.id}", f"job:{j.id}", *(f"draft:{d.id}" for d in drafts)}
         draft_ids = {d.id for d in drafts}

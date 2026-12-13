@@ -31,12 +31,12 @@ const c = computed(() => ov.value.stage_counts || {})
 const n = (...keys) => keys.reduce((a, k) => a + (c.value[k] || 0), 0)
 const TODO_TITLE = { takeover: T('home.signIn'), login: T('home.signIn'), captcha: T('home.completeTheCaptcha'), answer: T('home.answerQuestions'), submit: T('home.reviewAndSubmit'), failed: T('home.submissionFailed'), config: T('home.settings'), mail_unmatched: T('home.emailDidntMatchA'), driver_patch: T('home.autoFixLog'), driver: T('home.selfCheck') }
 const todoText = (t) => (t.site ? `${TODO_TITLE[t.kind] || ''} ${t.site.name}` : t.title)
-const pending = computed(() => drafts.value.filter((x) => x.review_status === 'pending'))
+const pending = computed(() => drafts.value.filter((x) => x.review_status === 'pending' && !['waiting', 'queued'].includes(x.supplements)))
 
 // ── the four lists, as rows of a table each: what it is, and one date
 // What waits for the applicant: to-dos first, then the records that wait for approval.
 const needs = computed(() => [
-  ...todos.value.slice(0, 4).map((t) => ({ key: 't' + t.id, icon: 'bell', tone: 'warn', primary: todoText(t), secondary: (t.explained && t.explained.message) || '', to: '/todos', when: fmtTime(t.created_at), what: '' })),
+  ...todos.value.slice(0, 4).map((t) => ({ key: 't' + t.id, icon: 'bell', tone: 'warn', primary: todoText(t), secondary: t.payload?.supplements ? T('supplement.title') : (t.explained && t.explained.message) || '', to: t.payload?.supplements ? '/applications/' + t.payload.application_id + '#materials' : '/todos', when: fmtTime(t.created_at), what: '' })),
   ...pending.value.slice(0, 4).map((d) => ({ key: 'd' + d.id, icon: 'draft', tone: 'info', primary: d.company, secondary: d.title, to: '/drafts/' + d.id, when: shortDayText(d.deadline), what: d.unresolved ? T('home.questionsNeedYourAnswer', { n: d.unresolved }, d.unresolved) : T('home.draftReadyForYour') })),
 ])
 const NEED_COLS = [{ id: 'what', header: T('home.col.item'), min: 160, flex: 3 }, { id: 'state', header: T('home.col.state'), min: 120, max: 220, flex: 2, priority: 1 }, { id: 'when', header: T('home.col.date'), width: 128, align: 'end' }]

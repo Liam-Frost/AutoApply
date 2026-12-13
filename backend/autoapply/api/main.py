@@ -33,6 +33,7 @@ mimetypes.add_type("text/javascript", ".mjs")
 mimetypes.add_type("text/javascript", ".js")
 
 from .. import consents, delivery_review, material_inputs, material_versions, material_plans, net, persona, prompts
+from . import supplements as supplements_api
 from . import onboarding_preview, material_plans as plans_api
 from .. import auth, config, context, db, discover, drafts, handlers, humanize, knowledge, lifecycle, llm, mail, mail_cases, messages, notify, secrets, stages, tasks
 from ..models import Contact
@@ -293,6 +294,7 @@ app = FastAPI(title="AutoApply", lifespan=lifespan, default_response_class=_Said
 
 app.include_router(onboarding_preview.router)
 app.include_router(plans_api.router)
+app.include_router(supplements_api.router)
 
 
 @app.exception_handler(delivery_review.Conflict)
@@ -889,12 +891,14 @@ def list_drafts(all: bool = False) -> list[dict[str, Any]]:  # noqa: A002
 
             q = q.filter(or_(Draft.review_status == "pending",
                              and_(Draft.review_status == "approved", Application.status.in_(("approved", "executing", "ready_to_submit", UNKNOWN, "failed", "needs_human")))))
+        from ..models import SupplementSheet
+        phases = dict(s.query(SupplementSheet.application_id, SupplementSheet.phase).all())
         out = []
         for d in q.order_by(Job.deadline, Job.score.desc()).all():
             j = d.application.job
             out.append({"id": d.id, "version": d.version, "review_status": d.review_status, "app_status": d.application.status,
                         "company": j.company, "title": j.title, "score": j.score, "deadline": j.deadline, "ats": j.ats, "ats_label": humanize.ats_name(j.ats),
-                        "unresolved": len(d.unresolved)})
+                        "unresolved": len(d.unresolved), "supplements": phases.get(d.application_id, "")})
         return out
 
 
@@ -1479,6 +1483,12 @@ def list_todos(status: str = "open") -> list[dict[str, Any]]:
                 j = s.get(Job, int(p.get("job_id") or r["ref"][4:]))
             elif p.get("draft_id") and (d := s.get(Draft, int(p["draft_id"]))) is not None:
                 j = d.application.job
+                if r["kind"] == "answer" and d.review_status == "pending" and not p.get("supplements"):
+                    from .. import supplements
+                    # Offer a conversion without changing any saved answer on read.
+                    candidates = [u for u in d.unresolved if not u.get("pdf") and supplements.classify(u["label"]) != "other"]
+                    if candidates:
+                        r["payload"] = {**p, "document_question": candidates[0]["id"]}
             elif p.get("application_id") and (a := s.get(Application, int(p["application_id"]))) is not None:
                 j = a.job
             elif p.get("job_url"):

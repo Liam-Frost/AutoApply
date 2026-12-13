@@ -368,6 +368,25 @@ class Hands:
             check(file)
         path = self.files[file]
         at = self._at(ref, selector)
+        targets = getattr(self, "supplement_targets", {})
+        if targets:
+            import hashlib
+            from .. import supplements
+
+            label, control, duplicates = self.page.evaluate("""() => {
+                const e = window.__aaAt;
+                const name = node => node.labels?.[0]?.innerText || node.getAttribute('aria-label') || node.innerText || '';
+                const count = [...e.ownerDocument.querySelectorAll('input[type=file]')].filter(n => name(n) === name(e)).length;
+                return [name(e), e.id || e.name || '', count > 1];
+            }""")
+            selected = targets.get(file, [])
+            matching = [i for entries in targets.values() for i in entries if supplements.matches_slot(i, label)
+                        and (i.get("control") == control if i.get("control") else not duplicates)]
+            if selected:
+                if matching != selected or hashlib.sha256(Path(path).read_bytes()).hexdigest() != selected[0]["choice"]["sha256"]:
+                    raise ValueError("The document or its attachment slot changed. Request the exact field.")
+            elif matching or any(i["kind"] == supplements.classify(label) != "other" for entries in targets.values() for i in entries):
+                raise ValueError("Use only the selected version for this attachment slot.")
         before = self._pages()
         if self.snapshot_upload:
             path = self.snapshot_upload(path)
@@ -379,6 +398,8 @@ class Hands:
         original_page = self.page
         try:
             initial = attachment_state(original_page, start=True)
+            if targets.get(file) and (file in self.uploaded or initial and (initial["occupied"] or initial["pending"])):
+                raise ValueError("Check the existing attachment. Do not overwrite or duplicate it.")
             self._give_file(at, path)
             settled = self._settle(before, 1.5)
             current = attachment_state(original_page)

@@ -7,6 +7,10 @@ A derived view of every decision log and ADR. The source column says where the f
 
 | ID | Date | Tier | Status | By | Reviewed | Decision | Source |
 |---|---|---|---|---|---|---|---|
+| D-20261213-application-supplements | 2026-12-13 | C | active | human | true | 申请缺材料时，用户如何选用或生成文件并交给 Agent 继续准备？ | docs/decisions/log.md |
+| D-20261213-supplement-preparation | 2026-12-13 | B | active | agent | false | 补件生成与交接如何保留版本？ | docs/iterations/2026-12-13-application-supplements/decisions.md |
+| D-20261213-supplement-sources | 2026-12-13 | B | active | agent | false | 如何限定生成、选件和识别？ | docs/iterations/2026-12-13-application-supplements/decisions.md |
+| D-20261213-supplement-state | 2026-12-13 | B | active | agent | false | 如何判断交接中断和恢复？ | docs/iterations/2026-12-13-application-supplements/decisions.md |
 | D-20261212-application-materials | 2026-12-12 | C | active | human | true | 一份申请如何选取事实、版式和附件，并保留用户批准的版本？ | docs/decisions/log.md |
 | D-20261212-latex-output | 2026-12-12 | C | active | human | true | 哪些申请材料应支持 LaTeX，导入与生成的边界在哪里？ | docs/decisions/log.md |
 | D-20261212-search-fields | 2026-12-12 | C | active | human | true | 多领域求职意向如何参与筛选、评分和向导设置？ | docs/decisions/log.md |
@@ -56,3 +60,4 @@ A derived view of every decision log and ADR. The source column says where the f
 | ADR-0009 | accepted | 复用已有资料并按用途确认 | 在原出处确认内容与用途，支持仅本次使用，不要求先手工整理完整 Profile。 | docs/adr/ADR-0009-profile-use.md |
 | ADR-0010 | accepted | 直接导入并编辑 LaTeX 工程 | 接收已有 LaTeX 工程，分别验证导入、本地编译、按岗编辑与最终投递能力。 | docs/adr/ADR-0010-latex-projects.md |
 | ADR-0011 | accepted | 原库增量迁移与统一版本核验 | 保留原编号和可兼容读取，统一核对界面、通知及后台实际使用的内容版本。 | docs/adr/ADR-0011-materials-compatibility.md |
+| ADR-0012 | accepted | 以申请中的具体要求为单位补材料 | 申请内记录缺项和所选版本，草案与材料库均进入同一项。 | docs/adr/ADR-0012-application-supplements.md |
