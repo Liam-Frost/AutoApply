@@ -27,7 +27,7 @@ import { renderMarkdown } from '../md'
 import { ask, fmtTime, run, toast } from '../ui'
 import ActivityTimeline from '../components/ActivityTimeline.vue'
 import RecruitmentPipeline from './RecruitmentPipeline.vue'
-import { actionName, applicationNotices, calendarLink, eventDate, nextAction, pipelineLink, reviewLink, reviewReason } from '../recruitment'
+import { actionName, applicationNotices, calendarLink, eventDate, nextAction, pipelineLink, reviewLink, reviewReason as mailReviewReason } from '../recruitment'
 import AppPrepBlock from './prep/AppPrepBlock.vue'
 import { asDate, dateTimeOf, dayText, stampDay } from '../i18n/format'
 import { dirLabel } from '../directions'
@@ -443,7 +443,7 @@ onMounted(async () => { await load(); tab.value = firstTab() })
             <div class="t-meta"><Trunc :text="m.sender" /><template v-if="m.linked_by === 'user'"> · {{ $t('application.linkedByYou') }}</template><template v-else-if="m.linked_by === 'site'"> · {{ $t('application.linkedBySite') }}</template></div>
             <div v-if="m.review" class="mail-summary">
               <RouterLink :to="reviewLink(a, m.review)">{{ $t('recruitment.review.open') }}</RouterLink>
-              · {{ reviewReason(m.review.reason) }} {{ $t('recruitment.review.unchanged') }}
+              · {{ mailReviewReason(m.review.reason) }} {{ $t('recruitment.review.unchanged') }}
             </div>
             <div class="mail-summary">{{ m.summary }}</div>
           </div>
