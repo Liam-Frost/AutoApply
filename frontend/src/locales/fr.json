@@ -93,7 +93,7 @@
   "recovery": {
     "next": "Prochain contrôle · {time}",
     "pause": "Annuler l’attente",
-    "remind": "Me rappeler dans une heure",
+    "remind": "Me le rappeler dans {minutes} min",
     "continue": "Reprendre la candidature",
     "approved": "Brouillon approuvé",
     "unapproved": "Aucun brouillon approuvé",
@@ -238,7 +238,7 @@
     "areYouSureThis": "Êtes-vous sûr que cette candidature n’a pas été envoyée ? Si elle l’a été, réessayer en enverra une seconde à l’employeur.",
     "itWasNotSubmitted2": "Non envoyée : réessayer",
     "theAgentHasStarted": "L’agent a recommencé",
-    "linkedTheApplicationsStatus": "Associé ; la candidature est mise à jour d’après le courriel",
+    "linkedTheApplicationsStatus": "Message associé",
     "anotherBudgetIsGiven": "Budget ajouté ; l’agent continue",
     "markedAsAppliedWell": "Marquée comme envoyée ; le courriel de confirmation sera recherché plus tard",
     "title": {
@@ -1019,7 +1019,10 @@
       "quiet": "Les retenir aussi jusqu’à la fin des heures calmes",
       "hint": "Désactivé, un rappel dû pendant les heures calmes part à son heure : c’est vous qui l’avez fixée.",
       "byKind": "Rappels par défaut selon le type",
-      "morningHelp": "Les éléments sur toute la journée (la plupart des dates limites, les relances) sont rappelés à cette heure : « 1 jour avant » est cette heure la veille, « Au début » cette heure le jour même. Un rappel de moins d’un jour avant compte comme la veille."
+      "morningHelp": "Les éléments sur toute la journée (la plupart des dates limites, les relances) sont rappelés à cette heure : « 1 jour avant » est cette heure la veille, « Au début » cette heure le jour même. Un rappel de moins d’un jour avant compte comme la veille.",
+      "recovery": "Délai de rappel après une pause de vérification",
+      "recoveryHelp": "Ce délai s’applique au prochain rappel demandé, sans nouvel envoi de candidature.",
+      "invalidRecovery": "Saisissez un nombre entier de minutes entre 1 et 10080 pour le rappel de vérification."
     },
     "summary": {
       "on": "M’envoyer un résumé chaque matin à",
@@ -3158,7 +3161,7 @@
     "unlinkAsk": "« {subject} » ne concerne pas cette candidature ? Il retourne dans « À traiter » pour que vous l’affectiez. Le statut de cette candidature n’est pas rétabli ; utilisez « Corriger le dossier » au besoin.",
     "unlinkOk": "Ne concerne pas cette candidature",
     "unlinked": "Délié",
-    "linked": "Associé ; la candidature est mise à jour d’après le courriel",
+    "linked": "Message associé",
     "noMail": "Aucun courriel n’est encore associé à cette candidature. Une fois envoyée, la confirmation, les convocations et les refus apparaîtront ici.",
     "otherMail": "Un courriel concerne cette candidature ?",
     "otherMailList": "Courriels sans candidature associée (40 derniers) :",
@@ -5410,6 +5413,33 @@
       "activeCount": "{n} étape active | {n} étapes actives",
       "otherCount": "{n} autre étape | {n} autres étapes",
       "scheduleUnknown": "Horaire non confirmé"
+    },
+    "review": {
+      "count": "À vérifier ({n})",
+      "open": "Vérifier le courriel",
+      "manual": "Ce courriel contredit une modification manuelle.",
+      "closed": "La candidature ou cette étape est terminée.",
+      "order": "L’ordre des courriels est incertain.",
+      "session": "La séance concernée est incertaine.",
+      "evidence": "Les informations ne suffisent pas pour confirmer le changement.",
+      "conflict": "Le courriel contredit les informations de cette étape.",
+      "round": "L’étape concernée est incertaine.",
+      "unchanged": "Ce courriel n’a pas modifié le recrutement ni le calendrier.",
+      "history": "Courriel antérieur associé, calendrier inchangé",
+      "confirm": "Le message indique que la candidature n’a pas été retenue. Confirmez le résultat.",
+      "quote": "Le texte complet de la décision n’a pas pu être vérifié.",
+      "scope": "Le message ne précise pas si la décision concerne la candidature ou une seule étape.",
+      "other": "Un changement de poste ou de procédure ne confirme pas un refus.",
+      "mixed": "Le message contient des informations contradictoires. Vérifiez la décision de l’employeur.",
+      "application": "Ce message pourrait concerner une autre candidature.",
+      "status": "Le message contredit le statut actuel ou les données d’envoi.",
+      "newer": "Une mise à jour plus récente existe.",
+      "reject": "Confirmer le refus",
+      "rejectAsk": "Confirmer le refus de cette candidature ? La candidature et ses rappels de recrutement prendront fin. Les étapes seront conservées.",
+      "excerpt": "Extrait du message",
+      "roundOnly": "Enregistrer le résultat de cette étape ne met pas fin à la candidature.",
+      "undo": "Annuler le refus",
+      "undoAsk": "Rétablir la candidature au statut « {status} » ? Ce message sera ignoré. Vérifiez les rappels interrompus."
     }
   },
   "deliveryReview": {

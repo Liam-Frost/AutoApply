@@ -22,7 +22,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from . import db, lifecycle, llm, mail_cases, mail_recruitment, messages, notify, secrets
+from . import db, lifecycle, llm, mail_cases, mail_outcomes, mail_recruitment, messages, notify, secrets
 from . import prompts
 from .mail_identity import hiring_terms, names_in_address, role_title, same_employer as _same_company
 from .models import RANK, SENT, UNKNOWN, Application, Job, MailEvent, RecruitmentRound  # noqa: F401  (RANK: how far along; a mail never moves an application backwards by itself)
@@ -129,7 +129,7 @@ def migrate_reconnect_waits() -> None:
             card.payload, card.body = {}, T("server.mail.googleHasRejectedThe")
 
 
-def _service():
+def _service(*, preview=False):
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
     from googleapiclient.discovery import build
@@ -157,7 +157,7 @@ def _service():
 
             creds.refresh(request_with_deadline)
         except RefreshError as exc:
-            if not any(isinstance(arg, dict) and arg.get("error") == "invalid_grant" for arg in exc.args):
+            if preview or not any(isinstance(arg, dict) and arg.get("error") == "invalid_grant" for arg in exc.args):
                 raise
             first = not db.get_setting("mail.gmail_reconnect")
             db.set_setting("mail.gmail_reconnect", True)
@@ -173,7 +173,8 @@ def _service():
                 except Exception:  # noqa: BLE001 - telling them must not be what stops the caller from learning why
                     log.exception("could not tell the applicant that Gmail has to be authorized again")
             raise GmailReconnect(T("server.mail.theGmailAuthorizationHas")) from exc
-        secrets.put(secrets.GMAIL_TOKEN, creds.to_json())
+        if not preview:
+            secrets.put(secrets.GMAIL_TOKEN, creds.to_json())
     # (the proxy as the setting says, for every connection: httplib2 alone would only look at HTTPS_PROXY - net.httplib2_proxy)
     return build("gmail", "v1", http=AuthorizedHttp(creds, http=httplib2.Http(timeout=20, proxy_info=net.httplib2_proxy)), cache_discovery=False)
 
@@ -219,14 +220,15 @@ def drop_needless_looks() -> int:
 
 
 # --- sending -------------------------------------------------------------------------
-def original(message_id: str) -> dict[str, str] | None:
+def original(message_id: str, *, preview=False) -> dict[str, str] | None:
     """A mail in the mailbox, as far as answering it needs: who it is from, where an answer goes, what it says, and
     what ties an answer to it. None when this mailbox cannot be asked for one mail."""
     from . import mailbox
 
     if mailbox.kind() != "gmail_api":
         return None
-    msg = _service().users().messages().get(userId="me", id=message_id, format="full").execute()
+    service = _service(preview=True) if preview else _service()
+    msg = service.users().messages().get(userId="me", id=message_id, format="full").execute()
     refs = " ".join(x for x in (_hdr(msg, "References"), _hdr(msg, "Message-ID")) if x)
     return {"from": _hdr(msg, "From"), "reply_to": _hdr(msg, "Reply-To"), "subject": _hdr(msg, "Subject"), "body": _body(msg["payload"]),
             "message_id_header": _hdr(msg, "Message-ID"), "references": refs, "thread_id": msg.get("threadId", "")}
@@ -395,9 +397,13 @@ def _body(payload: dict[str, Any]) -> str:
         return "\n".join(plain)
     h = "\n".join(htmls)
     h = re.sub(r"<(script|style)[\s\S]*?</\1>", " ", h, flags=re.I)
-    # the address as a browser would follow it: in HTML, "&" in an address is written "&amp;"
-    h = re.sub(r'<a[^>]+href="([^"]+)"[^>]*>', lambda m: f" {html.unescape(m.group(1))} ", h, flags=re.I)
-    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", h))
+    # Keep reply boundaries in the plain-text form, including for mail clients without a "wrote:" line.
+    h = re.sub(r"<(?:blockquote\b|(?:div|section)\b[^>]*\b(?:class|id)\s*=\s*[^>]*?"
+               r"\b(?:gmail_quote|yahoo_quoted|moz-cite-prefix|divRplyFwdMsg)\b)[^>]*>", "\n> ", h, flags=re.I)
+    h = re.sub(r"<(?:br\b|/(?:p|div|tr)\b)[^>]*>", "\n", h, flags=re.I)
+    h = re.sub(r"""<a\b[^>]*\bhref\s*=\s*(["'])(.*?)\1[^>]*>""", r" \2 ", h, flags=re.I)
+    # Decode text and addresses only once, after stripping the markup.
+    return re.sub(r"[^\S\n]+", " ", html.unescape(re.sub(r"<[^>]+>", " ", h))).strip()
 
 
 def _hdr(msg: dict[str, Any], name: str) -> str:
@@ -587,6 +593,7 @@ TRIAGE_SCHEMA = llm.obj(
                                  "choose a slot or to answer an offer. `url` copied exactly as it appears in the e-mail; `what` a few words saying what it is "
                                  "(the meeting link, the assessment's start, rescheduling), in Simplified Chinese. Never an unsubscribe, privacy, social or home page link. Empty when there is none."},
         "recruitment": mail_recruitment.SCHEMA,
+        "decision": mail_recruitment.DECISION_SCHEMA,
         "received": {"type": "boolean", "description": "true only if the e-mail states that a COMPLETED application was received or submitted. false for an application "
                                                          "that was started, saved or is in progress, a reminder to finish it, an account or profile that was created, "
                                                          "an e-mail address to confirm, a sign-in or security code."},
@@ -596,7 +603,7 @@ TRIAGE_SCHEMA = llm.obj(
         "facts": mail_cases.FACTS_SCHEMA,
     }
 )
-STATUS_FOR = {"confirmation": "confirmed", "rejection": "rejected", "interview": "interview", "assessment": "assessment", "offer": "offer"}
+STATUS_FOR = {"confirmation": "confirmed", "interview": "interview", "assessment": "assessment", "offer": "offer"}
 PREPARING = ("recon", "needs_input", "draft_ready", "revising", "approved", "executing", "needs_human", "failed", "drifted")   # before any submission
 QUERY = '(application OR applying OR applied OR interview OR assessment OR candidate OR position OR "thank you for your interest" OR unfortunately) -category:promotions'
 
@@ -617,6 +624,9 @@ Extract the evidence for the recruitment signal explicitly. Distinguish assessme
 asynchronous video assessments, and distinguish interviews conducted over a video call from video assessments.
 An independent second round needs explicit evidence, such as an ordinal or a statement that it is a new round.
 Remember that a round may have several appointments. Repeating a deadline or giving a booking link is not rescheduling.
+For a decision, select its numbered sentence in the current message. Keep the scope separate from the activity.
+Declining to interview someone for the position or choosing other applicants ends this application even when followed
+by praise, a talent-pool notice or an optional survey. "Only shortlisted candidates will be contacted" is conditional.
 Use the rejection category only for a decision about the whole application, not a round result. For an outcome, use
 the category of the corresponding recruitment activity. Do not treat a cancelled appointment as an application
 rejection, the end of the round, or an outcome. A background or reference check is an information request.
@@ -656,8 +666,9 @@ def _sent_line(received: datetime | None) -> str:
 
 
 def triage(subject: str, sender: str, body: str, received: datetime | None = None) -> dict[str, Any]:
+    numbered = "\n".join(f"[{i}] {line}" for i, line in enumerate(mail_recruitment.sentences(subject, body), 1))
     return llm.json(
-        f"From: {sender}\nSubject: {subject}\n{_sent_line(received)}\n\n{body[:8000]}",
+        f"From: {sender}\nSubject: {subject}\n{_sent_line(received)}\n\n{numbered}",
         TRIAGE_SCHEMA, small=True, max_tokens=2400, system=prompts.get("mail_triage"),     # (the facts are part of the answer)
     )
 
@@ -947,6 +958,18 @@ def link(message_id: str, application_ids: list[int], *, by: str = "user") -> in
         if by in {"match", "thread"} and me.application_id is not None:
             return 0        # another pass has already placed this mail
         primary_id = int(application_ids[0])
+        if mail_outcomes.is_result(me):
+            prior = me.recruitment_signal or {}
+            if prior.get("disposition") == "ignored":
+                return 0
+            # A stale placement card must not take an applied decision off its source application.
+            if me.application_id is not None and prior.get("disposition") in {"applied", "associated", "stale"}:
+                return 0
+            me.recruitment_signal = {**mail_outcomes.prepare(me), "multiple_applications": len(set(application_ids)) > 1}
+            if by in {"thread", "match"}:
+                mi = mail_cases.MailInput.from_event(me)
+                association = mail_cases.associate(mi, mail_cases.MailFacts.from_json(me.facts), session=s)
+                me.placement = association.to_json()
         if me.application_id != primary_id and me.recruitment_signal:
             me.round_id = None
             me.recruitment_signal = {**me.recruitment_signal, "disposition": "unplaced", "reason": ""}
@@ -969,7 +992,7 @@ def link(message_id: str, application_ids: list[int], *, by: str = "user") -> in
             mail_cases.record_placed(s, me, primary_id)
         category, summary, received, event, asks = me.category, me.summary, me.received_at, me.event or "new", dict(me.asks or {})
         thread = me.thread_id or ""
-        for app_id in application_ids:
+        for app_id in dict.fromkeys(application_ids):
             if me.recruitment_signal:
                 if int(app_id) != primary_id or not was_unplaced:
                     continue
@@ -981,11 +1004,12 @@ def link(message_id: str, application_ids: list[int], *, by: str = "user") -> in
                 changed += updated
                 effects.append(effect)
                 if title:
+                    category = me.category
                     tell.append((primary_id, title, False))
                 continue
             updated, early, title = _record(int(app_id), category, summary, received, message_id, event, session=s)
             changed += updated
-            if not early:
+            if title and not early:
                 tell.append((int(app_id), title, True))
     for effect in effects:
         _deliver_recruitment_followup(effect)
@@ -1015,6 +1039,22 @@ def resolve_recruitment_signal(application_id: int, mail_id: int, body: dict[str
     return mail_recruitment.resolve(application_id, mail_id, body)
 
 
+def _latest_booking(s: Any, application: Application, mail: MailEvent) -> bool:
+    """An older booking can supply a date without becoming the latest application news."""
+    if not mail.received_at:
+        return not application.last_event
+    later = s.query(MailEvent.recruitment_signal, MailEvent.category).filter(
+        MailEvent.application_id == application.id, MailEvent.received_at > mail.received_at,
+    )
+    for signal, category in later:
+        if not signal:
+            if category != "other":  # Ordinary mail reaches _record without a recruitment signal.
+                return False
+        elif signal.get("disposition") == "applied" and signal.get("kind") != "reminder":
+            return False
+    return True
+
+
 def _store_recruitment_followup(s: Any, application: Application, mail: MailEvent, disposition: str, *,
                               history: bool = False, confirmed: bool = False) -> tuple[int, str, Any]:
     """Persist the dated part of a signal in the same transaction as its source and round."""
@@ -1024,6 +1064,8 @@ def _store_recruitment_followup(s: Any, application: Application, mail: MailEven
         return 0, "", None
     signal = mail.recruitment_signal or {}
     kind = signal["kind"]
+    if kind == "outcome" and signal.get("scope") == "application":
+        return 1, f"{application.job.company} · {application.job.title}", None
     row = s.get(RecruitmentRound, mail.round_id)
     if row is None:
         return 0, "", None
@@ -1065,6 +1107,10 @@ def _store_recruitment_followup(s: Any, application: Application, mail: MailEven
                                           round_id=row.id, event_key=signal.get("schedule_id") or "",
                                           cancel_scope=cancel_scope, confirm_date=confirmed, source_mail_id=mail.message_id,
                                           replaces_deadline=kind in {"assessment_extended", "reschedule"})
+    if (category == "interview" and kind in {"schedule_confirmation", "reschedule"}
+            and effect and effect.due and not effect.date_only and signal.get("timing") != "deadline"
+            and mail.summary and _latest_booking(s, application, mail)):
+        application.last_event = f"interview (changed): {mail.summary}"[:500]
     return updated, title if kind in mail_recruitment.OPENING | {"cancellation", "schedule_confirmation", "reschedule", "assessment_extended"} else "", effect
 
 
@@ -1111,6 +1157,8 @@ def _record(app_id: int, category: str, summary: str, received: datetime | None,
     s = session
     a = s.get(Application, app_id)
     title = f"{a.job.company} · {a.job.title}"
+    if category == "rejection" or a.status == "rejected":
+        return 0, False, ""
     a.last_event = f"{category}{'' if event in ('', 'new') else ' (' + event + ')'}: {summary}"[:500]
     if event == "cancelled" and category in ("interview", "assessment", "offer"):
         if a.status == new_status:
@@ -1365,7 +1413,7 @@ def match_recruitment_application(company: str, title: str, received: datetime |
 
 def match_stored(entry: MailEvent, *, thread_application: int | None = None) -> int | None:
     subject = entry.subject or ""
-    content = f"{subject}\n{entry.summary or ''}"
+    content = f"{subject}\n{mail_cases.MailInput.from_event(entry).body}"
     signal = entry.recruitment_signal or {}
     title = signal.get("job_title")
     return _match_mail(entry.company_guess or "", title or subject, entry.received_at, content, submitted_only=bool(signal),
@@ -1534,22 +1582,64 @@ def read_back(since: datetime | None = None, until: datetime | None = None) -> d
     since = since if asked else back_due()
     if since is None:
         return {"skipped": "read back already"}
+    from . import mailbox
+
     end = until or datetime.now(timezone.utc)
-    out = {"new_mail": 0, "status_updates": 0, "unmatched": 0}
-    whole, at = True, since
-    while at < end:      # (oldest first: what a mail says is put on its application in the order it was said)
-        nxt = min(end, at + timedelta(days=BACK_WEEK))
-        got = track(since=at, until=nxt, max_results=BACK_LIMIT, history=True)
-        for k in out:
-            out[k] += int(got.get(k) or 0)
-        if int(got.get("fetched") or 0) >= BACK_LIMIT:
-            whole = False      # (there may be more in that week: not taken as read)
-            log.warning("reading mail back: the week from %s had more new mail than %d; read again later", at.date(), BACK_LIMIT)
-        at = nxt
+    whole = True
+
+    def weeks():
+        nonlocal whole
+        at = since
+        while at < end:
+            nxt = min(end, at + timedelta(days=BACK_WEEK))
+            try:
+                messages = mailbox.fetch(at, BACK_LIMIT, job_related=True, skip=_known, until=nxt)
+            except mailbox.NotConfigured as e:
+                raise MailNotConfigured(str(e)) from e
+            if len(messages) >= BACK_LIMIT:
+                whole = False
+                log.warning("reading mail back: the week from %s reached the limit of %d; read again later", at.date(), BACK_LIMIT)
+            yield from sorted(messages, key=_written)
+            at = nxt
+
+    def entries():
+        # One logical batch, even when fetched in weeks. A failed fetch never reaches the closures.
+        for msg, facts, links, signal in _classified_batch(weeks()):
+            if not whole and signal and signal.get("scope") == "application" and not signal.get("outcome_issue"):
+                signal = {**signal, "outcome_issue": "uncertain_chronology"}
+            yield msg, facts, links, signal
+
+    out = _ingest(entries(), history=True)
     done = str(db.get_setting(READ_BACK) or "")
     if whole and until is None and (not done or since.date().isoformat() < done):
         db.set_setting(READ_BACK, since.date().isoformat())
     return {**out, "read_back_to": since.date().isoformat(), "whole": whole, **({"until": until.date().isoformat()} if until else {})}
+
+
+def _classified_batch(messages):
+    """Read once, in order. Process possible closures after progress in this same batch is on file.
+
+    An earlier rejection must not stop reminders or emit a notification before a later invitation is
+    seen. Other activities, especially cancellations and reschedules, retain their relative order.
+    """
+    decisions = {}
+    for msg in messages:
+        if msg.id in decisions or _known(msg.id):
+            continue
+        if ACCOUNT_MAIL.search(msg.subject):
+            facts = {"category": "other", "company": "", "job_title": "", "summary": "verification e-mail (not shown)"}
+        else:
+            facts = triage(msg.subject, msg.sender, msg.body, msg.date)
+            if facts["category"] == "confirmation" and facts.get("received") is False:
+                facts = {**facts, "category": "other"}
+        links = mail_links(facts.get("links"), msg.body)
+        signal = mail_recruitment.extract(facts, msg.subject, msg.body, links)
+        entry = msg, facts, links, signal
+        if signal and signal.get("scope") == "application":
+            decisions[msg.id] = entry
+        else:
+            yield entry
+    yield from decisions.values()
 
 
 def track(days: int = 3, max_results: int = 80, *, quick: bool = False, since: datetime | None = None, until: datetime | None = None,
@@ -1570,28 +1660,25 @@ def track(days: int = 3, max_results: int = 80, *, quick: bool = False, since: d
             msgs = mailbox.fetch(since or datetime.now(timezone.utc) - timedelta(days=days), max_results, job_related=True, skip=_known, until=until)
     except mailbox.NotConfigured as e:
         raise MailNotConfigured(str(e)) from e
+    result = _ingest(_classified_batch(sorted(msgs, key=_written)), history=history)
+    if quick:
+        commit_history()        # every message of the batch is recorded: only now is it behind us
+    return {**result, "fetched": len(msgs)}
+
+
+def _ingest(entries, *, history: bool) -> dict[str, int]:
+    """Process a classified stream from either the regular pass or a historical span."""
     try:
         redate_cards()
     except Exception:  # noqa: BLE001 - a look at cards already there never stops the reading of new mail
         log.exception("could not read the dates of waiting cards again")
     new = updated = unmatched = 0
     index = mail_cases.CaseIndex.load()      # every application's case file, once a pass (kept up to date as mails are placed)
-    # In the order they were written. A mailbox hands over the newest first; a cancellation followed by a new invitation
-    # would then be read backwards - the invitation changes nothing, and the older cancellation takes the interview away.
-    for msg in sorted(msgs, key=_written):
+    for msg, t, links, signal in entries:
         mid = msg.id
-        with db.session() as s:
-            if s.query(MailEvent).filter_by(message_id=mid).first():
-                continue
         frm, subj, received, body = msg.sender, msg.subject, msg.date, msg.body
-        if ACCOUNT_MAIL.search(subj):
-            t = {"category": "other", "company": "", "job_title": "", "summary": "verification e-mail (not shown)"}
-        else:
-            t = triage(subj, frm, body, received)
-            if t["category"] == "confirmation" and t.get("received") is False:
-                t = {**t, "category": "other"}       # about an application that was begun, or about an account: nothing was received yet
-        links = mail_links(t.get("links"), body)
-        signal = mail_recruitment.extract(t, subj, body, links)
+        if signal and signal["kind"] == "outcome":
+            body = mail_recruitment.current_body(body)
         latest = mail_recruitment.latest_text(subj, body)
         # Step 1: the facts (read in the triage's own call), kept where the mail bears them out.
         facts = mail_cases.facts_from(t.get("facts"), f"{frm}\n{latest}\n{body}")
@@ -1599,6 +1686,7 @@ def track(days: int = 3, max_results: int = 80, *, quick: bool = False, since: d
         # mail below is that mail's, maybe another application's - a key from it would turn a right answer into a conflict)
         facts.identifiers = [i for i in facts.identifiers if mail_cases._quote(i.value, latest)]
         mi = mail_cases.MailInput.from_message(msg, t, recruitment=signal is not None)
+        mi.body = body
         if signal is not None:
             mi.job_title = str(signal.get("job_title") or "")      # (the title as the mail writes it: what the matcher went by)
         # An established conversation can break a tie when the current message does not contradict it.
@@ -1659,7 +1747,7 @@ def track(days: int = 3, max_results: int = 80, *, quick: bool = False, since: d
         if app_id is None:
             unmatched += 1
             if history:      # (read back: only what is worth placing - an interview, an assessment, an offer - gets a card)
-                if signal is not None or t["category"] in ("interview", "assessment", "offer"):
+                if (signal is not None and signal["kind"] != "outcome") or t["category"] in ("interview", "assessment", "offer"):
                     ask_which(mid, subj, t["category"], t.get("event") or "new", t["summary"], push=False)
                 continue
             ask_which(mid, subj, t["category"], t.get("event") or "new", t["summary"])
@@ -1673,10 +1761,10 @@ def track(days: int = 3, max_results: int = 80, *, quick: bool = False, since: d
         if signal is not None:
             _deliver_recruitment_followup(effect)
             if title and not history:
-                _tell(lambda: notify.send("status_update", messages.mail_update(t["category"], title, t["summary"], event=t.get("event") or "new"),
-                                          ref=f"application:{app_id}", tag=t["category"]))
+                _tell(lambda: notify.send("status_update", messages.mail_update(entry.category, title, entry.summary, event=entry.event),
+                                          ref=f"application:{app_id}", tag=entry.category))
             continue
-        if early:
+        if early or not title:
             continue
         if history:      # (read back: on the application, and on its calendar only what is still ahead - or called off)
             from . import clock, reminders
@@ -1689,6 +1777,4 @@ def track(days: int = 3, max_results: int = 80, *, quick: bool = False, since: d
             continue
         _asked(app_id, title, t["category"], t.get("event") or "new", t["summary"], asks, mid)
         _tell(lambda: notify.send("status_update", messages.mail_update(t["category"], title, t["summary"], event=t.get("event") or "new"), ref=f"application:{app_id}", tag=t["category"]))
-    if quick:
-        commit_history()        # every message of the batch is recorded: only now is it behind us
-    return {"new_mail": new, "status_updates": updated, "unmatched": unmatched, "fetched": len(msgs)}
+    return {"new_mail": new, "status_updates": updated, "unmatched": unmatched}
