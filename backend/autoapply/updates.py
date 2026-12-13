@@ -451,7 +451,7 @@ def after_start() -> None:
 
 
 KEEP = 3          # copies of the program kept in data/releases (more when more than that are in use)
-FRESH = 3600      # seconds a copy is left alone after its folder was last written to: it may still be being built
+FRESH = 3600      # seconds a copy is left alone after an entry was last added to or removed from its folder: it may still be being built
 
 
 def _usable(d: Path) -> bool:
@@ -477,11 +477,13 @@ def _in_use() -> set[str] | None:
 
 def _sweep(used: set[str] | None) -> None:
     """Keep at most KEEP copies in data/releases, whatever they are named (a version, or the date of a build staged by
-    hand). A copy in use (``used``: _in_use()) is never removed, even when more than KEEP are; the rest of the KEEP are the newest by the
-    folder's modification time. A folder the tray could not start (a copy half removed at an earlier start) does not
-    count and goes too. A copy written to within the last hour stays whatever the count: scripts/stage_local_release.py
-    builds in place and names its folder in a marker only when it is done. Only real folders directly in
-    data/releases; not in a container."""
+    hand). A copy in use (``used``: _in_use()) is never removed, even when more than KEEP are; the rest of the KEEP are
+    the newest by the folder's modification time. A folder the tray could not start (a copy half removed at an earlier
+    start, a build or an update that is being put there) does not count and goes too. A folder that changed within
+    the last hour stays, whatever the count and whether the tray could start it: the updater and
+    scripts/stage_local_release.py build in place and name the folder only when it is done. "Changed" is the folder's
+    own modification time: an entry added to or removed from it, not a file written deeper inside. An empty folder
+    holds nothing being built and goes at once. Only real folders directly in data/releases; not in a container."""
     rel = config.DATA / "releases"
     if kind() == "container" or not rel.is_dir():
         return
@@ -490,7 +492,7 @@ def _sweep(used: set[str] | None) -> None:
         return
     home = rel.resolve()
     spare: list[tuple[float, str, Path]] = []
-    broken: list[Path] = []
+    broken: list[tuple[float, str, Path]] = []
     kept = 0
     for d in rel.iterdir():
         try:
@@ -502,21 +504,21 @@ def _sweep(used: set[str] | None) -> None:
             elif _usable(d):
                 spare.append((d.stat().st_mtime, d.name, d))
             else:
-                broken.append(d)
+                broken.append((d.stat().st_mtime if any(d.iterdir()) else 0.0, d.name, d))
         except OSError:
             continue
     if kept > KEEP:
         log.info("%d release copies are in use: all of them are kept", kept)
     spare.sort(reverse=True)
     recent = time.time() - FRESH
-    for d in broken + [d for at, _, d in spare[max(0, KEEP - kept):] if at < recent]:
+    for d in [d for at, _, d in broken + spare[max(0, KEEP - kept):] if at < recent]:
         try:
             # First the file a switch and a way back look for: a copy that cannot be removed whole (a file of it is
-            # open) is then not one to start, and the next start removes what is left.
+            # open) is then not one to start, and a later start removes what is left.
             (d / "frontend" / "dist" / "index.html").unlink(missing_ok=True)
             shutil.rmtree(d)
         except OSError as e:
-            log.warning("the release copy %s could not be removed, it is tried again at the next start: %s", d.name, e)
+            log.warning("the release copy %s could not be removed, it is tried again at a later start: %s", d.name, e)
 
 
 # --- by itself -------------------------------------------------------------------------------------------------------------

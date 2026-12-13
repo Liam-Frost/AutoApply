@@ -47,18 +47,24 @@ def main() -> None:
     subprocess.run([npm, "ci"], cwd=root / "frontend", check=True)
     subprocess.run([npm, "run", "build", "--", "--outDir", str(build)], cwd=root / "frontend", check=True)
 
-    # The built interface goes in first: a folder without it is one the server clears away at its next start
-    # (updates._sweep), and a start may come while the rest is still being copied.
-    shutil.copytree(build, release / "frontend/dist")
-    for directory in ("backend", "changes", "scripts", "frontend/public", "frontend/src/i18n", "frontend/src/locales"):
-        shutil.copytree(root / directory, release / directory, ignore=shutil.ignore_patterns("__pycache__"))
-    for filename in ("pyproject.toml", "uv.lock", "README.md", "LICENSE", "CHANGELOG.md"):
-        shutil.copy2(root / filename, release / filename)
-    # Every staged release has its own environment. With uv's cache on the disk of the data folder the package files
-    # are hard links into that cache and not one more copy each (a link cannot cross disks).
-    env = {**os.environ, "UV_PROJECT_ENVIRONMENT": str(release / ".venv"), "UV_CACHE_DIR": str(data / "uv-cache"),
-           "UV_LINK_MODE": "hardlink"}
-    subprocess.run([uv, "sync", "--locked", "--no-dev", "--all-extras"], cwd=release, env=env, check=True)
+    try:
+        # The built interface goes in first: a folder without it is one the server clears away at a later start
+        # (updates._sweep).
+        shutil.copytree(build, release / "frontend/dist")
+        for directory in ("backend", "changes", "scripts", "frontend/public", "frontend/src/i18n", "frontend/src/locales"):
+            shutil.copytree(root / directory, release / directory, ignore=shutil.ignore_patterns("__pycache__"))
+        for filename in ("pyproject.toml", "uv.lock", "README.md", "LICENSE", "CHANGELOG.md"):
+            shutil.copy2(root / filename, release / filename)
+        # Every staged release has its own environment. With uv's cache on the disk of the data folder the package
+        # files are hard links into that cache and not one more copy each (a link cannot cross disks).
+        env = {**os.environ, "UV_PROJECT_ENVIRONMENT": str(release / ".venv"), "UV_CACHE_DIR": str(data / "uv-cache"),
+               "UV_LINK_MODE": "hardlink"}
+        subprocess.run([uv, "sync", "--locked", "--no-dev", "--all-extras"], cwd=release, env=env, check=True)
+    except BaseException:
+        # A folder left half made has its interface and no environment: the server would count it as a copy it can
+        # start, in the place of the last build that does start, and the same name could not be staged again.
+        shutil.rmtree(release, ignore_errors=True)
+        raise
     linked, seen = hardlinked(release / ".venv")
     if seen and linked * 10 >= seen * 9:      # (not all: the environment's own few files are never links)
         print(f"Dependencies are hard links into {data / 'uv-cache'} ({linked} of {seen} files looked at)")

@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -196,6 +197,58 @@ def test_a_copy_still_being_built_is_left_alone(releases, monkeypatch):
     assert _names(releases) == set(DATED[:3])
 
 
+def test_a_folder_being_put_there_is_left_alone_before_its_interface_is(releases, monkeypatch):
+    from autoapply import config, db, updates
+
+    _ten(releases)
+    monkeypatch.setattr(config, "ROOT", releases / DATED[0])
+    db.set_setting(updates.STATE, {"previous": DATED[1], "staged": DATED[2]})
+    unpacking = _copy(releases, "9.9.9", age=0, usable=False)      # (an update being unpacked, a build being copied)
+    os.utime(unpacking, None)
+    (releases / "0.0.1").mkdir()                        # (an empty folder: nothing is being put there)
+    updates.after_start()
+    assert _names(releases) == {*DATED[:3], "9.9.9"}
+    assert (unpacking / "scripts" / "module.py").is_file()
+    at = updates.time.time() - updates.FRESH - 60       # (an hour on it is what is left of a copy, and goes)
+    os.utime(unpacking, (at, at))
+    updates.after_start()
+    assert _names(releases) == set(DATED[:3])
+
+
+def _stage_script():
+    spec = importlib.util.spec_from_file_location("stage_local_release", Path(__file__).resolve().parents[1] / "scripts" / "stage_local_release.py")
+    stage = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(stage)
+    return stage
+
+
+def test_a_build_that_fails_leaves_no_folder_behind(tmp_path, monkeypatch):
+    """The staging script itself, with npm and uv replaced: the interface is "built", the dependencies fail."""
+    stage = _stage_script()
+    data = tmp_path / "data"
+    monkeypatch.setenv("AUTOAPPLY_DATA", str(data))
+    monkeypatch.setattr(sys, "argv", ["stage_local_release.py", "2026-12-13-local-run-fails"])
+    monkeypatch.setattr(stage.shutil, "which", lambda name: name)
+    ran = []
+
+    def run(args, **k):
+        ran.append(args[:2])
+        if args[:2] == ["npm", "run"]:
+            out = Path(args[args.index("--outDir") + 1])
+            out.mkdir(parents=True)
+            (out / "index.html").write_text("<html></html>", encoding="utf-8")
+        if args[:2] == ["uv", "sync"]:
+            assert (Path(k["cwd"]) / "frontend" / "dist" / "index.html").is_file()      # (it was there, and usable)
+            raise stage.subprocess.CalledProcessError(2, args)
+
+    monkeypatch.setattr(stage.subprocess, "run", run)
+    with pytest.raises(stage.subprocess.CalledProcessError):
+        stage.main()
+    assert ["uv", "sync"] in ran
+    assert not (data / "releases" / "2026-12-13-local-run-fails").exists()
+    assert not (data / "run" / "next-release").exists()
+
+
 def test_a_marker_that_cannot_be_read_clears_nothing(releases):
     from autoapply import config, updates
 
@@ -207,9 +260,7 @@ def test_a_marker_that_cannot_be_read_clears_nothing(releases):
 
 
 def test_the_staging_script_counts_hard_links(tmp_path):
-    spec = importlib.util.spec_from_file_location("stage_local_release", Path(__file__).resolve().parents[1] / "scripts" / "stage_local_release.py")
-    stage = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(stage)
+    stage = _stage_script()
     cache = tmp_path / "cache"
     cache.mkdir()
     packages = tmp_path / "env" / ("Lib/site-packages" if os.name == "nt" else "lib/python3.12/site-packages")
