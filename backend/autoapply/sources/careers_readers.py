@@ -143,6 +143,12 @@ def rendered_links(url):
     try:
         with public_page(url, clues) as page:
             page.goto(url, wait_until="domcontentloaded")
+            try:
+                # A list drawn by scripts is not there yet on a slow or cold start: wait for the page to go quiet,
+                # for a bounded time, before reading its links.
+                page.wait_for_load_state("networkidle", timeout=8000)
+            except Exception:  # noqa: BLE001 - a page that never goes quiet is read as it stands
+                pass
             page.wait_for_timeout(1200)
             for frame in page.frames:
                 if urlsplit(frame.url).netloc == urlsplit(url).netloc:

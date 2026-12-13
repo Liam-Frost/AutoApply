@@ -854,3 +854,36 @@ def test_adding_an_employer_accepts_the_addresses_it_accepted_before(url):
 def test_adding_an_employer_still_needs_a_host():
     with pytest.raises(ValueError):
         employers._new([], "Demo", "https://", True)
+
+
+@pytest.mark.parametrize("quiet", [True, False])
+def test_rendered_links_wait_for_a_script_drawn_list(monkeypatch, quiet):
+    """The links are read after the page went quiet - or, when it never does, as it stands."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from autoapply.sources import careers_readers as readers
+
+    steps = []
+
+    class Page:
+        frames = []
+
+        def goto(self, url, **kw):
+            steps.append("goto")
+
+        def wait_for_load_state(self, state, timeout):
+            steps.append((state, timeout))
+            if not quiet:
+                raise TimeoutError("never idle")
+
+        def wait_for_timeout(self, ms):
+            steps.append("pause")
+
+    page = Page()
+    board = '<a href="https://job-boards.greenhouse.io/demo">Open roles</a>'
+    page.frames = [SimpleNamespace(url="https://demo.example/careers", content=lambda: steps.append("read") or board)]
+    monkeypatch.setattr(readers, "public_page", lambda *a, **kw: nullcontext(page))
+    links = readers.rendered_links("https://demo.example/careers")
+    assert steps == ["goto", ("networkidle", 8000), "pause", "read"]
+    assert any("job-boards.greenhouse.io/demo" in str(link) for link in links)
