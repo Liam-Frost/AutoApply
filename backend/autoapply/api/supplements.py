@@ -180,14 +180,15 @@ def change(s, app, d, sheet, cmd, upload):
         if item["kind"] not in supplement_build.WRITTEN or not cmd.confirmed or (item["formats"] and "pdf" not in item["formats"]):
             raise review.Conflict("unverified_attachment")
         prior = item.get("recipe", {})
-        if prior.get("history") and prior["text"] == cmd.text.strip() and not set(prior["history"]) <= set(cmd.sources):
+        sources = sup.history_keys(s, cmd.sources)     # (an integer is a reference from before the upgrade)
+        if prior.get("history") and prior["text"] == cmd.text.strip() and not set(sup.history_keys(s, prior["history"])) <= set(sources):
             raise review.Conflict("facts_changed")
-        if cmd.sources and (item["kind"] != "history" or not set(cmd.sources) <= {x["id"] for x in sup.history(s, app)}):
+        if sources and (item["kind"] != "history" or not set(sources) <= {x["id"] for x in sup.history(s, app)}):
             raise review.Conflict("facts_changed")
         if item["kind"] == "history" and cmd.originals:
             raise review.Conflict("material_missing")
         refs = [sup.candidate(s, app, item, vid, ingredient=True) for vid in cmd.originals]
-        item["recipe"] = {"history": cmd.sources, "refs": refs, "text": cmd.text.strip()}
+        item["recipe"] = {"history": sources, "refs": refs, "text": cmd.text.strip()}
         item["building"] = tasks.enqueue("supplement", ref=f"supplement:{app.id}:{item['id']}:{sheet.revision}",
                                          payload={"application_id": app.id}, session=s)
     item.pop("preview", None)

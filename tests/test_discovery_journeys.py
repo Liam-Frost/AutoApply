@@ -134,9 +134,9 @@ def test_school_choice_wizard_and_revocation(browser_page, app_env):
     page.keyboard.press("Escape")
     page.goto("/jobs/sources")
     expect(page.locator("body")).to_contain_text("UBC PD Portal")
-    with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith("/api/settings")) as scan:
-        page.locator(".src-toggle input").check()
-    assert scan.value.ok and db.get_setting("sources.pdportal")
+    # choosing the school started its scanning: the switch is already on, nothing else to switch on
+    expect(page.locator(".src-toggle input")).to_be_checked()
+    assert db.get_setting("sources.pdportal")
     _portal(page, False)
     assert not db.get_setting("sources.pdportal")
     after = page.request.get("/api/persona").json()

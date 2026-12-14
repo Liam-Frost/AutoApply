@@ -298,6 +298,38 @@ def test_settings_show_who_signs_and_offer_no_applicant_fields(app_env):
     assert refused.status_code == 422
 
 
+def test_preferences_saved_before_the_upgrade_do_not_stop_an_ordinary_save(app_env, monkeypatch):
+    """Preferences saved before the upgrade still hold fields that are no longer edited (the signature name, a major).
+    The settings page sends them back with a change of bold terms: the save goes through, the signature name stays
+    what the letter is signed with, and the other old fields are dropped."""
+    from autoapply import convert, db, material_letters, materials
+    from autoapply.api.main import app
+    from fastapi.testclient import TestClient
+
+    path = app_env / "letter.docx"
+    doc = Document()
+    for i in range(1, 22):
+        doc.add_paragraph({12: "I build Python tools."}.get(i, ""))
+    doc.save(path)
+    monkeypatch.setattr(materials, "_template", lambda: path)
+    monkeypatch.setattr(convert, "available", lambda: {"word": True})
+    old = {"name": {"state": "manual", "value": "Avery Example"}, "major": {"state": "manual", "value": "Lantern Studies"},
+           "pages": {"state": "manual", "value": "1"}}
+    db.set_setting("cover_letter.preferences", old)
+    client = TestClient(app)
+    stored = client.get("/api/settings").json()
+    seen = stored["letter_preview"]
+    form = {**(stored.get("cover_letter.preferences") or old), "bold_terms": {"state": "manual", "value": ["Python"]}}
+    saved = client.put("/api/settings", json={"settings": {
+        "letter_preview": {"digest": seen["digest"], "template": seen["template"]},
+        "cover_letter.preferences": form, "cover_letter.bold_terms": ["Python"]}})
+    assert saved.status_code == 200, saved.text
+    assert db.get_setting("cover_letter.bold_terms") == ["Python"]
+    prefs = db.get_setting("cover_letter.preferences")
+    assert prefs["name"] == old["name"] and "major" not in prefs and prefs["bold_terms"]["value"] == ["Python"]
+    assert material_letters.sender()["name"] == "Avery Example"
+
+
 def test_saved_word_settings_bind_manual_replacements_and_declared_blank_to_the_template(app_env, monkeypatch):
     from autoapply import convert, db, knowledge, material_letters, materials
 

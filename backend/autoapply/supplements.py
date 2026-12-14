@@ -78,6 +78,21 @@ def history(s, app):
             for r in fact_review.usable(s, app.id, req, readonly=True) if r["kind"] == "history"]
 
 
+def history_keys(s, refs):
+    """References to work-history items, as the items' own keys. Before the upgrade a reference was the confirmed
+    revision's id (an integer); a document written and a generation queued then still hold those, so each is read as
+    the key of the item it confirmed."""
+    from .models import FactRevision
+
+    out = []
+    for ref in refs or []:
+        if type(ref) is int:
+            f = s.get(FactRevision, ref)
+            ref = f.fact_key if f else ref
+        out.append(ref)
+    return out
+
+
 def channel(app):
     return "mail" if app.job.channel == "email" else review._web_channel(app.job)
 
@@ -168,7 +183,7 @@ def checked(s, app, item, ref):
     meta = doc.meta or {}
     if meta.get("history_refs"):
         available = {x["id"] for x in history(s, app)}
-        if not set(meta["history_refs"]) <= available:
+        if not set(history_keys(s, meta["history_refs"])) <= available:
             raise Conflict("facts_changed")
     if any(not versions.grant_intact(s, int(k), r) for k, r in meta.get("ingredient_grants", {}).items()):
         raise Conflict("material_revoked")

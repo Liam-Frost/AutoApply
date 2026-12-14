@@ -32,6 +32,9 @@ SCHEDULING = {"invitation", "next_round", "scheduling_request", "schedule_confir
 ASSESSMENTS = {"online_assessment", "video_assessment"}
 CLOSED = {"completed", "cancelled", "missed"}
 AVAILABILITY_SIGNALS = {"assessment_expired", "assessment_extended"}
+# What says the process goes on after a rejection (mail.reopen_after_rejection): a new invitation, a booking, a confirmed
+# renewal or an offer. An expiry notice, a reminder, a cancellation or a completion receipt says nothing of the kind.
+CONTINUES = OPENING | {"schedule_confirmation", "reschedule", "assessment_extended", "offer"}
 _EXPIRED_WORDS = re.compile(r"(?:^|[.!。]\s*)(?:(?:your|the) )?(?:assessment(?: link| invitation)?|test link) (?:has |had |is |was |already )*expired(?=[.!。]|$)|"
                             r"(?:^|[。！])(?:您的|你的)?(?:测评|测试)(?:链接|邀请)?(?:已|已经)过期(?=[。！]|$)|"
                             r"(?:^|[.!]\s*)(?:votre |l’)?(?:évaluation|lien d’évaluation) (?:a|est) expiré[e]?(?=[.!]|$)", re.I)
@@ -686,7 +689,7 @@ def apply(s: Any, application: Application, mail: MailEvent, *, decision: str = 
         # An interview, assessment or offer after the rejection opens the application again (mail.reopen_after_rejection).
         from .mail import reopen_after_rejection
 
-        reopen_after_rejection(s, application, mail.category, mail.received_at, mail.event or "new")
+        reopen_after_rejection(s, application, mail.category, mail.received_at, mail.event or "new", kind=signal.get("kind") or "")
     booking = signal["kind"] in {"schedule_confirmation", "reschedule"} and mail.category == "interview"
     if booking and recruitment.lifecycle_of(application) in recruitment.TERMINAL:
         return _record(mail, signal, "review", "closed_round")

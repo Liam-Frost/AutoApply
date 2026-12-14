@@ -418,8 +418,15 @@ def save_settings(settings):
         patch["letter_preview"] = seen
         validate_settings(patch, current)
         incoming = patch.get(PREFS, {})
-        if not isinstance(incoming, dict) or set(incoming) - set(OPTIONS):
+        kept = stored.get(PREFS) if isinstance(stored.get(PREFS), dict) else {}
+        if not isinstance(incoming, dict):
             raise HTTPException(422, "preference")
+        # Preferences saved before the upgrade hold fields this page no longer edits (the signature name among them).
+        # The page sends the stored preferences back as they are: those are not a change, and are left out here. Only
+        # setting one of them to something else is refused - it is not a setting any more.
+        if any(k not in OPTIONS and v != kept.get(k) for k, v in incoming.items()):
+            raise HTTPException(422, "preference")
+        incoming = {k: v for k, v in incoming.items() if k in OPTIONS}
         before = current["saved"]
         saved, previous = dict(before), dict(current["previous"])
         for field in OPTIONS:
@@ -446,7 +453,10 @@ def save_settings(settings):
             validate_settings(options, current)
             for key, value in options.items():
                 saved[key.removeprefix("cover_letter.")]["value"] = value
-        for key, value in {PREFS: saved, **options}.items():
+        # A signature name the applicant set before signing became automatic is still what sender() signs with: it
+        # stays with the preferences. The other fields of that time are no longer read and are dropped.
+        stays = {"name": kept["name"]} if "name" in kept else {}
+        for key, value in {PREFS: {**stays, **saved}, **options}.items():
             onboarding_fields._write(s, key, value)
         prior = s.query(PreferenceRevision).filter_by(scope="letter").order_by(PreferenceRevision.revision.desc()).first()
         s.add(PreferenceRevision(scope="letter", revision=prior.revision + 1 if prior else 1,
