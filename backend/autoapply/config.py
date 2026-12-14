@@ -66,8 +66,9 @@ DEFAULT_SETTINGS: dict[str, object] = {
                       "chat": {"steps": 12, "minutes": 3}},
     # How an application is sent (the application agent): "auto" - when nothing is open, without asking; "approve" -
     # once the applicant has approved its record; "hand_over" - the agent stops at the last step and gives the window
-    # to the applicant (an instruction to the agent, not a lock: see agent/apply.md).
-    "submit.policy": "approve",
+    # to the applicant (an instruction to the agent, not a lock: see agent/apply.md). The owner's choice is kept by
+    # consents.py; this is the default it starts from (consents.DEFAULTS), as in 2.2.0.
+    "submit.policy": "auto",
     "agent.parallel": 3,          # how many applications are worked at the same time (1-6); never two on one site
     "mail.send": "review",        # a mail the program wrote for the applicant: "review" - they look at it and send it; "auto" - sent when nothing is missing from it
     "agent.keep_window_minutes": 10,  # a record waiting for approval keeps its window this long: approved meanwhile, it is sent from it (0: off)

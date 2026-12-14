@@ -58,13 +58,39 @@ def posting_items(job):
         text = "\n".join(line for line in (job.jd_text or "").splitlines() if len(line) <= 300 and
                          re.search(r"(?i)^(?:required (?:application )?documents|documents required|please (?:attach|upload|provide))\b", line.strip()))
     return [requirement(x, "posting") for x in re.split(r"[,;\n•|]+", text)
-            if classify(x) != "other" and not re.search(r"\b(?:not required|no need|not necessary)\b", x, re.I)]
+            if classify(x) != "other" and not NOT_ASKED.search(x)]
+
+
+# "No transcript required", "Transcripts are not required", "do not send references", "no need for a cover letter":
+# the posting names the document to say it is NOT wanted.
+NOT_ASKED = re.compile(
+    r"\b(?:not|no longer|never)\s+(?:be\s+)?(?:required|needed|necessary|accepted|requested)\b|\bno need\b|\bunnecessary\b"
+    r"|\bno\s+\w+(?:\s+\w+){0,3}\s+(?:is\s+|are\s+)?(?:required|needed|necessary|requested)\b"
+    r"|\b(?:do not|don't|please do not|need not|needn't)\s+(?:\w+\s+){0,2}(?:send|submit|upload|attach|include|provide)\b"
+    r"|\u65e0\u9700|\u4e0d\u9700\u8981|\u4e0d\u5fc5|\u4e0d\u7528|pas (?:n[ée]cessaire|requis|obligatoire)|inutile", re.I)
 
 
 def history(s, app):
+    """The experience a work-history document can rest on: every saved item the applicant did not exclude (no grant
+    per job first). Its id is the item's own key, stable while the item stands."""
     req = {"channel": channel(app), "direction": material_plans._direction(s, app.job)}
-    return [{"id": r["ref"]["id"], "source": r["source_kind"], "text": "\n".join([r["title"], *r["bullets"]])}
-            for r in fact_review.permitted(s, app.id, req, readonly=True) if r["kind"] == "history"]
+    return [{"id": r["ref"]["fact_key"], "source": r["source_kind"], "text": "\n".join([r["title"], *r["bullets"]])}
+            for r in fact_review.usable(s, app.id, req, readonly=True) if r["kind"] == "history"]
+
+
+def history_keys(s, refs):
+    """References to work-history items, as the items' own keys. Before the upgrade a reference was the confirmed
+    revision's id (an integer); a document written and a generation queued then still hold those, so each is read as
+    the key of the item it confirmed."""
+    from .models import FactRevision
+
+    out = []
+    for ref in refs or []:
+        if type(ref) is int:
+            f = s.get(FactRevision, ref)
+            ref = f.fact_key if f else ref
+        out.append(ref)
+    return out
 
 
 def channel(app):
@@ -157,7 +183,7 @@ def checked(s, app, item, ref):
     meta = doc.meta or {}
     if meta.get("history_refs"):
         available = {x["id"] for x in history(s, app)}
-        if not set(meta["history_refs"]) <= available:
+        if not set(history_keys(s, meta["history_refs"])) <= available:
             raise Conflict("facts_changed")
     if any(not versions.grant_intact(s, int(k), r) for k, r in meta.get("ingredient_grants", {}).items()):
         raise Conflict("material_revoked")
@@ -165,8 +191,7 @@ def checked(s, app, item, ref):
 
 
 def ready(s, app, sheet):
-    if sheet.posting != material_plans.job_revision(app.job):
-        raise Conflict("posting_changed")
+    # (the posting's text being read again changes nothing about the documents chosen for it)
     names = set()
     for item in sheet.items:
         if item.get("building") or item.get("preview"):
@@ -182,46 +207,41 @@ def ready(s, app, sheet):
 
 
 def verify(s, app, manifest):
-    sheet = s.get(SupplementSheet, app.id)
+    """Before a record is approved or sent: a document only the applicant can provide is still missing (the run asked
+    for it at the form and nothing fits). Which of the chosen files went out is the run's to judge; what it gave is
+    checked as every attachment is."""
+    sheet = pending(s, app.id)
     if not sheet:
         return
-    if sheet.phase != "prepared":
-        raise Conflict("revision_requested")
-    ready(s, app, sheet)
     for item in sheet.items:
-        choice = item.get("choice")
-        if choice and not any(r.get("version_id") == choice["version_id"] and r.get("sha256") == choice["sha256"]
-                              for r in manifest.items_json):
-            raise Conflict("material_changed")
-        if item.get("url") and not (item["url"] in manifest.body_json.get("body", "") or any(
-                a.get("value") == item["url"] for a in manifest.body_json.get("answers", []))):
-            raise Conflict("answer_changed")
+        if item.get("choice") or item.get("skip") or item.get("url") or item["level"] == "optional" or item.get("building"):
+            continue
+        if item["level"] == "required":
+            raise Conflict("material_missing")
 
 
 def runtime(s, app, task_id, mode):
-    """Only the explicitly requested preparation (or the approved delivery) sees these files."""
+    """The documents chosen on the application's sheet, for any run that fills the form: what the applicant chose is
+    given to it. A chosen file that changed or is gone since is left out (the run uses the library). Never a stop."""
     sheet = s.get(SupplementSheet, app.id)
     if not sheet or mode == "verify":
         return []
-    if sheet.phase == "prepared" and mode == "prepare" and task_id:
-        from .models import Task
-        task = s.get(Task, task_id)
-        if task and task.payload.get("review_only") and task.payload.get("manifest_id"):
-            ready(s, app, sheet)
-            sheet.task_id = task.id
-            update(sheet, sheet.items, "queued", "queued")
-    if sheet.phase == "queued" and mode == "prepare" and task_id != sheet.task_id:
-        from .models import Task
-        original, retry = s.get(Task, sheet.task_id), s.get(Task, task_id) if task_id else None
-        if (original and retry and retry.payload.get("review_only") and retry.payload.get("request_id")
-                and retry.payload.get("request_id") == original.payload.get("request_id")
-                and retry.payload.get("manifest_id") == original.payload.get("manifest_id")):
-            sheet.task_id = task_id
-    if (sheet.phase == "queued" and sheet.task_id == task_id and mode == "prepare"
-            or sheet.phase == "prepared" and mode in ("send", "hand_over")):
-        ready(s, app, sheet)
-        return deepcopy(sheet.items)
-    raise Conflict("revision_requested")
+    usable = []
+    for item in deepcopy(sheet.items):
+        if item.get("building") or item.get("preview"):
+            continue
+        if item.get("choice"):
+            try:
+                checked(s, app, item, item["choice"])
+            except Conflict:
+                continue
+        usable.append(item)
+    if task_id and sheet.phase != "queued":
+        sheet.task_id = task_id
+        update(sheet, sheet.items, "queued", "queued")
+    elif task_id:
+        sheet.task_id = task_id
+    return usable
 
 
 def supply(s, app, entries, applicant, answers):
@@ -254,22 +274,19 @@ def outcome(s, app, record, status, materials):
     """Use browser observations, never a model's assertion that its upload succeeded."""
     sheet = s.get(SupplementSheet, app.id)
     if sheet and sheet.phase == "queued":
+        # What the browser showed of each chosen document is kept with it. Whether it is all there is the record's
+        # to show: a document that is not read back is a note, not a stop - only one the run asked for and that
+        # nothing fits keeps the sheet waiting.
         items = deepcopy(sheet.items)
         observed = record.get("supplement_evidence", {})
-        complete = status == "draft_ready"
         for item in items:
             if item.get("choice"):
-                choice = item["choice"]
                 ev = observed.get(item["id"], "")
                 item["evidence"] = ev or "unverified"
                 anchor = record.get("supplement_anchors", {}).get(item["id"])
                 if anchor and ev in ("library", "package", "site"):
                     item["anchor"] = anchor
-                complete &= ev == ("package" if channel(app) == "portal" else "site")
-                complete &= any(review._version(s, m["path"], m) == s.get(MaterialVersion, choice["version_id"]) for m in materials)
-            if item.get("url"):
-                complete &= any(a.get("entered") == item["url"] for a in record.get("answers", []))
-        update(sheet, items, "prepared" if complete else "waiting", "prepared" if complete else "check")
+        update(sheet, items, "prepared", "prepared")
     if record.get("supplements"):
         sheet = attach(s, app, record["supplements"])
         if sheet and sheet.phase != "waiting":

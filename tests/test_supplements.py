@@ -12,10 +12,18 @@ from test_agent_work import agent  # noqa: F401
 from test_onboarding_journeys import _pdf
 
 
-def start(agent, docs="Proof of Co-op enrollment, Work History (if applicable)", channel=""):
+def start(agent, docs="Proof of Co-op enrollment, Work History (if applicable)", channel="", policy="approve"):
+    """The posting asks for documents the library does not hold: the run starts, fills what it can and asks for them at
+    the form (request_document) - which puts them on the application's sheet."""
+    from autoapply import supplements
+
+    db.set_setting("submit.policy", policy)
     with db.session() as s:
         job = s.get(Job, agent.job)
         job.docs_required, job.channel = docs, channel
+        asked = supplements.posting_items(job)
+    if asked:
+        agent.ends.insert(0, {"outcome": "ready", "record": {"summary": "Filled; documents missing.", "supplements": asked, "asked": []}})
     tasks.enqueue("apply", ref=f"job:{agent.job}", payload={"job_id": agent.job})
     assert tasks.drain() == 1
     with db.session() as s:
@@ -36,6 +44,31 @@ def choose(aid, tmp_path, item, library=False):
     path = tmp_path / "Proof.pdf"
     _pdf(path)
     return api.apply(aid, command(aid, "choose", item=item), (path.name, path.read_bytes(), library))
+
+
+def fake_writer(monkeypatch):
+    """The model that writes a requested document (supplement_build.write), and its check. Anything else: no model."""
+    from autoapply import llm
+
+    calls = []
+
+    def model(prompt, schema, **kwargs):
+        keys = set(schema["properties"])
+        calls.append((keys, prompt))
+        if keys == {"title", "text"}:
+            return {"title": "Work History" if "history" in prompt.lower() else "Document",
+                    "text": "Example Labs - Data Intern (2026)\n- Built SQL reports from the applicant's material."}
+        if keys == {"unsupported_claims", "missing"}:
+            return {"unsupported_claims": ["Example doubt."], "missing": []}
+        raise llm.LLMUnavailable("no model in tests")
+
+    monkeypatch.setattr(llm, "json", model)
+    return calls
+
+
+@pytest.fixture(autouse=True)
+def writer(monkeypatch):
+    return fake_writer(monkeypatch)
 
 
 @pytest.fixture(autouse=True)
@@ -80,11 +113,15 @@ def test_posting_to_exact_version_once(agent, tmp_path):
         assert delivery_review.current(s, app.drafts[-1]).items_json[0]["version_id"] == chosen["version_id"]
 
 
-def test_generated_preview_requires_selection(agent):
+def test_generated_preview_requires_selection(agent, writer):
     aid = start(agent, "Work History")
     item = api.get(aid)["items"][0]["id"]
     do(aid, "generate", item=item, confirmed=True, text="Built SQL reports.")
     assert tasks.drain() == 1
+    # the agent wrote it: the owner's words are an instruction in the prompt, the check's doubts stay with the document
+    wrote = [prompt for keys, prompt in writer if keys == {"title", "text"}]
+    assert len(wrote) == 1 and "Built SQL reports." in wrote[0] and "<profile>" in wrote[0] and "<job>" in wrote[0]
+    assert api.get(aid)["items"][0]["doubts"] == ["unsupported: Example doubt."]
     preview = api.get(aid)["items"][0]["preview"]
     with pytest.raises(delivery_review.Conflict):
         do(aid, "continue")
@@ -147,8 +184,6 @@ def test_mail_only_builds_a_reviewable_draft(agent, tmp_path):
         path = s.get(MaterialVersion, chosen["version_id"]).storage_key
     def compose(files):
         return outbox.compose(aid, kind="application", to="test@example.invalid", subject="Example", body="Attached.", attachments=files)
-    with pytest.raises(delivery_review.Conflict):
-        compose([])
     oid = compose([{"name": chosen["name"], "path": path}])
     assert api.get(aid)["items"][0]["evidence"] == "mail"
     with db.session() as s:
@@ -166,7 +201,11 @@ def test_portal_library_is_not_the_application_package(agent, tmp_path):
                        "supplement_evidence": {item["id"]: "library"}}})
     tasks.drain()
     sheet = api.get(aid)
-    assert sheet["phase"] == "waiting" and sheet["items"][0]["evidence"] == "library"
+    # what the browser showed is kept with the document (a library row, not yet the package): a note on the record,
+    # not a stop - the run's record is ready for the applicant
+    assert sheet["phase"] == "prepared" and sheet["items"][0]["evidence"] == "library"
+    with db.session() as s:
+        assert s.get(Application, aid).status == "draft_ready"
 
 
 def test_local_portal_upload_and_package_readback(agent, tmp_path):
@@ -194,8 +233,6 @@ def test_local_portal_upload_and_package_readback(agent, tmp_path):
         hands.supplement_targets = {"Proof.pdf": [selected]}
         hands.package_id = "a1"
         desk = run.Desk(tmp_path, hands, site="synthetic", mode="prepare", job_id=agent.job)
-        with pytest.raises(ValueError):
-            hands.upload("Proof.pdf", selector="#history")
         hands.upload("Proof.pdf", selector="#proof")
         assert page.evaluate("() => proof.files[0].size") == Path(path).stat().st_size
         desk.verify_attachment("Proof.pdf", "#library")
@@ -270,12 +307,31 @@ def test_issuer_documents_are_never_authored(agent, tmp_path, label):
         vid = material_versions.ensure(s, doc).id
     with pytest.raises(delivery_review.Conflict):
         do(aid, "choose", item=item["id"], version_id=vid)
+    # A document of another kind (a statement, a supporting document) is written by the agent like a work history.
     unknown = do(aid, "add", label="Supporting document")["items"][-1]
-    with pytest.raises(delivery_review.Conflict):
-        do(aid, "generate", item=unknown["id"], text="Unverified", confirmed=True)
+    assert unknown["kind"] == "other"
+    assert next(i for i in do(aid, "generate", item=unknown["id"], text="", confirmed=True)["items"]
+                if i["id"] == unknown["id"])["building"]
 
 
-def test_returned_draft_can_restart_without_prior_selection(agent, tmp_path):
+def test_an_empty_instruction_still_yields_a_written_document(agent, writer):
+    from pypdf import PdfReader
+    from autoapply.models import MaterialVersion
+
+    aid = start(agent, "Work History")
+    item = api.get(aid)["items"][0]["id"]
+    do(aid, "generate", item=item, confirmed=True)
+    assert tasks.drain() == 1
+    wrote = [prompt for keys, prompt in writer if keys == {"title", "text"}]
+    assert len(wrote) == 1 and "(none: write the complete document from the material)" in wrote[0]
+    assert any(keys == {"unsupported_claims", "missing"} for keys, _ in writer)      # the second pass ran
+    preview = api.get(aid)["items"][0]["preview"]
+    with db.session() as s:
+        text = PdfReader(s.get(MaterialVersion, preview["version_id"]).storage_key).pages[0].extract_text()
+    assert "Work History" in text and "Built SQL reports from the applicant" in text
+
+
+def test_returned_draft_restarts_with_the_chosen_document(agent, tmp_path):
     aid = start(agent, "Proof of enrollment")
     item = api.get(aid)["items"][0]
     choose(aid, tmp_path, item["id"])
@@ -283,11 +339,14 @@ def test_returned_draft_can_restart_without_prior_selection(agent, tmp_path):
         old = s.get(Application, aid).drafts[-1].id
     drafts.reject(old)
     assert not api.matches(1)
+    # Worked again after the record was sent back: the run starts (no stop before it) and is given the document the
+    # applicant chose; the record it reports stands.
+    agent.ends.append({"outcome": "ready", "record": {"summary": "Filled.", "files": [{"file": "Proof.pdf", "field": "Proof of enrollment"}]}})
     tasks.enqueue("apply", ref=f"job:{agent.job}", payload={"job_id": agent.job}, dedupe=False)
     assert tasks.drain() == 1
+    assert len(agent.seen) == 2 and "Proof.pdf" in agent.seen[-1]["files"]
     sheet = api.get(aid)
-    assert not sheet["locked"] and sheet["phase"] == "waiting" and not agent.seen
-    assert "choice" not in sheet["items"][0]
+    assert not sheet["locked"] and sheet["phase"] == "prepared"
     with db.session() as s:
         assert s.get(Application, aid).drafts[-1].id != old
 
@@ -295,9 +354,14 @@ def test_returned_draft_can_restart_without_prior_selection(agent, tmp_path):
 def test_preparation_preserves_instructions_and_selected_plan(agent, tmp_path):
     from test_onboarding_approval import _selected_plan
 
+    from autoapply import supplements
+
+    db.set_setting("submit.policy", "approve")
     with db.session() as s:
         s.get(Job, agent.job).docs_required = "Proof of enrollment"
+        asked = supplements.posting_items(s.get(Job, agent.job))
     note = "Use the shorter example."
+    agent.ends.append({"outcome": "ready", "record": {"supplements": asked, "asked": []}})
     tasks.enqueue("apply", ref=f"job:{agent.job}", payload={"job_id": agent.job, "instructions": note})
     assert tasks.drain() == 1
     with db.session() as s:
@@ -338,6 +402,38 @@ def test_revoked_history_cannot_be_reused_by_dropping_sources(agent, monkeypatch
     facts.clear()
     with pytest.raises(delivery_review.Conflict):
         do(aid, "generate", item=key, confirmed=True, sources=[], text="Wrote tests.")
+
+
+def test_history_references_saved_before_the_upgrade_still_hold(agent, monkeypatch):
+    """Before the upgrade a work-history reference was the confirmed item's revision id (an integer); the items are now
+    named by their own key. A generation queued and a document written before the upgrade keep working."""
+    from autoapply import supplements
+    from autoapply.models import FactRevision, SupplementSheet
+
+    monkeypatch.setattr(supplements, "history", lambda *args: [{"id": "exp-lantern", "source": "profile", "text": "Wrote tests."}])
+    with db.session() as s:
+        evidence = {"kind": "history", "title": "Lantern Works - Intern", "bullets": ["Wrote tests."], "ranges": [],
+                    "source_kind": "profile", "source_ref": "", "group": "g-lantern"}
+        rev = FactRevision(fact_key="exp-lantern", revision=1, project_key="exp-lantern", source_kind="profile",
+                           evidence_json=evidence, permitted_scope="applications")
+        s.add(rev)
+        s.flush()
+        old_id = rev.id
+    aid = start(agent, "Work history")
+    key = api.get(aid)["items"][0]["id"]
+    do(aid, "generate", item=key, confirmed=True, sources=["exp-lantern"], text="Wrote tests.")
+    with db.session() as s:     # the queued generation as it was stored before the upgrade
+        sheet = s.get(SupplementSheet, aid)
+        items = [dict(i) for i in sheet.items]
+        items[0]["recipe"] = {**items[0]["recipe"], "history": [old_id]}
+        sheet.items = items
+    assert tasks.drain() == 1
+    item = api.get(aid)["items"][0]
+    assert item.get("preview"), item
+    with db.session() as s:     # and the document as it was written before the upgrade
+        doc = s.get(Document, item["preview"]["document_id"])
+        doc.meta = {**doc.meta, "history_refs": [old_id]}
+    assert do(aid, "choose", item=key, version_id=item["preview"]["version_id"])["items"][0]["choice"] == item["preview"]
 
 
 def offline_worker(monkeypatch, channel, name, expected, *, resume=False):
@@ -401,23 +497,27 @@ def offline_worker(monkeypatch, channel, name, expected, *, resume=False):
     return seen
 
 
-@pytest.mark.parametrize("channel", ["", "PD Portal", "email"])
-def test_worker_handoff_against_offline_destination(agent, tmp_path, monkeypatch, channel):
+@pytest.mark.parametrize(("channel", "resume"), [("", False), ("PD Portal", False), ("PD Portal", True), ("email", False)])
+def test_worker_handoff_against_offline_destination(agent, tmp_path, monkeypatch, channel, resume):
     from autoapply.models import Outgoing
 
     aid = start(agent, "Proof of enrollment", channel)
     key = api.get(aid)["items"][0]["id"]
     choice = choose(aid, tmp_path, key)["items"][0]["choice"]
     expected = (tmp_path / "Proof.pdf").read_bytes()
-    for resume in ([False, True] if channel == "PD Portal" else [False]):
-        seen = offline_worker(monkeypatch, channel, choice["name"], expected, resume=resume)
+    for again in ([False, True] if resume else [False]):      # (resume: a second run reads back what the first uploaded)
+        seen = offline_worker(monkeypatch, channel, choice["name"], expected, resume=again)
         do(aid, "continue")
         assert tasks.drain() == 1
         with db.session() as s:
             task = s.query(Task).filter_by(kind="apply").order_by(Task.id.desc()).first()
             assert seen == [False], vars(task)
-        if channel == "PD Portal" and not resume:
-            assert api.get(aid)["items"][0]["evidence"] == "library"
+    if channel == "PD Portal" and resume:
+        assert api.get(aid)["items"][0]["evidence"] == "package"
+    elif channel == "PD Portal":
+        # read back in the portal's library only: kept with the document as what the browser showed (a note for
+        # the applicant), not a stop that needs another round (the package read-back: offline_worker resume=True)
+        assert api.get(aid)["items"][0]["evidence"] == "library"
     assert api.get(aid)["phase"] == "prepared"
     with db.session() as s:
         app = s.get(Application, aid)
@@ -474,6 +574,91 @@ def test_same_category_slot_and_fresh_evidence_before_send(agent, tmp_path):
         assert not desk.sending_started and letter["id"] not in desk.supplement_evidence
         assert "Missing documents" in desk.hand_window()
         browser.close()
+
+
+def _library_transcript(tmp_path, name):
+    from autoapply import material_versions
+
+    path = tmp_path / name
+    _pdf(path)
+    with db.session() as s:
+        doc = Document(name=name, path=str(path), kind="transcript")
+        s.add(doc)
+        material_versions.ensure(s, doc)
+        return doc.id
+
+
+def test_a_posting_that_lists_a_transcript_starts_and_uploads_the_only_one_in_the_library(agent, tmp_path):
+    """PD Portal postings nearly all list a transcript. The application used to stop before it began until the
+    applicant picked a file, then was prepared and approved again. With one transcript in the library the run starts,
+    is given it and told to upload it, and the choice is on the application's journal."""
+    from autoapply.agent import work
+
+    db.set_setting("submit.policy", "auto")
+    _library_transcript(tmp_path, "Transcript-Robin-Vale.pdf")
+    with db.session() as s:
+        s.get(Job, agent.job).docs_required = "Resume, Transcript"
+    agent.ends.append({"outcome": "submitted", "record": {"summary": "Sent.", "files": [{"field": "Transcript", "file": "Transcript-Robin-Vale.pdf"}],
+                       "confirmation": {"words": "Application received", "url": "https://careers.acme.example/done", "ties_to_posting": "Backend Intern"}}})
+    tasks.enqueue("apply", ref=f"job:{agent.job}", payload={"job_id": agent.job})
+    assert tasks.drain() == 1
+    run = agent.seen[0]
+    assert run["mode"] == "auto" and "Transcript-Robin-Vale.pdf" in run["files"]
+    assert "upload 'Transcript-Robin-Vale.pdf' (the only one in the library)" in run["answers"]["(documents the posting asks for)"]
+    with db.session() as s:
+        app = s.get(Job, agent.job).application
+        assert app.status == "submitted" and s.get(supplements_model(), app.id) is None
+        aid = app.id
+    assert any(e["kind"] == "note" and "Transcript-Robin-Vale.pdf" in e["text"] for e in work.journal(aid))
+
+
+def supplements_model():
+    from autoapply.models import SupplementSheet
+    return SupplementSheet
+
+
+def test_several_transcripts_the_newest_is_used_and_noted(agent, tmp_path):
+    db.set_setting("submit.policy", "approve")
+    _library_transcript(tmp_path, "Transcript-2025.pdf")
+    _library_transcript(tmp_path, "Transcript-2026.pdf")
+    with db.session() as s:
+        s.get(Job, agent.job).docs_required = "Unofficial transcript"
+    agent.ends.append({"outcome": "ready", "record": {"summary": "Filled."}})
+    tasks.enqueue("apply", ref=f"job:{agent.job}", payload={"job_id": agent.job})
+    assert tasks.drain() == 1
+    told = agent.seen[0]["answers"]["(documents the posting asks for)"]
+    assert "upload 'Transcript-2026.pdf' (the newest of" in told and "Transcript-2025.pdf" in told
+    with db.session() as s:
+        assert s.get(Job, agent.job).application.status == "draft_ready"
+
+
+def test_a_posting_that_says_no_transcript_is_required_asks_for_none():
+    from types import SimpleNamespace
+    from autoapply.supplements import posting_items
+
+    for text in ("No transcript required", "Transcripts are not required", "Résumé, cover letter (no transcript needed)",
+                 "Please do not send reference letters", "成绩单无需提交"):
+        assert posting_items(SimpleNamespace(docs_required=text, jd_text="")) == [], text
+    asked = posting_items(SimpleNamespace(docs_required="Resume, Transcript, No reference letters required", jd_text=""))
+    assert [i["label"] for i in asked] == ["Transcript"]
+
+
+def test_documents_chosen_in_auto_mode_go_on_without_a_new_approval(agent, tmp_path):
+    """The applicant gives the document the run could not find: in "auto" the run goes on and sends - not a forced
+    preparation and a second approval."""
+    aid = start(agent, "Proof of enrollment", policy="auto")
+    key = api.get(aid)["items"][0]["id"]
+    choose(aid, tmp_path, key)
+    do(aid, "continue")
+    with db.session() as s:
+        payload = s.query(Task).filter_by(kind="apply", status="queued").one().payload
+        assert payload.get("continuation") and not payload.get("review_only")
+    agent.ends.append({"outcome": "submitted", "record": {"summary": "Sent.", "files": [{"file": "Proof.pdf", "field": "Proof of enrollment"}],
+                       "confirmation": {"words": "Thanks", "url": "https://careers.acme.example/done", "ties_to_posting": "Backend Intern"}}})
+    assert tasks.drain() == 1
+    assert agent.seen[-1]["mode"] == "auto" and "Proof.pdf" in agent.seen[-1]["files"]
+    with db.session() as s:
+        assert s.get(Application, aid).status == "submitted"
 
 
 def test_file_size_limits_parse_whole_values_only():

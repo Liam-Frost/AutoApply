@@ -55,7 +55,8 @@ def test_a_changed_fact_stops_the_applications_that_use_it_until_the_applicant_d
         assert s.get(Todo, card.id).status == "done"
 
 
-def test_keeping_the_old_value_leaves_it_pending_without_sending(agent):  # noqa: F811
+def test_keeping_it_as_it_is_gives_the_approval_back(agent):  # noqa: F811
+    """Owner-visible: "keep as is" after a profile change restores the earlier approval when the record is unchanged."""
     from autoapply import drafts, knowledge, tasks
     from autoapply.api.main import facts_decide
     from autoapply.models import Job, Task, Todo
@@ -73,6 +74,8 @@ def test_keeping_the_old_value_leaves_it_pending_without_sending(agent):  # noqa
     with db.session() as s:
         card = s.query(Todo).filter_by(kind="facts_changed").one()
     facts_decide(card.id, {"action": "keep", "application_ids": [_app(agent.job)]})
-    assert _state(agent.job)[:2] == ("draft_ready", [("pending", 1, 0)])
+    status, records = _state(agent.job)[:2]
+    assert status == "approved" and records[-1][0] == "approved"
     with db.session() as s:
-        assert s.query(Task).filter_by(kind="apply", status="queued").count() == 0
+        assert s.query(Task).filter_by(kind="apply", status="queued").count() == 1      # its run goes on, as approved
+        assert s.get(Todo, card.id).status == "done"

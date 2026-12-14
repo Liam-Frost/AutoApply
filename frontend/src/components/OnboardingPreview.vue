@@ -29,6 +29,11 @@ const material = computed(() => sources.value.find(s => s.key === choice.value))
 const local = ref(null)
 const answer = ref('')
 const selected = ref([])
+// What the AI analysis sends, and to whom, is said once - not asked before every analysis.
+const NOTICE = 'aa.preview.aiNotice'
+const seen = () => { try { return localStorage.getItem(NOTICE) === '1' } catch { return false } }
+const noticed = ref(seen())
+function notice() { noticed.value = true; try { localStorage.setItem(NOTICE, '1') } catch { /* private window */ } }
 const busy = ref('')
 const error = ref('')
 const loaded = ref(false)
@@ -129,6 +134,7 @@ function exit() { clear(); posting.value = ''; choice.value = '' }
 function run(ai = false) {
   if (busy.value) return
   if (!ai) clear()
+  else notice()
   busy.value = ai ? 'ai' : 'local'
   error.value = ''
   answer.value = ''
@@ -142,6 +148,7 @@ function run(ai = false) {
     if (ai) answer.value = result.analysis
     else {
       local.value = result
+      if (result.service) selected.value = result.pairs.map((_, i) => i)
       expiry = setTimeout(() => { clear(); error.value = t('onboarding.expired') }, Math.max(0, Date.parse(result.expires_at) - Date.now()))
     }
     busy.value = ''
@@ -242,7 +249,7 @@ onUnmounted(() => { window.removeEventListener('pagehide', exit); exit() })
         </template>
       </section>
       <div v-if="local.service" class="field">
-        <p>{{ $t('onboarding.disclose', { model: local.service.model, endpoint: local.service.endpoint }) }}</p>
+        <p v-if="!noticed" class="hint">{{ $t('onboarding.disclose', { model: local.service.model, endpoint: local.service.endpoint }) }}</p>
         <button :disabled="!!busy || !selected.length" @click="run(true)">{{ $t('onboarding.analyse') }}</button>
         <p v-if="answer" class="quote">{{ answer }}</p>
       </div>

@@ -93,6 +93,7 @@ def migrate() -> None:
     values it was running with, so that making the built-in defaults neutral changes nothing for it."""
     from .models import Job, Setting
 
+    keep_school()
     with db.session() as s:
         if s.get(Setting, "onboarding.done") is not None:
             return
@@ -111,6 +112,29 @@ def migrate() -> None:
     employers.migrate_legacy()
 
 
+def keep_school() -> None:
+    """Once per data folder: an installation that used the school portal before its features became a choice (#201)
+    keeps it - shown, and scanned as it was. Before, scanning followed sources.pdportal alone; now it also needs
+    persona.portal, so a school portal in use (its source switched on, or postings read from it) is that choice."""
+    from .models import Job, Setting
+
+    with db.session() as s:
+        if s.get(Setting, "migrated.school_portal") is not None:
+            return
+        s.add(Setting(key="migrated.school_portal", value="true"))
+        row = s.get(Setting, "persona")
+        p = db._loads(row.value) if row is not None else {}
+        p = p if isinstance(p, dict) else {}
+        scanning = s.get(Setting, "sources.pdportal")
+        used = (scanning is not None and db._loads(scanning.value) is True) or s.query(Job.id).filter(Job.source == "pdportal").first() is not None
+        if used and p.get("portal") != "ubc":
+            value = db._dumps({**p, "portal": "ubc"})
+            if row is None:
+                s.add(Setting(key="persona", value=value))
+            else:
+                row.value = value
+
+
 def template(p: dict[str, Any]) -> dict[str, Any]:
     """Settings that follow from a persona without asking a model."""
     st, fd = STAGES.get(p.get("stage") or "", {}), FIELDS.get(p.get("field") or "", {})
@@ -123,7 +147,7 @@ def template(p: dict[str, Any]) -> dict[str, Any]:
         "intake.title_none": list(dict.fromkeys([*st.get("exclude", []), *fd.get("not", [])])),
         "intake.countries": [c.upper() for c in p.get("countries") or []],
         "queue.min_score_for_draft": st.get("min_draft", 8.0) if p.get("strategy") != "targeted" else 11.0,
-        "submit.policy": "approve",  # Read compatibility only. No persona action writes this setting.
+        "submit.policy": "auto",  # Read compatibility only (the default, consents.DEFAULTS). No persona action writes this setting.
         "tailor.target_pages": 0 if p.get("field") == "academic" else st.get("pages", 0),   # an academic CV has no page limit
         "tailor.allow_drop": False,
         "sources.bigtech": {k: bool(fd.get("bigtech")) for k in LEGACY["sources.bigtech"]},
@@ -270,7 +294,8 @@ def apply(p: dict[str, Any], settings: dict[str, Any], scoring_md: str = "") -> 
     clean = {**EMPTY, **{k: v for k, v in p.items() if k in EMPTY}}
     db.set_setting("persona", clean)
     for k, v in {**template(clean), **settings}.items():
-        if k in {"intake.title_any", "intake.title_role_any", "intake.title_none", "intake.countries", "sources.bigtech", "sources.search_terms"}:
+        if k in {"intake.title_any", "intake.title_role_any", "intake.title_none", "intake.countries", "sources.bigtech",
+                 "sources.search_terms", "tailor.target_pages"}:   # the page target follows the career stage
             db.set_setting(k, v)
     if scoring_md.strip():
         knowledge.write("scoring", scoring_md.strip() + "\n", source="user", note="first-run guide")

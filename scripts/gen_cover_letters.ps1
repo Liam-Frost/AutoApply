@@ -45,8 +45,8 @@ $w.DisplayAlerts = 0
 $w.AutomationSecurity = 3
 try {
   foreach ($L in $spec) {
-    if (-not $L.name -or -not $L.template -or (Get-TemplateDigest $Template) -ne $L.template) {
-      throw 'The template or signature needs review.'
+    if (-not $L.template -or (Get-TemplateDigest $Template) -ne $L.template) {
+      throw 'The template needs review.'
     }
     $dir = Join-Path $OutBase $L.folder
     New-Item -ItemType Directory -Force $dir | Out-Null
@@ -96,8 +96,7 @@ try {
         $r.Find.Execute($rp.find, $true, $false, $false, $false, $false, $true, 0, $false, $rp.with, 2) | Out-Null
       }
     }
-    Set-Para $d 1 $L.name | Out-Null
-    Set-Para $d 21 $L.name | Out-Null
+    # The template's own name lines (1 and 21) are the applicant's and stay as they are.
     $d.Save()
     $d.Close($false)
     Log 'Saved the letter'

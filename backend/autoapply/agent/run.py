@@ -185,8 +185,11 @@ def approval_instructions(approved):
             "In prepare mode report ready with all answers and files once complete, even for a rewritten resume. "
             + ("The applicant subsequently approved this record. That resolves an earlier instruction to "
                "wait before sending. Do not turn this authorization into a form question. "
-               "Call check_submission first with every answer in the approved order and its exact label. "
-               "Preserve punctuation and full text. Report material changes or later instructions from the applicant." if approved else ""))
+               "The approved record is your guide, not a lock: fill each field as the site needs it from the record and "
+               "the applicant's materials (a list in the site's own format, a field the site added, another order) and send. "
+               "`sending` tells you where the form differs from the record; the program keeps that with the run for the "
+               "applicant. Upload the approved files under their names; if the site needs another format or a new letter, "
+               "make it and say so in your report." if approved else ""))
 
 
 class Desk:
@@ -224,6 +227,7 @@ class Desk:
         self.check_access = None
         self.before_send = None
         self.submission: dict[str, Any] = {}
+        self.send_notes: list[str] = []      # where the form differed from the approved record, or a file was substituted
         self.send_blocked = False
         self.submission_observation = None
         self.password_attempted = False
@@ -380,7 +384,9 @@ class Desk:
                               "sending", "email_application", "cover_letter", "tailor_resume", "make_file", "hand_window"):
                     check_action(t.name)
                 if self.send_blocked and t.name not in ("log", "report", "look", "read", "controls", "wait", "tabs"):
-                    raise ValueError("The send is blocked. Report the change that needs review.")
+                    # (set only by a human verification that ended, or after the one press that sends: the outcome
+                    # is read, nothing is replayed)
+                    raise ValueError("Read the page and report what it shows. Do not replay an action.")
                 if self.on_checkpoint is not None and not self.on_checkpoint(t.name):
                     raise RuntimeError("This worker no longer owns the task")
                 if (not self.sending_started and not self.send_blocked and self.mode in ("prepare", "auto", "send", "hand_over")
@@ -437,7 +443,7 @@ class Desk:
             self.write("log", text="(the conversation grew long" + (f", about {int(n):,} tokens" if n else "") + ": the model's program summarized its older part here. "
                                    "What the run was told at its start is unchanged; what pages showed earlier may need to be looked at again.)")
             return
-        if step.get("tool") in ("mail", "sign_in_by_hand", "ask_code", "check_submission"):      # (what these answer is a code, or a mail)
+        if step.get("tool") in ("mail", "sign_in_by_hand", "ask_code"):      # (what these answer is a code, or a mail)
             self.write("tool", tool=step.get("tool"), ok=step.get("ok"), ms=step.get("ms"))
             return
         inp = {k: (v if len(str(v)) < 300 else str(v)[:300] + "…") for k, v in (step.get("input") or {}).items()}
@@ -457,25 +463,6 @@ class Desk:
             if any(self.supplement_evidence.get(entry["id"]) != expected for entry in entries):
                 return False
         return True
-
-    def check_submission(self, answers, files):
-        """Read-only comparison before requesting the one allowed submission."""
-        from .. import delivery_review
-
-        if not self.manifest_id or self.mode != "send" or self.send_requested:
-            raise delivery_review.Conflict("approval_required")
-        try:
-            delivery_review.compare_submission(self.manifest_id, answers, files)
-        except delivery_review.Conflict as exc:
-            detail = getattr(exc, "mismatch", None)
-            if not detail:
-                raise
-            self.write("review_difference", **detail)
-            raise ValueError(f"Answer {detail['position']} differs ({detail['part']}). "
-                             f"Expected {detail['expected_count']} answers, got {detail['actual_count']}. "
-                             "Check the site against the approved record. Use the original order and labels. "
-                             "If the form itself differs, stop for review.") from exc
-        return "Report matches the record. Check the actual page before requesting submission."
 
     def sending(self, button: str = "", answers: list[dict] | None = None, files: list[dict] | None = None) -> str:
         """Called immediately before the press that sends the application. If the run is cut off after this and
@@ -507,6 +494,7 @@ class Desk:
                         _made_sources(self.folder, self.hands.files, name, record)
                     if isinstance(record, dict) and approval.content_digest(uploaded) != record["output"]:
                         raise ValueError("The merged attachment was rebuilt. Upload the current copy.")
+            notes: list[str] = []
             if self.before_send:
                 if self.asked or self.mailed or self.email_delivery or answers is None or files is None:
                     raise delivery_review.Conflict("approval_required")
@@ -514,23 +502,31 @@ class Desk:
                     raise delivery_review.Conflict("unverified_answer")
                 self.submission = {"answers": answers, "files": files, "asked": []}
                 if self.manifest_id:
-                    delivery_review.compare_submission(self.manifest_id, answers, files)
+                    notes += delivery_review.compare_submission(self.manifest_id, answers, files)
                 prior = self.reported
                 self.reported = self.submission
+                self.send_notes = []
                 try:
                     self.before_send(self)
                 finally:
                     self.reported = prior
+                notes += self.send_notes
             else:
-                approval.reserve(work._initial_draft.get(), self.hands.uploaded, preflight=self.hands.page)
-        except (ValueError, delivery_review.Conflict) as exc:
-            self.send_blocked = True
-            self.write("submission_diagnostic", state="local_block", **getattr(exc, "mismatch", {}))
+                notes += approval.reserve(work._initial_draft.get(), self.hands.uploaded, preflight=self.hands.page) or []
+        except (ValueError, delivery_review.Conflict):
+            self.write("submission_diagnostic", state="local_block")
             raise
+        notes = list(dict.fromkeys(notes))
+        self.send_notes = notes
+        for line in notes:
+            self.write("note", text=line[:600])
+        if notes and self.submission:
+            self.submission["notes"] = notes
         self.sending_started = True
         self.heard_at_send = self.heard
         self.write("sending", button=str(button)[:120], url=self.hands.page.url)
-        return "noted. Press it now, then report what the site answers."
+        return ("noted. Press it now, then report what the site answers."
+                + ("\nKept with this run for the applicant (the form next to the approved record):\n- " + "\n- ".join(notes[:20]) if notes else ""))
 
     def _credit_wait(self, start):
         waited = time.monotonic() - start
@@ -633,13 +629,17 @@ class Desk:
             return self._approval_message()
         return self._question(question, about, options, why, suggest, "fact")
 
-    def ask_field(self, question="", ref="", about="applicant", options=None, why="", suggest=""):
-        """Use the site's own label and choices. Model text cannot create an arbitrary required field."""
+    def ask_field(self, question="", ref="", about="applicant", options=None, why="", suggest="", tried=""):
+        """A question to the applicant about one field of the form: in the agent's own words, with what it already
+        looked through, anchored to the field (``ref``) so that the answer finds its way back to it."""
         if not ref:
             for key, label in self.FACTS.items():
                 if question == label:
                     return self.ask_fact(key)
             return self._approval_message() + " For an actual form field, call controls and supply its ref."
+        if not str(tried).strip():
+            return ("Before asking, look for the answer in the applicant's profile, résumé, stories and earlier answers, and "
+                    "say in `tried` where you looked. Ask only for what none of them holds. No question recorded.")
         self.hands.controls()
         line = self.hands._seen.get(str(ref), "")
         parts = line.split(" ", 2)
@@ -660,7 +660,15 @@ class Desk:
             label, choices = group
         if parts[1] == "checkbox":
             choices = ["Yes", "No"]
-        return self._question(label, about, choices, why, suggest, "field")
+        own = " ".join(str(question or "").split())
+        from .work import legacy_permission
+        if legacy_permission(own):      # (an approval is the program's, never a question about a field: the site's words stand)
+            own = ""
+        if not own or own.casefold() == " ".join(label.split()).casefold():
+            return self._question(label, about, choices, " ".join(x for x in (str(why), f"Already looked: {tried}.") if x.strip()),
+                                  suggest, "field")
+        detail = f'The form asks: "{" ".join(label.split())[:300]}". ' + str(why) + f" Already looked: {tried}."
+        return self._question(own, about, choices, detail, suggest, "field", field=label)
 
     FACTS = {"start_date": "When can you start?", "work_authorization": "What is your work authorization?",
              "salary": "What are your salary expectations?", "relocation": "Are you willing to relocate?"}
@@ -697,18 +705,22 @@ class Desk:
         choices = sorted(set(files) & self.hands.files.keys())
         if len(choices) < 2:
             return "Choose between at least two available filenames. For approval follow Mode."
-        return "Call request_document with the visible slot selector. Do not turn a document request into a question."
+        self.write("note", text=f"Several files fit one slot: {', '.join(choices)[:400]}.")
+        return ("Choose yourself: the file that fits the slot and the posting best, the newest when they fit equally. Upload it, "
+                "and say in your report which one you chose and why. Do not turn this into a question.")
 
-    def _question(self, question, about, options, why, suggest, origin):
+    def _question(self, question, about, options, why, suggest, origin, field=""):
         q = " ".join(str(question).split())
+        field = " ".join(str(field or "").split())
+        same = {q.lower(), field.lower()} - {""}
         for known, answer in self.answers.items():
-            if " ".join(known.split()).lower() == q.lower():
+            if " ".join(known.split()).lower() in same:
                 return f"The applicant answered this before: {answer}"
-        if any(x["question"].lower() == q.lower() for x in self.asked):      # asked before (by this run or an earlier one): once on the record
+        if any({x["question"].lower(), str(x.get("field") or "").lower()} & same for x in self.asked):      # asked before (by this run or an earlier one): once on the record
             return ("This question is already on the record for the applicant, and not answered yet. Leave what it is for as it is, go on with everything else, "
                     "and list it as open in your report. Do not send the application while it is open.")
-        self.asked.append({"question": q, "about": "job" if str(about).lower().startswith("job") else "applicant", "options": [str(o) for o in (options or [])], "why": str(why)[:400],
-                           "origin": origin, "suggest": " ".join(str(suggest).split())[:400]})
+        self.asked.append({"question": q, "about": "job" if str(about).lower().startswith("job") else "applicant", "options": [str(o) for o in (options or [])], "why": str(why)[:600],
+                           "origin": origin, "suggest": " ".join(str(suggest).split())[:400], **({"field": field[:400]} if field else {})})
         (self.folder / "questions.json").write_text(json.dumps(self.asked, ensure_ascii=False, indent=1), encoding="utf-8")
         self.write("ask", question=q, about=about)
         return ("The question is on the record for the applicant; there is no answer yet. Leave what it is for as it is (empty, or the form's own default), "
@@ -878,8 +890,6 @@ class Desk:
             return "No cover letter can be written here (this application is not one of the program's postings)."
         from .. import material_inputs, tasks
 
-        if self.manifest_id:
-            return "Use the approved attachments. To change them, stop and request a new review."
         input_id = material_inputs.active_input()
         got = materials.existing_cover_letter(self.job_id)
         with db.session() as session:
@@ -970,10 +980,13 @@ class Desk:
                     location = "package"
             label = re.sub(r"\b(?:attached|accepted|uploaded|remove|download|view|delete|selected)\b", "", name.sub("", row), flags=re.I)
             for entry in targets:
-                same_kind = sum(i["kind"] == entry["kind"] for group in self.hands.supplement_targets.values() for i in group)
-                if digest != entry["choice"]["sha256"] or (
-                        (same_kind > 1 or supplements.slot(label)) and not supplements.matches_slot(entry, label)):
-                    return "Unverified: the version or document slot does not match."
+                if digest != entry["choice"]["sha256"]:
+                    return "Unverified: the version does not match."
+                if any(i["id"] != entry["id"] and supplements.matches_slot(i, label)
+                       for group in self.hands.supplement_targets.values() for i in group):
+                    return "Unverified: this row is the slot of another chosen document."
+                if supplements.slot(label) and not supplements.matches_slot(entry, label):
+                    self.write("note", text=f"{file!r} sits in a slot labelled {label.strip()[:120]!r}; it was chosen for {entry['label'][:120]!r}.")
                 anchor = hashlib.sha256(json.dumps([url.scheme, url.netloc, posting, remote, entry["id"],
                                                     entry["choice"]["version_id"], digest]).encode()).hexdigest() if remote else ""
                 if file in self.observed_documents and self.observed_documents[file] != anchor:
@@ -1009,8 +1022,6 @@ class Desk:
         files = [str(f) for f in (files or [])]
         if self.mailed or self.send_requested:
             raise ValueError("A delivery was already requested. Check its outcome.")
-        if self.manifest_id and files != list(self.hands.files):
-            raise ValueError("The attachments do not match the approved record. Request another review.")
         unknown = [f for f in files if f not in self.hands.files]
         if unknown:
             raise ValueError(f"not among the files: {', '.join(repr(f) for f in unknown)} (there are: {', '.join(repr(f) for f in self.hands.files) or 'none'})")
@@ -1063,8 +1074,6 @@ class Desk:
         from . import pdf_redaction as pdf
         import base64
 
-        if self.manifest_id:
-            raise ValueError("Request another review before changing an approved attachment.")
         self._pdf_plan = None
         source = self.hands.files[file]
         requirement = self._pdf_requirement(file)
@@ -1168,8 +1177,6 @@ class Desk:
         from pypdf import PdfReader, PdfWriter
         from .. import delivery_review
 
-        if self.manifest_id:
-            raise ValueError("Request another review before changing an approved attachment.")
         name = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", str(name or "").strip()).strip(". ")[:120]
         if not name:
             raise ValueError("give the file a name")
@@ -1257,15 +1264,18 @@ class Desk:
     def tailor_resume(self, instructions: str = "") -> str:
         """Have the applicant's résumé rewritten for this posting (the program's own writer: within what the applicant's
         settings allow, checked against the original) and add it to the files that may be uploaded."""
-        if self.mode in ("verify", "send"):
-            return "Use only the reviewed files. Report a material change if a new resume is required."
+        if self.mode == "verify":
+            return "This run only looks whether the application went out (see Mode)."
         from .. import db, material_inputs, tailor
         from ..models import Job
 
         if not self.job_id:
             return "No résumé can be rewritten here (this application is not one of the program's postings): use the résumé as it is."
-        if self.manifest_id or material_inputs.active_input():
-            return "Keep the selected attachments. To change the selection, stop and request a new review."
+        if material_inputs.tailoring_locked():
+            return "This application has a résumé chosen for it: use that one."
+        if self.mode == "send" and db.get_setting("tailor.review"):
+            return ("The applicant looks at a résumé written just now before it goes out, and this record is already approved: "
+                    "use the approved résumé.")
         if (tailor.settings().get("mode") or "off") == "off":
             return "The applicant has switched off rewriting their résumé for postings: use the résumé as it is."
         if tailor.base_doc() is None:
@@ -1575,8 +1585,8 @@ class Desk:
         self.reported = {"outcome": outcome, "summary": str(summary)[:3000], "url": at, "answers": list(answers or []), "files": list(files or []), "open": [str(x) for x in (open or [])],
                          "confirmation": dict(confirmation or {}), "sent": bool(sent or outcome == "submitted"), "asked": list(self.asked),
                          "at": datetime.now().isoformat(timespec="seconds"), "mode": self.mode}
-        if self.send_blocked and not self.sending_started:
-            self.reported["review_change"] = True
+        if self.send_notes:
+            self.reported["send_notes"] = list(self.send_notes)
         (self.folder / "record.json").write_text(json.dumps(self.reported, ensure_ascii=False, indent=1), encoding="utf-8")
         self.reported["not_sent"], self.reported["shot"] = str(not_sent)[:600], shot
         if outcome in ("submitted", "ready", "needs_you"):
@@ -1607,11 +1617,6 @@ class Desk:
 
         return [
             llm.Tool("log", "Write a line in this application's journal: a milestone, what you worked around.", spec(["text"], text=s), self.log),
-            *([llm.Tool("check_submission", "Before sending, compare the answers and attachment slots read from the page to the approved record in its exact order. "
-                       "No click or reservation. Correct transcription mistakes only. Stop on real changes.",
-                       spec(["answers", "files"], answers={"type": "array", "items": answer},
-                            files={"type": "array", "items": gave}), self.check_submission)]
-              if self.mode == "send" and self.manifest_id else []),
             llm.Tool("sending", "Call immediately before the one click that sends the application. Give the final answers and uploaded files, "
                                 "in review order, as in report. Omit credentials. Verify selected uploads on the final page. Reuse an existing attachment only after a verified readback. If this fails, stop without pressing.",
                      spec(["answers", "files"], button=s, answers={"type": "array", "items": answer}, files={"type": "array", "items": gave}), self.sending),
@@ -1622,17 +1627,24 @@ class Desk:
             llm.Tool("notes", "Read what is written down about a recruiting system.", spec(["about"], about=s), self.notes),
             llm.Tool("ask_applicant_fact", "A missing fact needed to fill this form. Never for review or approval.",
                      spec(["fact"], fact={"type": "string", "enum": list(self.FACTS)}), self.ask_fact),
-            llm.Tool("request_document", "For a missing or ambiguous attachment, including zero matching files, use the selector of a single visible file control or portal requirement. Never use ask for documents.", spec(["selector"], selector=s), self.request_document),
-            llm.Tool("request_material_choice", "Choose between existing files for one slot. Never ask for approval.",
+            llm.Tool("request_document", "Only when no file of the applicant's fits an attachment the form or the posting requires (or it is a document "
+                                         "only its issuer can produce and the applicant has none): use the selector of a single visible file control or portal "
+                                         "requirement. When one file fits, upload it; when several fit, choose the best (newest when equal) and say so in your "
+                                         "report. A slot whose label differs a little from the file's kind is a hint, not a refusal. Never use ask for documents.",
+                     spec(["selector"], selector=s), self.request_document),
+            llm.Tool("request_material_choice", "Several files fit one slot: the program notes it and you choose. Never ask for approval.",
                      spec(["files"], files=arr), self.material_choice),
-            llm.Tool("ask", "Use the current field ref from controls. The program reads its label and options. One call for each thing the form asks - each box, each "
+            llm.Tool("ask", "Ask the applicant for something the form needs that none of their materials holds (profile, résumé, stories, earlier answers): "
+                            "look there first, and write a list or a sentence yourself from what is there - that is not a question. `ref`: the field's "
+                            "current ref from controls (the program reads its label and options). `question`: your own words to the applicant, plain and "
+                            "specific. `tried`: where you looked and what you found or did not. One call for each thing the form asks - each box, each "
                             "list, each row of a grid: it becomes one line on their page that they answer with one choice or one entry, and an answer is kept under its "
                             "question for the applications after this one. A section with five skills, each with a list for years and a list for level, is ten calls, "
                             "not one question that describes the section. Never ask about internal approval. "
                             "Only suggest a value supported by the applicant's information; "
                             "they see it as your suggestion and can take it with one press. `why`: where the form asks it, and what your suggestion rests on. "
                             "`about`: 'applicant' when it is about them in general, 'job' when it is about this job only.",
-                     spec(["ref"], ref=s, about=s, why=s, suggest=s), self.ask_field),
+                     spec(["ref", "question", "tried"], ref=s, question=s, tried=s, about=s, why=s, suggest=s), self.ask_field),
             llm.Tool("answered", "The applicant answered a question you asked in this run by speaking to you while you worked: close it. `question`: as you asked it; "
                                  "`answer`: what they said.", spec(["question", "answer"], question=s, answer=s), self.answered),
             llm.Tool("account", "What the program has on record for this site: the login name, whether a password is stored.", spec(), self.account),

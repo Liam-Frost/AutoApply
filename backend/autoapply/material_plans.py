@@ -22,8 +22,10 @@ def job_revision(job):
 
 
 def identity():
-    """Use explicit profile fields, never the first two lines of an arbitrary résumé."""
-    names, contacts = set(), []
+    """The name the applicant's documents are signed with (see material_letters.sender) and the profile's contacts."""
+    from . import material_letters
+
+    contacts = []
     for sec in knowledge.split_sections(knowledge.read("profile")):
         if not re.fullmatch(r"identity(?: & contact)?|contact|preamble|identité|"
                             r"(?:\u8eab\u4efd\u4e0e)?\u8054\u7cfb\u65b9\u5f0f", sec["title"], re.I):
@@ -31,22 +33,15 @@ def identity():
         for line in sec["body"].splitlines():
             if fact_review.SKIP.search(line) or material_selection.PLACEHOLDER.search(line):
                 continue
-            form_name = re.fullmatch(r"[-* ]*name on forms\s*[:：]\s*\*\*([^*]+)\*\*(?:\s+.*)?", line, re.I)
-            if form_name and form_name[1].strip() and line.count("**") == 2:
-                names.add(form_name[1].strip())
-                continue
             key, _, value = line.replace("**", "").lstrip("-* ").replace("\uff1a", ":").partition(":")
             key, value = key.casefold().strip(), value.strip()
-            if value and re.fullmatch(r"(?:full )?name|nom(?: complet)?|\u59d3\u540d", key):
-                names.add(value)
             if value and re.fullmatch(r"contact|e-?mail|courriel|(?:t[eé]l[eé])?phone|\u90ae\u7bb1|"
                                       r"\u7535\u8bdd|\u8054\u7cfb\u65b9\u5f0f", key):
-                if re.fullmatch(r"e-?mail|courriel|\u90ae\u7bb1", key):
-                    address = re.fullmatch(r"([^\s@]+@[^\s@]+)\s+\(.*\)", value)
-                    if address:
-                        value = address[1]
+                # the detail itself, not a note written after it ("(Canada)", "(older letters misspell it ...)")
+                found = material_letters.bare([value])
+                value = material_letters.contact_line({**found, "link": ""}) or value
                 contacts.append(value)
-    return {"name": next(iter(names)) if len(names) == 1 else "", "contact": " · ".join(dict.fromkeys(contacts))}
+    return {"name": material_letters.sender()["name"], "contact": " · ".join(dict.fromkeys(contacts))}
 
 
 def _candidate(s, doc, v):
@@ -111,9 +106,7 @@ def _requirements(job, body):
                                "excluded_versions", "original", "reviewed") if k in body}
     required = _formats(job)
     if required:
-        if len(required) > 1 or req.get("formats") and required[0] not in req["formats"]:
-            req["unknown"] = True
-        req["formats"] = required
+        req["formats"] = required      # (a posting naming both formats accepts either)
     return {**req, "channel": channel}
 
 
@@ -133,8 +126,7 @@ def output_problems(job, constraints, fmt, size_bytes, channel=""):
         reasons.append("channel")
     required = _formats(job)
     fmt = fmt.lower().lstrip(".")
-    if (req.get("unknown") or len(required) > 1 or required and fmt not in required
-            or req.get("formats") and fmt not in req["formats"] or fmt not in ("docx", "pdf")):
+    if required and fmt not in required or req.get("formats") and fmt not in req["formats"] or fmt not in ("docx", "pdf"):
         reasons.append("format")
     if req.get("max_bytes") and size_bytes > req["max_bytes"]:
         reasons.append("too_large")
@@ -153,6 +145,11 @@ def _direction(s, job):
 
 def _history(facts):
     return [p for p in facts if p["kind"] == "history"]
+
+
+def _facts(s, app_id, req):
+    """All the experience the applicant saved and did not exclude: nothing has to be granted first."""
+    return fact_review.usable(s, app_id, req)
 
 
 def _settings():
@@ -224,11 +221,12 @@ def create(s, job, body):
     else:
         reasons.extend(selection["reasons"])
     constraints["selection"] = selection
-    facts = fact_review.permitted(s, app_id, req) if method == "compose" or body.get("complete_history") else []
+    facts = _facts(s, app_id, req) if method == "compose" or body.get("complete_history") else []
     selected = []
     if method == "compose":
         choices = [p for p in facts if p["kind"] == "project"] or facts
         locked = [p["key"] for p in choices if p["scope"] == "lock"] + body.get("locked", [])
+        # A quick preview by shared words (this runs under the write lock); the model picks when the file is made.
         result = material_composition.choose(choices, f"{job.title}\n{job.jd_text or job.summary}",
                                              locked=locked, excluded=body.get("excluded", []), capacity=body.get("capacity", 3))
         reasons += result["reasons"]
@@ -237,9 +235,7 @@ def create(s, job, body):
         constraints.update(locked=locked, excluded=body.get("excluded", []), capacity=body.get("capacity", 3),
                            alternatives=result["alternatives"], projects=[p["key"] for p in selected],
                            matches={p["key"]: {"hits": p["hits"], "reason": p["reason"]} for p in selected},
-                           identity=digest(identity()))
-        if not identity()["name"]:
-            reasons.append("identity")
+                           kinds=[p["kind"] for p in selected])
         if selected and not reasons and not constraints.get("latex"):
             path = Path(s.get(MaterialVersion, refs[0]["version_id"]).storage_key) if refs else None
             try:
@@ -249,7 +245,6 @@ def create(s, job, body):
     if body.get("complete_history"):
         constraints["complete_history"] = True
         constraints["history"] = [p["ref"] for p in _history(facts)]
-        constraints["history_digest"] = _history_digest(s)
     if method != "direct":
         formats = req.get("formats") or ["pdf"]
         constraints["output_format"] = "pdf" if "pdf" in formats or constraints.get("latex") else "docx"
@@ -269,11 +264,6 @@ def create(s, job, body):
     return record
 
 
-def _history_digest(s):
-    return digest([(item["key"], item["source_revision"]) for item in fact_review._snapshot(s)["items"]
-                   if item["kind"] == "history" and not item.get("missing")])
-
-
 def verify_input(s, job, record):
     from . import material_versions
 
@@ -281,14 +271,9 @@ def verify_input(s, job, record):
         return ["input"]
     c = record.constraints_json
     reasons = list(c["reasons"])
-    if record.job_digest != job_revision(job):
-        reasons.append("job")
+    # (The posting's own text being rescanned - its description, deadline, place - does not make a plan stale.)
     if c["requirements"].get("direction", "") != _direction(s, job):
         reasons.append("direction")
-    if c.get("identity") and digest(identity()) != c["identity"]:
-        reasons.append("identity")
-    if c.get("settings") is not None and c["settings"] != _settings():
-        reasons.append("settings")
     for ref in record.file_refs_json:
         v = s.get(MaterialVersion, ref["version_id"])
         doc = s.get(Document, ref["document_id"])
@@ -309,13 +294,12 @@ def verify_input(s, job, record):
                 or ref["sha256"] != row["sha256"] or ref["role"] != row["role"] or ref.get("kind", doc.kind) != doc.kind
                 or not _choice(job, [row], c["requirements"])["selected"]):
             reasons.append("permission")
-    if record.fact_refs_json or "history" in c:
-        facts = fact_review.permitted(s, record.application_id, c["requirements"])
-        if not all(ref in [p["ref"] for p in facts] for ref in record.fact_refs_json):
+    if record.fact_refs_json:
+        # An edit of a picked project's wording is used as it now reads; only a project that is gone or that the
+        # applicant excluded makes the plan stale.
+        keys = {p["key"] for p in _facts(s, record.application_id, c["requirements"])}
+        if not all(ref["fact_key"] in keys for ref in record.fact_refs_json):
             reasons.append("evidence")
-        if "history" in c and (c["history"] != [p["ref"] for p in _history(facts)]
-                               or c["history_digest"] != _history_digest(s)):
-            reasons.append("history")
     return reasons
 
 
@@ -331,10 +315,10 @@ def require_input(s, job, input_id):
 
 def describe(s, job, record):
     c = record.constraints_json
-    facts = fact_review.permitted(s, record.application_id, c["requirements"])
-    by_id = {p["ref"]["id"]: p for p in facts}
-    projects = [{**by_id[r["id"]], **c.get("matches", {}).get(r["project_key"], {})}
-                for r in record.fact_refs_json if r["id"] in by_id]
+    facts = _facts(s, record.application_id, c["requirements"])
+    by_key = {p["key"]: p for p in facts}
+    projects = [{**by_key[r["fact_key"]], **c.get("matches", {}).get(r["project_key"], {})}
+                for r in record.fact_refs_json if r["fact_key"] in by_key]
     reasons = verify_input(s, job, record)
     return {"input_id": record.id, "revision": record.job_digest, "method": c["method"], "selection": c["selection"],
             "projects": projects, "alternatives": c.get("alternatives", []), "can_act": not reasons,

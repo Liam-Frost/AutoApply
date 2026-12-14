@@ -147,7 +147,9 @@ def test_withdrawal_cancels_send(agent):
     assert _state(agent.job)[0] == "withdrawn"
 
 
-def test_changed_form_or_new_question_blocks_approval(agent):
+def test_a_changed_form_is_a_note_next_to_the_approved_record(agent):
+    """A form that shows an answer reformatted, a field it added, or another address is the agent's to judge: the
+    differences are notes kept with the run, not a stop."""
     from autoapply.agent import approval, work
     from autoapply.models import Draft
     agent.ends.append(READY)
@@ -160,10 +162,10 @@ def test_changed_form_or_new_question_blocks_approval(agent):
             url = draft.schema["url"]
 
             def evaluate(self, script):
-                return [["Degree", "Changed", True]]
+                return [["Degree", "Changed", True], ["Pronouns", "", True]]
 
-        with pytest.raises(ValueError, match="answer"):
-            approval.check_page(Page(), draft)
+        notes = approval.check_page(Page(), draft)
+        assert notes == ['The record says "Bachelor of Engineering" for "Degree"; the form has "Changed".',
+                         'The form asks "Pronouns" (required), which is not in the approved record: it holds "".']
         Page.url = "https://careers.acme.example/other"
-        with pytest.raises(ValueError, match="posting"):
-            approval.check_page(Page(), draft)
+        assert "the record was made at" in approval.check_page(Page(), draft)[0]

@@ -112,14 +112,14 @@ def test_reconcile_pins_verified_copy_once(app_env, tmp_path):
             continuity.restored_attachments(s, draft, payload["restore_files"])
 
 
-def test_legacy_profile_change_blocks_repair(app_env, tmp_path, monkeypatch):
+def test_a_profile_edit_no_answer_rests_on_does_not_block_repair(app_env, tmp_path, monkeypatch):
+    # (only a changed profile line that an answer of the record rests on holds a record back: delivery_review._profile_affected)
     with db.session() as s:
         a, d, _ = previous(s, tmp_path)
         prior = delivery_review.latest(s, d)
         monkeypatch.setattr(delivery_review.knowledge, "read", lambda: "Different profile")
-        with pytest.raises(delivery_review.Conflict, match="profile_changed"):
-            continuity.repair(s, a)
-        assert delivery_review.latest(s, d).id == prior.id
+        assert continuity.repair(s, a) == "attachments_restored"
+        assert delivery_review.latest(s, d).id != prior.id
 
 
 def test_missing_approval_never_inferred(app_env, tmp_path):
@@ -228,8 +228,10 @@ def test_form_name_excludes_instructions_and_alternative_identities(app_env, mon
               "- Email: user@example.invalid  (use for forms)\n")
     monkeypatch.setattr(material_plans.knowledge, "read", lambda section: source)
     assert material_plans.identity() == {"name": "Candidate Example", "contact": "user@example.invalid"}
+    # Another name line elsewhere does not leave the documents unsigned: the "name on forms" line is the one used
+    # (material_letters.sender chooses without asking).
     source += "- Full name: Different Example\n"
-    assert material_plans.identity()["name"] == ""
+    assert material_plans.identity()["name"] == "Candidate Example"
 
 
 def test_single_run_worker_error_cannot_trigger_chain_retry(app_env, tmp_path, monkeypatch):
@@ -334,9 +336,11 @@ def test_upload_success_notice_is_not_a_rejection():
         name_limit([("alert", notice)], {"error": "rejected"}, {})
 
 
-def test_submission_comparison_before_reservation(app_env, tmp_path):
+def test_the_approved_record_guides_the_send(app_env, tmp_path):
+    """The approved record is the agent's guide, not a lock: a form that orders, words or lists the answers its own way
+    is sent, and where it differs from the record is kept with the run for the applicant (no comparison tool that stops
+    it first)."""
     from types import SimpleNamespace
-    import json
 
     with db.session() as s:
         a, d, _ = previous(s, tmp_path)
@@ -348,23 +352,16 @@ def test_submission_comparison_before_reservation(app_env, tmp_path):
     desk = run.Desk(tmp_path, h, site="example.invalid", mode="send")
     attempts = []
     desk.before_send = attempts.append
-    tools = {tool.name: tool.fn for tool in desk.tools()}
-    rows = [{"question": "First", "entered": "A"}, {"question": "Second", "entered": "B"}]
-    for wrong, part in [(rows[::-1], "label"), (rows[:1], "count"),
-                        ([rows[0], dict(rows[1], entered="do-not-log")], "value")]:
-        with pytest.raises(ValueError, match=part):
-            tools["check_submission"](answers=wrong, files=files)
-    assert "matches" in tools["check_submission"](answers=rows, files=files)
-    assert not attempts and not desk.send_requested
-    with pytest.raises(delivery_review.Conflict, match="answer_changed"):
-        desk.sending("Submit", wrong, files)
-    assert desk.send_requested and not attempts
-    with pytest.raises(delivery_review.Conflict):
-        desk.check_submission(rows, files)
-    log = (tmp_path / "journal.jsonl").read_text("utf-8")
-    assert "do-not-log" not in log
-    event = json.loads(log.splitlines()[-1])
-    assert (event["state"], event["position"], event["part"]) == ("local_block", 2, "value")
+    assert "check_submission" not in {tool.name for tool in desk.tools()}
+    rows = [{"question": "Second", "entered": "B"}, {"question": "First", "entered": "A; as the site lists it"},
+            {"question": "Added by the site", "entered": "Yes"}]
+    out = desk.sending("Submit", rows, files)
+    assert out.startswith("noted.") and attempts == [desk] and desk.sending_started
+    notes = desk.submission["notes"]
+    assert notes == desk.send_notes and len(notes) == 2
+    assert any('"First"' in n and "as the site lists it" in n for n in notes)
+    assert any("Added by the site" in n for n in notes)
+    assert "Added by the site" in (tmp_path / "journal.jsonl").read_text("utf-8")
 
 
 @pytest.mark.parametrize("with_attempt", [False, True])

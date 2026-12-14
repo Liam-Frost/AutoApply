@@ -279,7 +279,6 @@ onMounted(load)
           <label><input v-model="p.strategy" type="radio" value="volume" /> {{ $t('welcome.applyBroadly') }}</label>
           <label><input v-model="p.strategy" type="radio" value="targeted" /> {{ $t('welcome.targeted') }}</label>
         </div>
-        <p class="hint">{{ $t('onboarding.permissionsHelp') }}</p>
       </div>
       <div class="row"><button @click="go(1)">{{ $t('welcome.back') }}</button><button class="primary" :disabled="!ready" @click="go(3)">{{ $t('welcome.next') }}</button></div>
     </div>
@@ -397,7 +396,7 @@ onMounted(load)
       <div class="row mt-3">
         <button v-if="!saved" :disabled="!!busy" @click="go(5)">{{ $t('welcome.back') }}</button>
         <button v-else :disabled="!!busy" @click="go(7)">{{ $t('onboarding.skipConsent') }}</button>
-        <button class="primary" :disabled="!!busy" @click="finish">{{ $t('onboarding.confirm') }}</button>
+        <button class="primary" :disabled="!!busy" @click="finish">{{ $t('welcome.done') }}</button>
       </div>
     </div>
   </div>

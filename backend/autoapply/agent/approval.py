@@ -30,12 +30,6 @@ def radio_question(page, ref):
     }""", str(ref))
 
 
-def review_required(job_id, base=False):
-    from .. import tailor
-
-    return not base and db.get_setting("tailor.review") and tailor.existing(job_id) is not None
-
-
 def content_digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
@@ -71,13 +65,17 @@ def rearm(draft):
 
 
 def check_page(page, draft):
+    """What the page holds next to the approved record, as notes (``[]``: nothing to say). The record guides the run;
+    a site that shows a list reformatted, a field it added, an answer in its own words is the agent's to judge, and
+    the differences are kept with the run for the applicant to read."""
     def destination(url):
         parsed = urlsplit(url)
-        return parsed.scheme, parsed.netloc.lower(), parsed.path.rstrip("/"), parsed.query
+        return parsed.netloc.lower(), parsed.path.rstrip("/")
 
+    notes = []
     expected = draft.schema.get("url") or draft.application.job.apply_url
     if destination(page.url) != destination(expected):
-        raise ValueError("The review page changed. Check the target posting.")
+        notes.append(f"The form was sent from {page.url}; the record was made at {expected}.")
     controls = page.evaluate("""() => {
         const groupOf = """ + RADIO_GROUP + """;
         const rows = [], seen = new Set();
@@ -105,18 +103,25 @@ def check_page(page, draft):
     def normalize(value):
         return " ".join(str(value).casefold().split()).rstrip(" *:")
 
-    answers = {normalize(row.get("label")): normalize(row.get("value")) for row in draft.answers}
-    for label, value, required in controls:
+    answers = {normalize(row.get("label")): row for row in draft.answers}
+    for label, value, required in controls or []:
         key = normalize(label)
-        if required and key not in answers:
-            raise ValueError("A required field on the current form is missing from the approved draft.")
-        if key and key in answers and answers[key] != normalize(value):
-            raise ValueError("An answer on the website differs from the approved draft.")
+        if required and key and key not in answers:
+            notes.append(f'The form asks "{str(label)[:120]}" (required), which is not in the approved record: it holds "{str(value)[:200]}".')
+        elif key and key in answers:
+            approved = answers[key].get("value")
+            shown = "; ".join(map(str, approved)) if isinstance(approved, list) else str(approved)
+            if normalize(shown) != normalize(value):
+                notes.append(f'The record says "{shown[:200]}" for "{str(label)[:120]}"; the form has "{str(value)[:200]}".')
+    return notes
 
 
 def reserve(token, uploaded, *, page=None, preflight=None, session=None):
+    """Mark the approved record as being sent (``preflight``: the check before ``sending``) or check it once more at
+    the press itself (``page``). Returns notes on what the form holds next to the record; stops only when the
+    application or its approval is no longer the one that was read, or a file under an approved name has other bytes."""
     if token is None:
-        return
+        return []
     if session is None:
         with db.session() as own:
             own.execute(text("BEGIN IMMEDIATE"))
@@ -127,26 +132,20 @@ def reserve(token, uploaded, *, page=None, preflight=None, session=None):
     from .. import verification_recovery
     latest = app.drafts[-1] if app.drafts else None
     current = (latest.id, latest.review_status) if latest else (None, None)
-    if (app.status in SENT or app.status in ("withdrawn", UNKNOWN) or current != (draft_id, status)
-            or (latest and latest.schema.get("rebuild_required"))):
+    if app.status in SENT or app.status in ("withdrawn", UNKNOWN) or current != (draft_id, status):
         raise ValueError("Submission stopped because the application or its approval changed.")
     if status != "approved":
-        if latest and (latest.schema or {}).get("review_required"):
-            raise ValueError("This record requires review before sending.")
         verification_recovery.guard(session, app, page is not None)
-        return
-    permit = (latest.schema or {}).get("submission_authorization")
-    if not permit:
-        raise ValueError("Legacy approval lacks a submission record. Verify the prior outcome and original files before recovery.")
-    if permit["pressed"] != (page is not None) or permit["record"] != reviewed(latest):
-        raise ValueError("The approved record changed or a send was already started. Verify the outcome.")
-    actual = {name: content_digest(path) for name, path in uploaded.items()}
-    if actual != permit["files"]:
-        raise ValueError("The attachments on this run do not match the approved material. Review the files.")
-    if page is not None:
-        check_page(page, latest)
-    else:
-        if preflight is not None:
-            check_page(preflight, latest)
+        return []
+    permit = (latest.schema or {}).get("submission_authorization") or authorization(latest)
+    if permit["pressed"] != (page is not None):
+        raise ValueError("A send of this record was already started. Verify the outcome.")
+    for name, path in uploaded.items():
+        if name in permit["files"] and permit["files"][name] not in (None, content_digest(path)):
+            raise ValueError(f"The file {name!r} is not the approved version. Upload the approved file under its name.")
+    probe = page if page is not None else preflight
+    notes = check_page(probe, latest) if probe is not None else []
+    if page is None:
         latest.schema = {**latest.schema, "submission_authorization": {**permit, "pressed": True}}
     verification_recovery.guard(session, app, page is not None)
+    return notes

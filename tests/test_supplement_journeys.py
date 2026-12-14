@@ -46,9 +46,11 @@ def test_three_entries_one_checklist(browser_page, agent, tmp_path):
         assert s.query(Task).filter_by(kind="apply", status="queued").one().payload["review_only"]
 
 
-def test_local_upload_and_generate_in_place(browser_page, agent, tmp_path):
+def test_local_upload_and_generate_in_place(browser_page, agent, tmp_path, monkeypatch):
     from autoapply import tasks
     from autoapply.api import supplements
+    from test_supplements import fake_writer
+    written = fake_writer(monkeypatch)
     page = browser_page
     aid = start(agent)
     page.goto(f"/applications/{aid}#materials")
@@ -68,13 +70,14 @@ def test_local_upload_and_generate_in_place(browser_page, agent, tmp_path):
     with ThreadPoolExecutor(max_workers=1) as worker:
         assert worker.submit(tasks.drain).result() == 1
     history.get_by_text("Open to review").wait_for()
+    assert any(keys == {"title", "text"} and "Built SQL reports and tested API integrations." in prompt for keys, prompt in written)
     history.locator(".pdf-pages canvas").first.wait_for()
     assert panel.get_by_text("Ask the agent to continue").is_disabled()
     history.get_by_text("Use this version").click()
     history.get_by_text("Selected", exact=True).wait_for()
     assert panel.get_by_text("Ask the agent to continue").is_enabled()
     assert supplements.get(aid)["phase"] == "waiting"
-    assert not agent.seen
+    assert len(agent.seen) == 1      # (the run that asked for the documents; nothing runs again until the applicant says so)
 
 
 def test_browser_to_verified_file_without_submitting(browser_page, agent, tmp_path, monkeypatch):

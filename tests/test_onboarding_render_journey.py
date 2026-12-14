@@ -147,7 +147,8 @@ def _journey(folder):
         checked = {"wrong_names": [], "unsupported_claims": [], "missed_requirements": []}
         with patch.object(llm, "json", side_effect=[content, checked]) as author:
             letter = materials.make_cover_letter(job, input_id=pid)
-        assert not letter["problems"] and all(excluded not in call.args[0] for call in author.call_args_list)
+        # The plan's exclusion is about this résumé's projects; the letter writer reads the applicant's whole profile.
+        assert not letter["problems"] and all(line in author.call_args_list[0].args[0] for line in chosen["history"])
         files = {result["name"]: applicant.files[result["name"]], letter["name"]: letter["path"]}
         wanted = {name: Path(path).read_bytes() for name, path in files.items()}
         with material_inputs.running(task):

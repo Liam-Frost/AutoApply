@@ -257,12 +257,13 @@ function setTakes(ch, cat, on) {
 const wordSources = computed(() => docs.value.filter(d => d.kind === 'resume_docx' && d.ext === 'docx' && d.active &&
   !d.missing && !d.channels?.length && !d.directions?.length && d.capabilities?.can_read && d.capabilities?.can_edit &&
   ['source', 'finished'].includes(d.role)))
-const hasWord = computed(() => wordSources.value.length === 1 || wordSources.value.filter(d => d.default).length === 1)
+// Several Word résumés: the one marked default, else the newest, is tailored (tailor.base_doc).
+const hasWord = computed(() => wordSources.value.length > 0)
 const letters = computed(() => docs.value.filter(d => d.active && d.kind === 'cl_template'))
 const selectedLetter = computed(() => {
   const template = info.value.letter_preview?.template
-  // Different mappings can share the same source bytes. Follow the same default as the renderer.
-  const selected = letters.value.length === 1 ? letters.value[0] : letters.value.find(d => d.default)
+  // Different mappings can share the same source bytes. Follow the renderer: the default, else the newest.
+  const selected = letters.value.find(d => d.default) || [...letters.value].sort((a, b) => b.id - a.id)[0]
   return template && selected?.sha256 === template ? selected : null
 })
 function fieldsSaved(values) {
@@ -486,8 +487,7 @@ onMounted(() => { load(); loadDiscord() })
         <div class="card">
           <CardHead :title="$t('settings.page.tailorRSumTo')" :help="$t('settings.page.forEachPostingThe')" />
           <p class="hint">{{ $t('discovery.tailor') }} <router-link to="/files">{{ $t('profile.openTheLibrary') }}</router-link></p>
-          <p v-if="wordSources.length > 1 && !hasWord" class="callout warn">{{ $t('discovery.multi') }}</p>
-          <div v-else-if="s['tailor.mode'] !== 'off' && !hasWord" class="callout warn"><Icon name="alert" /><span>{{ $t('settings.page.thereIsNoWord') }}<router-link to="/files">{{ $t('settings.page.uploadOneInThe') }}</router-link>{{ $t('settings.page.withThePurposeR') }}</span></div>
+          <div v-if="s['tailor.mode'] !== 'off' && !hasWord" class="callout warn"><Icon name="alert" /><span>{{ $t('settings.page.thereIsNoWord') }}<router-link to="/files">{{ $t('settings.page.uploadOneInThe') }}</router-link>{{ $t('settings.page.withThePurposeR') }}</span></div>
           <div class="choice">
             <label :class="{ on: s['tailor.mode'] === 'off' }"><input v-model="s['tailor.mode']" type="radio" value="off" /><div><b>{{ $t('settings.page.noChanges') }}</b><span>{{ $t('settings.page.allPostingsUseThe') }}</span></div></label>
             <label :class="{ on: s['tailor.mode'] === 'select' }"><input v-model="s['tailor.mode']" type="radio" value="select" /><div><b>{{ $t('settings.page.reorderOnly') }}</b><span>{{ $t('settings.page.reordersBulletPointsProjects') }}</span></div></label>
@@ -522,7 +522,6 @@ onMounted(() => { load(); loadDiscord() })
           <router-link :to="{ path: '/files', query: { open: selectedLetter.id } }">{{ selectedLetter.name }}</router-link>
           <span v-if="selectedLetter.capabilities?.project && !selectedLetter.fields?.body"> {{ $t('discovery.unmapped') }}</span>
         </p>
-        <p v-else-if="letters.length > 1" class="hint">{{ $t('discovery.multi') }}</p>
         <MaterialLetterSettings :form="s" :saved="saved" :preview="info.letter_preview" />
       </SetSection>
 

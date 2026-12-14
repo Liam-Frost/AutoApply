@@ -216,10 +216,14 @@ def test_chinese_planned_letter_uses_the_verified_cid_text(app_env, monkeypatch)
     assert not result["problems"] and Path(result["path"]).read_bytes() == data
     with db.session() as s:
         assert material_versions.sendable(s, material_versions.current(s, result["id"]).id)
+    # The template does not draw this text: the letter is written in the built-in layout instead, and says so.
+    from test_onboarding_letters import _fake_pdf
+
+    _fake_pdf(monkeypatch)
     letter["paragraphs"] = ["未绘制"]
-    rejected = materials.make_cover_letter(job, input_id=plan.id)
-    assert "missing_text" in rejected["problems"]
-    assert materials.existing_cover_letter(job.id)["id"] == result["id"]
+    fallback = materials.make_cover_letter(job, input_id=plan.id)
+    assert fallback["layout"] == "builtin" and fallback["fallback"] == "latex_failed" and not fallback["problems"]
+    assert materials.existing_cover_letter(job.id)["id"] == fallback["id"] != result["id"]
 
 
 def test_latex_letter_checks_visible_numbers_placeholders_and_unknown_fonts():

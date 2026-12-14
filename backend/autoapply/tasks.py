@@ -483,14 +483,17 @@ def cancel(task_id: int) -> None:
         if t.status not in ("queued", "waiting_human", "held"):
             raise NotNow(T("server.tasks.thisTaskHasAlready"))
         if t.kind == "apply" and (t.payload or {}).get("_recovery"):
+            # The applicant cancels a scheduled recovery: it is cancelled. The recovery has nothing left scheduled
+            # (an application whose outcome is not known stays so: that is looked for, not resent).
             from . import verification_recovery as recovery
             a = application_of(s, t.ref)
             row = s.get(recovery.Recovery, a.id) if a else None
-            if row and row.generation == t.payload["_recovery"]:
-                if row.phase == "rejected":
-                    raise NotNow(T("server.recovery.rejected"))
-                recovery.transition(s, a, row, row.state["previous"] if row.phase == "reminder" else "paused")
-                return
+            if row and row.generation == t.payload["_recovery"] and row.phase in recovery.WAIT:
+                recovery.clear(s, a)
+                notify_ref = f"recovery:{a.id}"
+                from .models import Todo
+                for card in s.query(Todo).filter_by(ref=notify_ref, status="open"):
+                    card.status, card.done_at = "done", now()
         t.status, t.error, t.finished_at = "cancelled", T("server.tasks.youCancelledThisTask"), now()
         s.flush()
         if t.kind == "prep_research":       # (cancelled from the work plan: its round does not stay "being researched" for ever)
@@ -552,8 +555,12 @@ def first(task_id: int) -> None:
             raise NotNow(T("server.tasks.onlyATaskThat2"))
         lowest = min([x.priority for x in s.query(Task).filter(Task.status == "queued")] or [0])
         t.status, t.priority = "queued", min(lowest, t.priority) - 1
-        if not (t.payload or {}).get("_recovery"):
-            t.due_at = None
+        t.due_at = None
+        if t.kind == "apply" and (t.payload or {}).get("_recovery"):
+            # "do it now" is the applicant's word: a recovery's own waiting time gives way to it as well
+            from . import verification_recovery
+
+            verification_recovery.now_due(s, application_of(s, t.ref), t.payload["_recovery"])
         t.payload = {**(t.payload or {}), "_by_hand": True}
     _wake.set()
 

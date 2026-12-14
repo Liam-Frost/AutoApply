@@ -185,8 +185,14 @@ def evaluate(s, app: Application, mail: MailEvent, signal: dict, *, manual=False
         if _utc(event.received_at) > at:
             return Decision("stale", "newer_fact") if prior.get("disposition") != "review" else Decision("review", "decision_conflict")
     for change in s.query(ApplicationEvent).filter_by(application_id=app.id):
-        if change.source != "mail" and _utc(change.at) >= at:
-            return Decision("review", "manual_conflict" if change.source == "user" else "uncertain_chronology")
+        if change.source == "mail" or _utc(change.at) < at:
+            continue
+        # The applicant's own later change of the status is theirs to weigh; a later step of the program's own
+        # (settling a submission, a site read) is not a reason to hold the decision. Later progress makes it history.
+        if change.source == "user":
+            return Decision("review", "manual_conflict")
+        if change.new in {"assessment", "interview", "offer"}:
+            return Decision("stale", "newer_fact")
     for row in s.query(RecruitmentRound).filter_by(application_id=app.id):
         if row.user_edited_at and _utc(row.user_edited_at) >= at:
             return Decision("review", "manual_conflict")
@@ -241,12 +247,53 @@ def correction(s, app: Application, mail: MailEvent) -> dict | None:
     return None
 
 
+def _closed_at(s, app: Application):
+    from .models import ApplicationEvent
+
+    row = s.query(ApplicationEvent).filter_by(application_id=app.id, new="rejected").order_by(ApplicationEvent.id.desc()).first()
+    return row.at if row is not None else None
+
+
+def restore(s, app: Application, since) -> None:
+    """What closing the application stopped comes back when the rejection is undone (lifecycle.settle ->
+    reminders.stop_recruitment): its reminders and calendar entries, and the automatic research of its rounds. Only
+    what was stopped at or after the rejection, and not what ended by itself (a cancelled or finished event)."""
+    from datetime import timedelta
+
+    from .models import PrepSession, Task, Todo
+    from .reminders import KIND
+
+    since = _utc(since) - timedelta(seconds=1)
+    rounds = {rid for (rid,) in s.query(RecruitmentRound.id).filter_by(application_id=app.id)}
+    for item in s.query(Todo).filter(Todo.status == "done", Todo.kind.in_((KIND, "checkin", "note"))):
+        p = dict(item.payload or {})
+        mine = item.round_id in rounds or (item.kind != "note" and str(p.get("application_id") or "") == str(app.id))
+        if (not mine or not p.get("recruitment_inactive") or p.get("recruitment_suspended_by_round") or p.get("cancelled")
+                or p.get("recruitment_event_status") in {"cancelled", "completed", "superseded"}
+                or not item.done_at or _utc(item.done_at) < since):
+            continue
+        p.pop("recruitment_inactive", None)
+        item.status, item.done_at, item.payload = "open", None, p
+    sessions = {row.id: row for row in s.query(PrepSession).filter(PrepSession.application_id == app.id)}
+    for task in s.query(Task).filter(Task.kind == "prep_research", Task.status == "cancelled"):
+        row = sessions.get((task.payload or {}).get("session_id"))
+        research = (row.research or {}) if row is not None else {}
+        if (row is None or not (task.payload or {}).get("recruitment_auto") or research.get("task_id") != task.id
+                or research.get("state") != "cancelled" or not task.finished_at or _utc(task.finished_at) < since):
+            continue
+        task.status, task.finished_at = "queued", None
+        row.research = {**research, "state": "queued", "finished_at": None}
+
+
 def undo(s, app: Application, mail: MailEvent, token: str) -> None:
     change = correction(s, app, mail)
     if not change or change["revision"] != token:
         raise ValueError("The decision is no longer current")
+    since = _closed_at(s, app)
     lifecycle.move(app, change["previous_status"], source="user", back=True)
     app.last_event = T("server.recruitment.rejectionUndone")
+    if since is not None:
+        restore(s, app, since)
     mail.recruitment_signal = {**mail.recruitment_signal, "disposition": "ignored", "reason": "corrected",
                                "corrected_by": "user"}
 

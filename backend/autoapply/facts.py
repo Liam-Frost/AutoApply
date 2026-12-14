@@ -5,7 +5,7 @@ profile is saved, the lines that changed or went are compared with the records o
 yet: an answer that names a changed line, or that holds the old value, is affected. Those applications stop where they
 are - a record that was approved goes back to waiting for approval, its queued work is put aside - and one card says
 what changed and which answers rest on it. The applicant decides, for each: prepare it again with the new fact, or
-keep the original text for correction. Neither choice approves a replacement.
+keep it as it is (an approval it had is given back when its record did not change since).
 
 The comparison leans to saying too much: an affected answer that is missed is the old fact sent to an employer; one
 that is shown and is not affected costs a press.
@@ -149,7 +149,9 @@ def profile_saved(old: str, new: str) -> int | None:
 
 
 def decide(todo_id: int, action: str, application_ids: list[int], *, seen: dict | None = None) -> dict[str, int]:
-    """A fact card pins the affected revisions when it is made. Keeping text never grants approval."""
+    """A fact card pins the affected revisions when it is made. "redo" prepares the application again with the new
+    fact; "keep" keeps it as it is: when nothing in its record changed since the card, an approval it had is given
+    back (and its run goes on), as in 2.2.0."""
     import json
 
     from . import tasks
@@ -158,7 +160,7 @@ def decide(todo_id: int, action: str, application_ids: list[int], *, seen: dict 
     if action not in ("redo", "keep"):
         raise ValueError("action is redo or keep")
     items = {int(i["application_id"]): i for i in (seen or {}).get("items", [])}
-    redo = []
+    redo, restore, resume = [], [], []
     with db.session() as s:
         review.writer(s)
         scope = f"facts:{todo_id}"
@@ -190,6 +192,13 @@ def decide(todo_id: int, action: str, application_ids: list[int], *, seen: dict 
                     x.status = "cancelled"
             if action == "redo":
                 redo.append(row)
+            else:
+                # The applicant's word that the answers stand: a record without the conflicts the card named.
+                review.record(s, draft, reason="facts_kept", affected={})
+                if row.get("was_approved"):
+                    restore.append(row["draft_id"])
+                elif (p.get("held") or {}).get(str(row["application_id"])):
+                    resume.append(row)
             done.add(row["application_id"])
             n += 1
         t.payload = {**p, "decided": sorted(done)}
@@ -207,4 +216,13 @@ def decide(todo_id: int, action: str, application_ids: list[int], *, seen: dict 
                           "manifest_id": row["manifest_id"], "expected_revision": row["expected_revision"], "review_only": True}, priority=20)
         finally:
             tasks.by_hand.reset(asked)
+    from . import drafts
+
+    for draft_id in restore:
+        try:
+            drafts.approve(draft_id)      # (queues the run that sends it, as an approval does)
+        except (ValueError, KeyError, review.Conflict) as exc:
+            log.info("kept application %s stays for approval: %s", draft_id, exc)
+    for row in resume:
+        tasks.enqueue("apply", ref=f"job:{row['job_id']}", payload={"job_id": row["job_id"]}, priority=30)
     return result

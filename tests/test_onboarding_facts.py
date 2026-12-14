@@ -102,67 +102,101 @@ def test_scoped_document_cannot_supply_projects_outside_the_authorised_channel(a
         assert not fact_review.permitted(s, requirements={"channel": "mail", "direction": "other"})
 
 
-def test_generation_prompts_only_receive_permitted_experience(app_env, monkeypatch):
-    from autoapply import config, db, fact_review, llm, materials
-    from autoapply.api.material_plans import review_facts
-    from autoapply.models import Job, Application
 
-    config.PROFILE_MD.write_text(
-        "## Identity & contact\n- Name: Applicant\n## Projects\n### Owned\n- Confirmed API\n"
-        "### Other\n- Pending storage\n### Prior\n- Withdrawn sensor\n"
-        "## Experience\n### Undisclosed\n- Excluded role\n### Confirmed\n- Authorised history", encoding="utf-8")
-    config.STORIES_MD.write_text("## Internal\nPrivate anecdote\n## Approved\nAuthorised anecdote\n"
-                                 "## Temporary\nOne time only", encoding="utf-8")
+
+PROFILE = ("# Applicant profile\n\n## Identity & contact\n\n- Name: Robin Vale\n- Email: robin@vale.example\n\n"
+           "## Work authorization (2026-09-27)\n\n- Visa status: open work permit, no sponsorship needed.\n\n"
+           "## Other standard answers\n\n- Separate each skill with a comma: Python, SQL, Docker\n"
+           "- How did you hear about us: careers page\n\n"
+           "## Projects\n\n### Tide tables\n\n- Built a tide prediction API serving 40 harbours.\n\n"
+           "### Undisclosed\n\n- A project the applicant keeps out of applications.\n\n"
+           "## Experience\n\n### Harbour Office\n\n- Maintained the berth booking service.\n")
+
+
+def _app_for(title="API"):
+    from autoapply import db
+    from autoapply.models import Application, Job
+
     with db.session() as s:
-        jobs = [Job(source="manual", source_id=f"review-{i}", title="API", company="Demo") for i in (1, 2)]
-        s.add_all(jobs)
+        job = Job(source="manual", source_id=f"brief-{title}", title=title, company="Tide Works")
+        s.add(job)
         s.flush()
-        apps = [Application(job_id=j.id) for j in jobs]
-        s.add_all(apps)
+        app = Application(job_id=job.id)
+        s.add(app)
         s.flush()
-        s.expunge_all()
+        return job.id, app.id
+
+
+def test_the_brief_has_every_profile_section_and_the_experience_without_any_grant(app_env):
+    """Owner-visible: 'Other standard answers', a dated section title, visa lines and the experience reach the agent."""
+    from autoapply import config, db, knowledge, material_versions
+    from autoapply.agent import brief
+    from autoapply.models import Document
+    from docx import Document as Docx
+
+    knowledge.write("profile", PROFILE, source="user")
+    config.STORIES_MD.write_text(knowledge.EMPTY_STORIES + "\n## Night shift\n\nI kept the harbour API up overnight.\n", encoding="utf-8")
+    resume = config.FILES / "robin.docx"
+    doc = Docx()
+    doc.add_paragraph("Robin Vale")
+    doc.add_paragraph("Projects")
+    doc.add_paragraph("Tide tables")
+    doc.add_paragraph("Wrote a tidal forecast service in Python for 40 harbours.", style="List Bullet")
+    doc.save(resume)
+    with db.session() as s:
+        record = Document(kind="resume_docx", name=resume.name, path=str(resume))
+        s.add(record)
+        s.flush()
+        material_versions.ensure(s, record)
+    job_id, _ = _app_for()
+    a = brief.applicant_on_file("web", job_id=job_id)
+    for text in ("## Other standard answers", "Separate each skill with a comma: Python, SQL, Docker",
+                 "## Work authorization (2026-09-27)", "Visa status: open work permit", "Maintained the berth booking service.",
+                 "Built a tide prediction API serving 40 harbours."):
+        assert text in a.profile
+    # Two wordings of one project (profile and résumé) are both passed on.
+    assert "Wrote a tidal forecast service in Python for 40 harbours." in a.profile
+    assert "I kept the harbour API up overnight." in a.stories
+    assert a.resume.startswith("Robin Vale")
+
+
+def test_an_exclusion_is_the_only_thing_that_takes_an_item_out(app_env, monkeypatch):
+    from autoapply import config, db, fact_review, knowledge, llm, materials
+    from autoapply.models import Job
+
+    knowledge.write("profile", PROFILE, source="user")
+    config.STORIES_MD.write_text(knowledge.EMPTY_STORIES + "\n## Internal\n\nPrivate anecdote\n## Approved\n\nShared anecdote\n",
+                                 encoding="utf-8")
     snap = fact_review.snapshot()
-    scopes = {"Approved": "applications", "Temporary": "once", "Owned": "applications",
-              "Confirmed": "applications", "Prior": "applications", "Undisclosed": "exclude"}
-    fresh = review_facts({"request_id": "grant", "expected_revision": snap["revision"],
-                          "items": [{**i, "scope": scopes[i["title"]], "application_id": apps[0].id}
-                                    for i in snap["items"] if i["title"] in scopes]})
-    review_facts({"request_id": "revoke", "expected_revision": fresh["revision"],
-                  "items": [{**i, "scope": "revoke"} for i in fresh["items"] if i["title"] == "Prior"]})
-    seen = []
-    def check(prompt, schema, **kw):
-        seen.append(prompt)
-        return {"unsupported_claims": [], "wrong_names": [], "missed_requirements": []}
-    monkeypatch.setattr(llm, "json", check)
-    materials.write_letter(jobs[0])
-    materials.write_letter(jobs[1])
-    materials.check_letter(jobs[1], {"recipient": "Demo", "re_line": "Re: API", "salutation": "Hello", "paragraphs": []})
-    assert "One time only" in seen[0] and "One time only" not in "".join(seen[1:])
-    for prompt in seen:
-        assert all(t in prompt for t in ("Confirmed API", "Authorised anecdote", "Authorised history"))
-        assert not any(t in prompt for t in ("Pending storage", "Withdrawn sensor", "Excluded role", "Private anecdote"))
+    _review({**snap, "items": [i for i in snap["items"] if i["title"] in ("Undisclosed", "Internal")]}, "exclude", rid="out")
+    job_id, app_id = _app_for()
     with db.session() as s:
-        profile, stories = fact_review.application_context(s, apps[0].id, {"project_keys": []})
-        assert "Confirmed API" not in profile and not stories and "Authorised history" in profile
-        pinned = next(p["key"] for p in fresh["items"] if p["title"] == "Owned")
-        profile, stories = fact_review.application_context(s, apps[0].id, {"project_keys": [pinned]})
-        assert "Confirmed API" in profile and "Authorised history" in profile and not stories
-        story = next(p["key"] for p in fresh["items"] if p["title"] == "Approved")
-        profile, stories = fact_review.application_context(s, apps[0].id, {"project_keys": [story]})
-        assert "Confirmed API" not in profile and "Authorised history" in profile
-        assert "Authorised anecdote" in stories and "One time only" not in stories
+        profile, stories = fact_review.application_context(s, app_id, {"channel": "web"})
+        job = s.get(Job, job_id)
+        s.expunge(job)
+    assert "keeps out of applications" not in profile and "Undisclosed" not in profile and "Private anecdote" not in stories
+    assert "Tide tables" in profile and "Shared anecdote" in stories and "## Other standard answers" in profile
+    seen = []
+    monkeypatch.setattr(llm, "json", lambda prompt, schema, **kw: seen.append(prompt) or {
+        "recipient": "Tide Works", "re_line": "Re: API", "salutation": "Hello", "paragraphs": ["Body"]})
+    materials.write_letter(job)
+    assert "Separate each skill with a comma" in seen[0] and "keeps out of applications" not in seen[0]
+    # An edited wording of the excluded project stays out: the exclusion is of the project, not of one wording.
+    knowledge.write("profile", PROFILE.replace("A project the applicant keeps", "A reworded project the applicant keeps"), source="user")
+    with db.session() as s:
+        assert "reworded project" not in fact_review.application_context(s, app_id, {"channel": "web"})[0]
 
 
-def test_complete_history_separate_and_unrelated_edits_continue(app_env):
-    from autoapply import config, db, fact_review, material_plans
+def test_complete_history_and_projects_need_no_grant_and_edits_do_not_stop_a_plan(app_env):
+    from autoapply import config, db, fact_review
     from autoapply.api.material_plans import create, read
+    from autoapply import material_plans
     from autoapply.models import Job
 
     profile = ("## Identity & contact\n- Name: Applicant\n## Projects\n### Queue\n- API testing\n"
                "### Editor\n- Text rendering\n## Experience\n### Work A\n- UX\n### Work B\n- QA\n- TODO: Dates")
     config.PROFILE_MD.write_text(profile, encoding="utf-8")
-    snap = _review(fact_review.snapshot())
-    assert len(snap["items"]) == 4
+    assert len(fact_review.snapshot()["items"]) == 4
     with db.session() as s:
         j = Job(source="manual", source_id="history", title="API")
         s.add(j)
@@ -171,9 +205,14 @@ def test_complete_history_separate_and_unrelated_edits_continue(app_env):
     body = {"method": "compose", "expected_revision": rev, "request_id": "first"}
     plan = create(jid, body)
     full = create(jid, {**body, "complete_history": True, "request_id": "second"})
-    assert plan["can_act"] and len(plan["projects"]) == 1 and plan["history"] == ["Work A", "UX", "Work B", "QA"]
+    assert plan["can_act"] and [p["title"] for p in plan["projects"]] == ["Queue"]
+    assert full["history"] == ["Work A", "UX", "Work B", "QA"]
     config.PROFILE_MD.write_text(profile + "\n### Work C\n- Third", encoding="utf-8")
-    _review(fact_review.snapshot(), rid="additional")
-    assert read(jid, plan["input_id"])["can_act"] and read(jid, full["input_id"])["reasons"] == ["history"]
+    assert read(jid, plan["input_id"])["can_act"] and read(jid, full["input_id"])["can_act"]
+    assert read(jid, full["input_id"])["history"][-2:] == ["Work C", "Third"]
     config.PROFILE_MD.write_text(profile.replace("API testing", "API support"), encoding="utf-8")
-    assert read(jid, plan["input_id"])["reasons"] == ["evidence"]
+    reread = read(jid, plan["input_id"])
+    assert reread["can_act"] and reread["projects"][0]["bullets"] == ["API support"]      # used as it now reads
+    snap = fact_review.snapshot()
+    _review({**snap, "items": [i for i in snap["items"] if i["title"] == "Queue"]}, "exclude", rid="drop-queue")
+    assert read(jid, plan["input_id"])["reasons"] == ["evidence"]      # only an exclusion makes the pick stale

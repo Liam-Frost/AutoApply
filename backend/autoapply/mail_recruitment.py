@@ -32,6 +32,9 @@ SCHEDULING = {"invitation", "next_round", "scheduling_request", "schedule_confir
 ASSESSMENTS = {"online_assessment", "video_assessment"}
 CLOSED = {"completed", "cancelled", "missed"}
 AVAILABILITY_SIGNALS = {"assessment_expired", "assessment_extended"}
+# What says the process goes on after a rejection (mail.reopen_after_rejection): a new invitation, a booking, a confirmed
+# renewal or an offer. An expiry notice, a reminder, a cancellation or a completion receipt says nothing of the kind.
+CONTINUES = OPENING | {"schedule_confirmation", "reschedule", "assessment_extended", "offer"}
 _EXPIRED_WORDS = re.compile(r"(?:^|[.!。]\s*)(?:(?:your|the) )?(?:assessment(?: link| invitation)?|test link) (?:has |had |is |was |already )*expired(?=[.!。]|$)|"
                             r"(?:^|[。！])(?:您的|你的)?(?:测评|测试)(?:链接|邀请)?(?:已|已经)过期(?=[。！]|$)|"
                             r"(?:^|[.!]\s*)(?:votre |l’)?(?:évaluation|lien d’évaluation) (?:a|est) expiré[e]?(?=[.!]|$)", re.I)
@@ -204,13 +207,40 @@ def _round_result(sentence: str) -> str:
     return "failed" if failed else "passed"
 
 
+# A sentence can join two statements: "we were impressed, yet we have decided not to proceed with your application".
+# The condition that matters is the one in the statement that holds the decision, not a word in the other statement.
+_CLAUSE = re.compile(r"[;:；：]|,\s*(?:yet|but|however|and|so|mais|et)\b|，\s*(?:但|而且|所以)?")
+# What ends the application anyway: a filled or closed posting is the reason given for the decision, not a contradiction.
+_ENDED = re.compile(
+    r"\b(?:position|posting|vacancy|role|job) (?:is |was |has been |has )*(?:(?:currently|temporarily|now) )?"
+    r"(?:cancelled|canceled|closed|filled|no longer available)\b|\bposte (?:est |a été )?(?:actuellement )?(?:supprimé|annulé|pourvu)\b|"
+    r"(?:岗位|职位)(?:已)?(?:取消|关闭)")
+# Words about something else the mail mentions (an event of the employer): only a contradiction in the decision's own
+# sentence ("not selected for this training event"), not in a footer that announces one.
+_OTHER_OBJECT = re.compile(r"\b(?:webinar|workshop|training event|scholarship)\b|说明会")
+
+
+def _clauses(sentence: str) -> list[str]:
+    return [part for part in _CLAUSE.split(sentence) if part.strip()]
+
+
+def _conditional(sentence: str) -> bool:
+    """Is the decision in this sentence conditional, a question or denied? Only the statement holding the decision is
+    read; a sentence without a recognised decision is read whole."""
+    held = [part for part in _clauses(sentence) if _DECLINE.search(part)]
+    return any(_CONDITIONAL.search(part) for part in held) if held else bool(_CONDITIONAL.search(sentence))
+
+
 def _declines(sentence: str) -> bool:
-    return bool(_DECLINE.search(sentence) and not _CONDITIONAL.search(sentence))
+    return bool(_DECLINE.search(sentence) and not _conditional(sentence))
 
 
-def _conflict(text: str) -> bool:
+def _conflict(text: str, evidence: str = "") -> bool:
+    """Something in the current mail that contradicts a decision about the whole application. A filled or closed
+    posting does not; an employer event named elsewhere in the mail does not."""
+    rest = _NON_REJECTION.sub(lambda m: "" if _ENDED.fullmatch(m.group(0)) or _OTHER_OBJECT.fullmatch(m.group(0)) else m.group(0), text)
     # Exclude the negative statement itself when looking for an invitation to continue.
-    return bool(_NON_REJECTION.search(text) or _CORRECTION.search(text) or _REMEDY.search(text)
+    return bool(_NON_REJECTION.search(rest) or _OTHER_OBJECT.search(evidence) or _CORRECTION.search(text) or _REMEDY.search(text)
                 or _CONTINUATION.search(_DECLINE.sub("", text)))
 
 
@@ -248,16 +278,16 @@ def extract_result(facts: dict, subject: str, body: str) -> dict | None:
     issue = ""
     if not evidence:
         issue = "unverified_quote" if quote or index else "insufficient_evidence"
-    elif len(evidence) > 600 or (len(body) > 8000 and selected == len(lines) - 1):
-        issue = "incomplete_quote"
-    elif decision.get("conflict") or _CONDITIONAL.search(text):
+    elif len(body) > 8000 and selected == len(lines) - 1:
+        issue = "incomplete_quote"      # (the body was cut at 8000 characters: its last sentence may be cut too)
+    elif decision.get("conflict") or _conditional(text):
         issue = "decision_conflict"
     elif declines and scope in {"round", "posting"}:
         # An explicit disagreement about the object is not resolved by a matching phrase.
         scope, issue = "unknown", "decision_conflict"
     elif declines or result == "rejected" and scope == "application":
         scope = "application"
-        if _conflict(" ".join(keys)) or result in {"closed", "withdrawn", "paused", "passed"}:
+        if _conflict(" ".join(keys), text) or result in {"withdrawn", "paused", "passed"}:
             issue = "decision_conflict"
         elif not declines and not (_NEGATIVE.search(text) and not _ROUND.search(text)):
             issue = "unclear_scope"
@@ -655,6 +685,11 @@ def apply(s: Any, application: Application, mail: MailEvent, *, decision: str = 
             signal["source"] = "user"
     if not decision and (not signal.get("kind") or not signal.get("evidence")):
         return _record(mail, signal, "review", "insufficient_evidence")
+    if not decision and not mail_outcomes.is_result(mail) and application.status == "rejected":
+        # An interview, assessment or offer after the rejection opens the application again (mail.reopen_after_rejection).
+        from .mail import reopen_after_rejection
+
+        reopen_after_rejection(s, application, mail.category, mail.received_at, mail.event or "new", kind=signal.get("kind") or "")
     booking = signal["kind"] in {"schedule_confirmation", "reschedule"} and mail.category == "interview"
     if booking and recruitment.lifecycle_of(application) in recruitment.TERMINAL:
         return _record(mail, signal, "review", "closed_round")

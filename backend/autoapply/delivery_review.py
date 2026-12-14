@@ -98,27 +98,52 @@ def _body(row: Draft | Outgoing) -> dict:
             "in_reply_to": row.in_reply_to, "attachments": row.attachments or []}
 
 
-def compare_submission(manifest_id: int, answers: list[dict], files: list[dict]) -> None:
-    """The final review is about field content and attachment slots, not the agent's confidence or prose."""
+def same_body(row: Draft | Outgoing, m: ApplicationManifest) -> bool:
+    """Does the record say what this version says? The applicant's notes are instructions to the agent, kept with the
+    record and heard by the run at work - not part of the content an approval is of. A note left while the approved
+    record is being sent leaves the approval as it was."""
+    def fixed(body: dict) -> dict:
+        return {k: v for k, v in body.items() if k != "comments"}
+
+    return fixed(_body(row)) == fixed(m.body_json or {})
+
+
+def _plain(value: Any) -> str:
+    return "; ".join(map(str, value)) if isinstance(value, list) else str(value)
+
+
+def compare_submission(manifest_id: int, answers: list[dict], files: list[dict]) -> list[str]:
+    """What the form holds next to what the applicant approved: notes for the agent and the run's record, never a stop.
+
+    The approved record guides the run. A site reformats a list, adds a field, orders its questions differently: the
+    agent judges that, and the differences are kept for the applicant to read afterwards. Which file bytes may go out
+    is checked where the upload is reserved (``start_web``), not here."""
     with db.session() as s:
         m = s.get(ApplicationManifest, manifest_id)
         if not m or not m.draft_id:
             raise Conflict("approval_required")
-        expected = [(a["label"], str(a["value"])) for a in m.body_json["answers"]
-                    if a.get("type") != "file" and a.get("value") not in ("", None, [])]
-        actual = [(a.get("question"), str(a.get("entered"))) for a in answers if a.get("entered") not in ("", None, [])]
-        if expected != actual:
-            first = next((i for i, pair in enumerate(zip(expected, actual)) if pair[0] != pair[1]),
-                         min(len(expected), len(actual)))
-            reason = "count"
-            if first < min(len(expected), len(actual)):
-                reason = "label" if expected[first][0] != actual[first][0] else "value"
-            error = Conflict("answer_changed")
-            error.mismatch = {"position": first + 1, "part": reason,
-                              "expected_count": len(expected), "actual_count": len(actual)}
-            raise error
-        if [(i["slot"], i["name"]) for i in m.items_json] != [(f.get("field"), f.get("file")) for f in files]:
-            raise Conflict("material_changed")
+        expected = {str(a.get("label") or ""): _plain(a.get("value")) for a in m.body_json["answers"]
+                    if a.get("type") != "file" and a.get("value") not in ("", None, [])}
+        approved_files = [str(i.get("name") or "") for i in m.items_json]
+    actual = {str(a.get("question") or ""): _plain(a.get("entered")) for a in answers or []
+              if a.get("entered") not in ("", None, [])}
+    notes = []
+    for label, value in expected.items():
+        if label not in actual:
+            notes.append(f'The record says "{value[:200]}" for "{label[:120]}"; the form does not show this field.')
+        elif " ".join(actual[label].split()) != " ".join(value.split()):
+            notes.append(f'The record says "{value[:200]}" for "{label[:120]}"; the form has "{actual[label][:200]}".')
+    for label, value in actual.items():
+        if label not in expected:
+            notes.append(f'The form also has "{label[:120]}": "{value[:200]}" (not in the approved record).')
+    given = [str(f.get("file") or "") for f in files or []]
+    for name in approved_files:
+        if name not in given:
+            notes.append(f"The approved file {name!r} was not given to the form.")
+    for name in given:
+        if name not in approved_files:
+            notes.append(f"The form was given {name!r}, which is not among the approved files.")
+    return notes
 
 
 def _version(s: Any, path: str, entry: dict) -> MaterialVersion | None:
@@ -338,7 +363,7 @@ def _scope(s: Any, item: dict, job: Job | None, channel: str, application_id: in
             raise Conflict("material_revoked")
     if item.get("input_id"):
         plan = s.get(MaterialInput, item["input_id"])
-        if not job or not plan or plan.application_id not in (None, application_id) or material_plans.verify_input(s, job, plan):
+        if not job or not plan or plan.application_id not in (None, application_id) or plan_problems(s, job, plan):
             raise Conflict("material_changed")
         version = s.get(MaterialVersion, item["version_id"]) if item.get("version_id") else None
         if version and material_plans.output_problems(job, plan.constraints_json, version.format, version.size_bytes, channel):
@@ -370,8 +395,10 @@ def prepare_upload(job_id: int, name: str, source: str, path: str, *, alias: str
     return _upload_copy(item, alias or name, path, blob)
 
 
-def upload(manifest_id: int, name: str, path: str, *, alias: str = "") -> str:
-    """Check the browser's actual upload copy after snapshotting and before giving it to the site."""
+def upload(manifest_id: int, name: str, path: str, *, alias: str = "", source: str = "") -> str:
+    """Check the browser's actual upload copy after snapshotting and before giving it to the site. A file that is not
+    among the approved ones (made or chosen by the run when the site needed it) is checked as any prepared upload is:
+    it must be one of the applicant's sendable versions."""
     from . import material_inputs
 
     with db.session() as s:
@@ -381,9 +408,13 @@ def upload(manifest_id: int, name: str, path: str, *, alias: str = "") -> str:
         material_inputs.check_task(s)
         require_approved(s, s.get(Draft, m.draft_id), manifest_id)
         item = next((i for i in m.items_json if i["name"] == name), None)
-        if not item:
+        job_id = s.get(Application, m.application_id).job_id if m.application_id else None
+        if item:
+            blob = data(s, item)
+    if not item:
+        if not source or not job_id:
             raise Conflict("unverified_attachment")
-        blob = data(s, item)
+        return prepare_upload(job_id, name, source, path, alias=alias)
     return _upload_copy(item, alias or name, path, blob)
 
 
@@ -447,9 +478,11 @@ def _create(s: Any, app: Application | None, body: dict, items: list, *, draft_i
     versions = [vid for item in items for vid in [item.get("version_id"), *item.get("source_version_ids", [])] if vid]
     old = s.get(MaterialInput, prev.input_id) if prev and prev.input_id else None
     if old:
-        # Saving even a new body cannot certify that the applicant checked it against a newer profile.
+        # A mail whose text the applicant rewrote is their word on it as the profile now reads: it is held again only
+        # by a later change of a line that text rests on. Changing only its address or subject says nothing about
+        # the text: it stays bound to the profile it was written from.
         job_digest = old.job_digest
-        if outgoing_id and reviewed_profile is None:
+        if outgoing_id and reviewed_profile is None and body.get("body") == prev.body_json.get("body"):
             for key in ("profile_digest", "profile_id"):
                 constraints[key] = old.constraints_json[key]
     selected = plan_id(s, prev) if prev else material_inputs.active_input()
@@ -501,8 +534,12 @@ def conflicts(s: Any, m: ApplicationManifest | None) -> dict:
 
 
 def record(s: Any, row: Draft | Outgoing, *, reason: str = "", affected: dict | None = None,
-           legacy: bool = False) -> ApplicationManifest:
-    """Pin at creation. Editing reuses existing references, even when a new file has taken the old one's name."""
+           legacy: bool = False, by_owner: bool = False) -> ApplicationManifest:
+    """Pin at creation. Editing reuses existing references, even when a new file has taken the old one's name.
+
+    ``by_owner``: the change is the applicant's own word (an answer, a correction, a note). An approval they gave stays:
+    the new version is approved by them as well. A change the program makes (a profile line an answer rests on
+    changed) takes the approval back."""
     prev = latest(s, row)
     app = s.get(Application, row.application_id) if row.application_id else None
     body = _body(row)
@@ -529,13 +566,17 @@ def record(s: Any, row: Draft | Outgoing, *, reason: str = "", affected: dict | 
     if prev:
         review(s, prev, "paused", reason=reason or "content_changed")
     draft = isinstance(row, Draft)
-    if prev and draft and row.review_status == "approved":
+    keeps = bool(by_owner and prev and draft and row.review_status == "approved" and not row.unresolved)
+    if prev and draft and row.review_status == "approved" and not keeps:
         row.review_status, row.approved_at = "pending", None
         lifecycle.move(app, "needs_input" if row.unresolved else "draft_ready", source="draft")
     m = _create(s, app, body, items, draft_id=row.id if draft else None, outgoing_id=None if draft else row.id,
                 prev=prev, conflicts=conflicts(s, prev) if affected is None else affected)
     if reason:
         review(s, m, "paused", reason=reason)
+    if keeps:
+        # Their own edit is their word on the record: the approval carries over to the version it made.
+        review(s, m, "approved", reason="owner_edit")
     return m
 
 
@@ -551,7 +592,18 @@ def _available(app: Application) -> None:
         raise Conflict("posting_unavailable")
 
 
+def plan_problems(s: Any, job: Job | None, plan: MaterialInput | None) -> list[str]:
+    """What stands against a material selection. The posting's own text (its description, deadline, place) changing
+    is not one of them: the selection and its files are the same."""
+    from . import material_plans
+
+    return [r for r in material_plans.verify_input(s, job, plan) if r != "job"]
+
+
 def _profile_affected(s: Any, m: ApplicationManifest, inputs: MaterialInput) -> bool:
+    """Does a change of the profile since this version was made touch what it says? Only a changed or removed line
+    that an answer (or a mail's text) rests on counts; an edit elsewhere in the profile does not. When the profile the
+    version was made from is not on record, nothing shows a change: the version stands."""
     from . import facts
 
     current_profile = knowledge.read()
@@ -560,16 +612,18 @@ def _profile_affected(s: Any, m: ApplicationManifest, inputs: MaterialInput) -> 
         return False
     version = s.get(ProfileVersion, context["profile_id"]) if context.get("profile_id") else None
     if not version or digest(version.content) != context["profile_digest"]:
-        return True
-    if m.outgoing_id or context.get("complete_history"):
-        return True
-    changes = facts.changes(version.content, current_profile)
+        return False
     answers = m.body_json.get("answers", [])
-    if any(a.get("complete_history") or a.get("full_context") for a in answers):
-        return True
-    if any(facts._touches(a, c) for a in answers for c in changes):
-        return True
-    return bool(changes and any(not a.get("basis") for a in answers))
+    if not m.outgoing_id and (context.get("complete_history")
+                              or any(a.get("complete_history") or a.get("full_context") for a in answers)):
+        return True      # (an answer that lists all of something rests on every line, an added one too)
+    changes = facts.changes(version.content, current_profile)
+    if not changes:
+        return False
+    if m.outgoing_id:
+        text_of_mail = {"value": " ".join(str(m.body_json.get(k) or "") for k in ("subject", "body")), "basis": ""}
+        return any(facts._touches(text_of_mail, c) for c in changes)
+    return any(facts._touches(a, c) for a in answers for c in changes)
 
 
 def _verify(s: Any, m: ApplicationManifest, *, final: bool = False) -> None:
@@ -584,27 +638,20 @@ def _verify(s: Any, m: ApplicationManifest, *, final: bool = False) -> None:
 
             if stages._past(app.job.deadline):
                 raise Conflict("posting_unavailable")
-        if not inp or inp.job_digest != _job(app):
+        if not inp:
             raise Conflict("posting_changed")
+    # The posting's text changing (a rescan rewrote its description, deadline or place), an edit of the profile that
+    # no answer rests on, a fact's permission being revised: none of these changes what the record says. Only a
+    # change that touches the record's own answers or attachments does.
     if inp and not m.outgoing_id and _profile_affected(s, m, inp):
         raise Conflict("profile_changed")
     if inp and inp.constraints_json.get("conflicts"):
         raise Conflict("facts_changed")
     if inp and app:
-        from . import material_plans
-
         pid = inp.constraints_json.get("plan_id")
         plan = s.get(MaterialInput, pid) if pid else None
-        if pid and (not plan or plan.application_id not in (None, app.id) or material_plans.verify_input(s, app.job, plan)):
+        if pid and (not plan or plan.application_id not in (None, app.id) or plan_problems(s, app.job, plan)):
             raise Conflict("material_changed")
-        if inp.fact_refs_json:
-            facts = _used_facts(s, app, "mail" if m.outgoing_id else _web_channel(app.job), plan)
-            if any(ref not in facts for ref in inp.fact_refs_json):
-                raise Conflict("facts_changed")
-    if m.draft_id and s.query(ManifestReview.id).join(
-        ApplicationManifest, ManifestReview.manifest_id == ApplicationManifest.id
-    ).filter(ApplicationManifest.draft_id == m.draft_id, ManifestReview.reason_code.in_(("resume_changed", "revision_requested"))).first():
-        raise Conflict("revision_requested")
     if m.body_json.get("unresolved") or any(a.get("required") and a.get("value") in (None, "", []) for a in m.body_json.get("answers", [])):
         raise Conflict("unanswered")
     for item in m.items_json:
@@ -621,7 +668,7 @@ def _verify(s: Any, m: ApplicationManifest, *, final: bool = False) -> None:
 
 
 def validate(s: Any, row: Draft | Outgoing, m: ApplicationManifest, *, final: bool = False) -> None:
-    if row.application_id != m.application_id or _body(row) != m.body_json or latest(s, row).id != m.id:
+    if row.application_id != m.application_id or not same_body(row, m) or latest(s, row).id != m.id:
         raise Conflict("version_changed")
     if isinstance(row, Draft) and (row.review_status not in ("pending", "approved") or row.application.drafts[-1].id != row.id):
         raise Conflict("version_changed")
@@ -660,16 +707,14 @@ def describe(s: Any, row: Draft | Outgoing) -> dict:
 
 
 def require_approved(s: Any, d: Draft, manifest_id: int | None = None) -> ApplicationManifest:
-    from . import consents
-
+    """The applicant approved this version. Their approval is of the record: a revision of the sending setting that
+    leaves sending allowed takes nothing back (who presses the last button is checked where the press is made)."""
     m = latest(s, d)
     if not m or (manifest_id is not None and m.id != manifest_id):
         raise Conflict("version_changed")
     last = s.query(ManifestReview).filter_by(manifest_id=m.id).order_by(ManifestReview.id.desc()).first()
     if d.review_status != "approved" or not last or last.action != "approved" or last.actor != "user":
         raise Conflict("approval_required")
-    if last.consent_revision != consents.revision("web"):
-        raise Conflict("consent_changed")
     validate(s, d, m)
     ensure_idle(s, d)
     return m
@@ -714,8 +759,38 @@ def reserve(s: Any, m: ApplicationManifest, channel: str) -> int:
     return attempt.id
 
 
-def start_web(app_id: int, manifest_id: int, *, uploaded: dict[str, str] | None = None, preflight=None) -> int:
-    from . import consents
+def _sendable_copy(s: Any, name: str, version: MaterialVersion) -> bool:
+    try:
+        data(s, _items(s, [{"name": name, "version_id": version.id}])[0])
+    except Conflict:
+        return False
+    return True
+
+
+def check_uploads(s: Any, m: ApplicationManifest, uploaded: dict[str, str]) -> list[str]:
+    """The one check on what goes out with an approved record: a file given under an approved file's name is that
+    very version - no other bytes under its name. A file the run made or chose besides (another format the site wanted,
+    a letter written for it) must be one of the applicant's sendable versions; it is a substitution, returned as a note
+    for the run's record. An approved file the site did not take is a note as well."""
+    notes, approved = [], {item["name"]: item for item in m.items_json}
+    for name, where in uploaded.items():
+        try:
+            digest_of = hashlib.sha256(Path(where).read_bytes()).hexdigest()
+        except OSError as exc:
+            raise Conflict("material_missing") from exc
+        if name in approved:
+            if digest_of != approved[name]["sha256"]:
+                raise Conflict("material_changed")
+            continue
+        if not any(_sendable_copy(s, name, v) for v in s.query(MaterialVersion).filter_by(sha256=digest_of)):
+            raise Conflict("unverified_attachment")
+        notes.append(f"{name!r} was given to the form besides the approved files (made or chosen by this run).")
+    notes += [f"The approved file {name!r} was not given to the form." for name in approved if name not in uploaded]
+    return notes
+
+
+def start_web(app_id: int, manifest_id: int, *, uploaded: dict[str, str] | None = None, preflight=None,
+              notes: list[str] | None = None) -> int:
     from .agent import work
 
     with db.session() as s:
@@ -738,19 +813,12 @@ def start_web(app_id: int, manifest_id: int, *, uploaded: dict[str, str] | None 
                 raise Conflict("manual_only")
         else:
             last = s.query(ManifestReview).filter_by(manifest_id=m.id).order_by(ManifestReview.id.desc()).first()
-            if policy != "auto" or not last or last.actor != "auto" or last.consent_revision != consents.revision("web"):
+            if policy != "auto" or not last or last.actor != "auto":
                 raise Conflict("consent_changed")
         _verify(s, m, final=True)
-        actual = uploaded or {}
-        if list(actual) != [item["name"] for item in m.items_json]:
-            raise Conflict("unverified_attachment")
-        for item in m.items_json:
-            try:
-                path = Path(actual[item["name"]])
-                if hashlib.sha256(path.read_bytes()).hexdigest() != item["sha256"]:
-                    raise Conflict("material_changed")
-            except OSError as exc:
-                raise Conflict("material_missing") from exc
+        found = check_uploads(s, m, uploaded or {})
+        if notes is not None:
+            notes += found
         # The live form check and the single delivery reservation must either both commit or both roll back.
         attempt = reserve(s, m, "web")
         if preflight is not None:
@@ -759,13 +827,14 @@ def start_web(app_id: int, manifest_id: int, *, uploaded: dict[str, str] | None 
             token = work._initial_draft.get()
             if not token or token[0] != app_id or (m.draft_id and token[1] != m.draft_id):
                 raise Conflict("approval_required")
-            approval.reserve(token, actual, preflight=preflight, session=s)
+            found = approval.reserve(token, uploaded or {}, preflight=preflight, session=s)
+            if notes is not None:
+                notes += found or []
         return attempt
 
 
 def verify_attempt(s: Any, attempt_id: int) -> None:
     """Recheck the reserved web operation immediately before the actual click, without reserving a second one."""
-    from . import consents
     from .agent import work
 
     attempt = s.get(DeliveryAttempt, attempt_id)
@@ -773,7 +842,7 @@ def verify_attempt(s: Any, attempt_id: int) -> None:
         raise Conflict("attempt_closed")
     m = s.get(ApplicationManifest, attempt.manifest_id)
     grant = s.query(ManifestReview).filter_by(manifest_id=m.id).order_by(ManifestReview.id.desc()).first()
-    if not grant or grant.action != "approved" or grant.consent_revision != consents.revision("web"):
+    if not grant or grant.action != "approved":
         raise Conflict("consent_changed")
     choice = work.policy(s.get(Application, m.application_id).job.company)
     if m.draft_id:
