@@ -123,9 +123,15 @@ def matches(confirmation, page_url, job_id):
             return False
         if target.path.rstrip("/") == receipt.path.rstrip("/") and target.query == receipt.query:
             return True
-        tie = str(confirmation["ties_to_posting"]).casefold()
-        return bool(job.title and job.title.casefold() in tie or
-                    len(job.source_id) >= 5 and job.source_id.casefold() in tie)
+        # The agent's own words tie the receipt to this posting: its title, or its number as the site writes it. The
+        # program's key ("acme:R-0000123456") is not what a site shows: a real receipt that named the requisition as
+        # "R-0000123456" was filed as an unknown outcome, and its application waited for a check it did not need.
+        from .mail import _numbers
+
+        tie = " ".join(str(confirmation["ties_to_posting"]).split()).casefold()
+        title = " ".join(str(job.title or "").split()).casefold()
+        keys = [k.casefold() for k in [str(job.source_id or ""), *_numbers(job)] if len(k) >= 5]
+        return bool(title and title in tie or any(k in tie for k in keys))
 
 
 def clear(s, app):

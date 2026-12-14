@@ -99,8 +99,9 @@ def _start_up() -> None:
         _mail_cases.backfill()
     except Exception:  # noqa: BLE001 - never a reason not to start; built at the next start
         logging.getLogger("autoapply").exception("could not build the mail case files")
-    try:      # mails on a "which application is this?" card: placed again, by their posting's number or title
-        mail.rematch_unplaced()
+    try:      # mails on a "which application is this?" card: placed again, by their posting's number or title; mails the
+        mail.rematch_unplaced()      # program placed on another application than the one they name: moved (also after every mail check)
+        mail.move_misplaced()
     except Exception:  # noqa: BLE001 - never a reason not to start
         logging.getLogger("autoapply").exception("could not place the unplaced mails again")
     try:      # every start: confirmations read while an application was taken for unsent; cards of applications that are sent
