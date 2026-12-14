@@ -664,3 +664,20 @@ def test_a_question_asked_by_an_earlier_run_is_still_open_for_the_next_one(app_e
     later = Desk(folder, None, site="generic:careers.acme.example", mode="auto", answers={"How long have you used the product?": "1-2 years"})
     assert [q["question"] for q in later.asked] == ["Which other platforms do you know?"]
     assert "answered this before: 1-2 years" in later.ask("How long have you used the product?")
+
+
+def test_a_question_the_materials_answer_is_closed_by_the_agent_and_no_longer_stops_sending(app_env, tmp_path):
+    """A run asked for a list that stands on the résumé; the next runs had the résumé, said the applicant need not
+    answer - and could neither close the question nor send while it was open, so the applicant was asked again."""
+    from autoapply.agent.run import Desk
+
+    folder = tmp_path / "app"
+    folder.mkdir()
+    Desk(folder, None, site="generic:careers.acme.example", mode="auto").ask("Separate each skill with a comma.", why="A required field of the form.")
+    again = Desk(folder, None, site="generic:careers.acme.example", mode="auto")
+    assert [q["question"] for q in again.asked] == ["Separate each skill with a comma."]
+    said = again.answered("Separate each skill with a comma.", "Python, SQL, Linux", found="the Skills line of the résumé")
+    assert "where in the applicant's materials" in said and again.asked == []
+    assert again.answers["Separate each skill with a comma."] == "Python, SQL, Linux"
+    assert Desk(folder, None, site="generic:careers.acme.example", mode="auto").asked == []      # closed for the runs after it, too
+
