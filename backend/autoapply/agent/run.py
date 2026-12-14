@@ -481,7 +481,9 @@ class Desk:
         from . import approval, work
 
         if self.asked and not self.before_send:
-            return "A required question remains open. Do not submit."
+            return ("A question to the applicant is still open: " + "; ".join(repr(str(q.get("question"))[:80]) for q in self.asked[:4]) + ". If their "
+                    "materials answer it (the résumé, the profile, their documents, what they said before), enter that and close it with `answered` "
+                    "(`found`: where it is from), then press again. Only what none of their materials hold waits for them: then do not submit.")
         try:
             # A previously uploaded composite may outlive its redaction requirements
             # when the same page is kept open between preparation and approval.
@@ -726,8 +728,11 @@ class Desk:
         return ("The question is on the record for the applicant; there is no answer yet. Leave what it is for as it is (empty, or the form's own default), "
                 "go on with everything else, and list it as open in your report. Do not send the application while it is open.")
 
-    def answered(self, question: str, answer: str) -> str:
-        """The applicant answered a question of this run by speaking to it: it is not open any more."""
+    def answered(self, question: str, answer: str, found: str = "") -> str:
+        """A question that is open is not open any more: the applicant answered it by speaking to the run, or the agent
+        can answer it itself now (``found``: where in the applicant's materials). A question was the applicant's to
+        close and nobody else's: a run that had asked for a list that stands on the résumé could not send while it was
+        open, the next run - which had the résumé - could not close it either, and the applicant was asked again."""
         want = " ".join(str(question).split()).lower()
         hit = [q for q in self.asked if q["question"].lower() == want] or [q for q in self.asked if want and (want in q["question"].lower() or q["question"].lower() in want)]
         if len(hit) != 1:
@@ -735,7 +740,9 @@ class Desk:
         self.asked.remove(hit[0])
         self.answers[hit[0]["question"]] = str(answer)[:1000]
         (self.folder / "questions.json").write_text(json.dumps(self.asked, ensure_ascii=False, indent=1), encoding="utf-8")
-        self.write("answered", question=hit[0]["question"], answer=str(answer)[:300])
+        self.write("answered", question=hit[0]["question"], answer=str(answer)[:300], **({"found": str(found)[:300]} if str(found).strip() else {}))
+        if str(found).strip():
+            return "The question is closed. In your report, give what you entered for it and where in the applicant's materials it is from."
         return "The question is closed. In your report, give what you entered for it and say that it is the applicant's answer."
 
     def _login(self) -> str:
@@ -1645,8 +1652,11 @@ class Desk:
                             "they see it as your suggestion and can take it with one press. `why`: where the form asks it, and what your suggestion rests on. "
                             "`about`: 'applicant' when it is about them in general, 'job' when it is about this job only.",
                      spec(["ref", "question", "tried"], ref=s, question=s, tried=s, about=s, why=s, suggest=s), self.ask_field),
-            llm.Tool("answered", "The applicant answered a question you asked in this run by speaking to you while you worked: close it. `question`: as you asked it; "
-                                 "`answer`: what they said.", spec(["question", "answer"], question=s, answer=s), self.answered),
+            llm.Tool("answered", "Close a question that is open - one you asked in this run, or one an earlier run left. Either the applicant answered it by speaking to "
+                                 "you while you worked, or you can answer it yourself now from their materials (the résumé, the profile, their documents, an earlier "
+                                 "answer): a question the materials answer is not the applicant's to answer. `question`: as it was asked; `answer`: what is entered; "
+                                 "`found`: where in their materials it is from - leave it out when the applicant said it.",
+                     spec(["question", "answer"], question=s, answer=s, found=s), self.answered),
             llm.Tool("account", "What the program has on record for this site: the login name, whether a password is stored.", spec(), self.account),
             llm.Tool("type_password", "Have the applicant's password for this site typed into the password box `ref` (you do not see it), then press `then_click` (the sign-in or "
                                       "create-account button). `new`: make up and store a password first - for registering an account; a second box that wants the same "
@@ -1846,6 +1856,10 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
     goal = brief.goal(posting, applicant, mode=mode, site_notes=known, systems=systems, journal="\n\n".join(x for x in (journal_text(folder), scene_text(folder)) if x),
                       record=record, answers=answers, browser=where,
                       account=desk.account(), budget=f"About {budget.steps} tool calls and {int(budget.seconds // 60)} minutes for this run. Log where you are before it runs out.")
+    if desk.asked:
+        goal += ("\n\nQuestions earlier runs left open for the applicant, not answered since:\n" + "\n".join(f"- {q['question']}" for q in desk.asked)
+                 + "\nLook at each again with what you have now. One their materials answer is yours: enter it and close it with `answered` (`found`: where it is "
+                   "from). Only one that nothing of theirs answers stays open.")
     goal += "\n" + approval_instructions(mode == "send" and record and record.get("approved_by_the_applicant"))
     (folder / "brief.md").write_text(goal, encoding="utf-8")
     desk.write("run", mode=mode, url=posting.url)
