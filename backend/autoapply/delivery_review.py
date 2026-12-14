@@ -98,6 +98,16 @@ def _body(row: Draft | Outgoing) -> dict:
             "in_reply_to": row.in_reply_to, "attachments": row.attachments or []}
 
 
+def same_body(row: Draft | Outgoing, m: ApplicationManifest) -> bool:
+    """Does the record say what this version says? The applicant's notes are instructions to the agent, kept with the
+    record and heard by the run at work - not part of the content an approval is of. A note left while the approved
+    record is being sent leaves the approval as it was."""
+    def fixed(body: dict) -> dict:
+        return {k: v for k, v in body.items() if k != "comments"}
+
+    return fixed(_body(row)) == fixed(m.body_json or {})
+
+
 def _plain(value: Any) -> str:
     return "; ".join(map(str, value)) if isinstance(value, list) else str(value)
 
@@ -658,7 +668,7 @@ def _verify(s: Any, m: ApplicationManifest, *, final: bool = False) -> None:
 
 
 def validate(s: Any, row: Draft | Outgoing, m: ApplicationManifest, *, final: bool = False) -> None:
-    if row.application_id != m.application_id or _body(row) != m.body_json or latest(s, row).id != m.id:
+    if row.application_id != m.application_id or not same_body(row, m) or latest(s, row).id != m.id:
         raise Conflict("version_changed")
     if isinstance(row, Draft) and (row.review_status not in ("pending", "approved") or row.application.drafts[-1].id != row.id):
         raise Conflict("version_changed")

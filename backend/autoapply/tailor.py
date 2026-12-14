@@ -150,9 +150,11 @@ def parse(path: str) -> dict[str, Any]:
     sections: list[dict[str, Any]] = []
     cur: dict[str, Any] | None = None
     entry: dict[str, Any] | None = None
+    part = 0     # stretches of paragraphs between tables / content controls; entries are only rebuilt within one
     for i, el in enumerate(list(body)):
         if not el.tag.endswith("}p"):
             entry = None     # a table or content control ends the entry before it; nothing moves across it
+            part += 1
             continue
         txt = _text(el).strip()
         is_list = bool(re.match(r"^[•●▪·*-]\s+", txt)) or el.find(f"{W}pPr/{W}numPr") is not None or _style_is_list(doc, el)
@@ -173,7 +175,7 @@ def parse(path: str) -> dict[str, Any]:
         cur["locked"] = cur["locked"] or locked
         if is_list:
             if entry is None:
-                entry = {"id": f"e{i}", "title": "", "heads": [], "bullets": []}
+                entry = {"id": f"e{i}", "title": "", "heads": [], "bullets": [], "part": part}
                 cur["entries"].append(entry)
             entry["bullets"].append({"id": f"p{i}", "el": el, "text": txt, "md": _md(el), "links": fixed})
         elif not txt:
@@ -184,7 +186,7 @@ def parse(path: str) -> dict[str, Any]:
                 cur["skills"].append({"id": f"p{i}", "el": el, "label": m.group(1), "items": _split_items(m.group(2))})
                 continue
             if entry is None or entry["bullets"]:
-                entry = {"id": f"e{i}", "title": txt.replace("\t", "  "), "heads": [], "bullets": []}
+                entry = {"id": f"e{i}", "title": txt.replace("\t", "  "), "heads": [], "bullets": [], "part": part}
                 cur["entries"].append(entry)
             entry["heads"].append(el)
     for s in sections:  # entries without bullets (education lines) are fixed text, not something to reorder
@@ -365,6 +367,11 @@ def apply(st: dict[str, Any], p: dict[str, Any], cfg: dict[str, Any]) -> list[di
         want = orders.get(s["id"]) or ids
         allowed = which == "all" or (which == "projects" and not CHRONO.search(s["name"]))
         order = want if allowed and sorted(want) == sorted(ids) else ids
+        # A table (or content control) between entries splits the section: entries are reordered only among those on
+        # the same side of it, so the table stays where the applicant put it and nothing is carried across it.
+        part_of = {e["id"]: e.get("part", 0) for e in s["entries"]}
+        parts = list(dict.fromkeys(part_of[i] for i in ids))
+        order = [i for pt in parts for i in order if part_of[i] == pt]
         for e in s["entries"]:
             own = [b["id"] for b in e["bullets"]]
             keep = [i for i in dict.fromkeys(by_entry.get(e["id"]) or own) if i in own]
@@ -395,15 +402,22 @@ def apply(st: dict[str, Any], p: dict[str, Any], cfg: dict[str, Any]) -> list[di
         emap = {e["id"]: e for e in s["entries"]}
         if order != ids:
             changes.append({"type": "reorder_entries", "where": s["name"], "after": [emap[i]["title"][:80] for i in order]})
-        # rebuild this section's block in place
-        block = [el for e in s["entries"] for el in (*e["heads"], *[b["el"] for b in e["bullets"]], *[b["el"] for b in e.get("dropped", [])])]
-        last = max(block, key=lambda el: list(el.getparent()).index(el))
-        anchor = last.getnext()
-        if anchor is None:
+        # rebuild this section's block in place, one stretch between tables at a time
+        placed = True
+        for pt in parts:
+            seg = [i for i in order if part_of[i] == pt]
+            block = [el for i in seg for el in (*emap[i]["heads"], *[b["el"] for b in emap[i]["bullets"]],
+                                                *[b["el"] for b in emap[i].get("dropped", [])])]
+            last = max(block, key=lambda el: list(el.getparent()).index(el))
+            anchor = last.getnext()
+            if anchor is None:
+                placed = False
+                continue
+            for el in block:
+                el.getparent().remove(el)
+            _place([el for i in seg for el in (*emap[i]["heads"], *[b["el"] for b in emap[i]["bullets"]])], anchor)
+        if not placed:
             continue
-        for el in block:
-            el.getparent().remove(el)
-        _place([el for i in order for el in (*emap[i]["heads"], *[b["el"] for b in emap[i]["bullets"]])], anchor)
         s["entries"] = [emap[i] for i in order]
         for pos, e in enumerate(s["entries"]):
             if e["heads"]:

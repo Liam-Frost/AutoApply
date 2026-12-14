@@ -174,7 +174,7 @@ def generate(task):
         review._available(app)
         recipe = item["recipe"]
         allowed = {r["id"] for r in sup.history(s, app)} if recipe["history"] else set()
-        if not set(recipe["history"]) <= allowed:
+        if not set(sup.history_keys(s, recipe["history"])) <= allowed:
             raise review.Conflict("facts_changed")
         paths, grants = ingredients(s, app, item, recipe["refs"])
         return sheet, app, items, item, recipe, paths, grants
@@ -185,7 +185,8 @@ def generate(task):
             return {"superseded": True}
         _, app, _, item, recipe, paths, _ = state
         app_id, item = app.id, deepcopy(item)
-        stress = [r["text"] for r in sup.history(s, app) if r["id"] in recipe["history"]] if recipe["history"] else []
+        chosen = set(sup.history_keys(s, recipe["history"]))
+        stress = [r["text"] for r in sup.history(s, app) if r["id"] in chosen] if chosen else []
     instruction = recipe["text"] + ("\n\nExperience the applicant chose to put first:\n" + "\n\n".join(stress) if stress else "")
     # (the model is called outside any database session: it takes a while)
     written = write(app_id, item, instruction.strip(), [p.name for p in paths])

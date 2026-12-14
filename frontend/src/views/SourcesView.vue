@@ -23,6 +23,8 @@ const rep = ref({ at: null, sources: [], total: { read: 0, kept: 0, new: 0, drop
 const open = ref(null)        // the source whose failure and reasons are shown in full (its row opened)
 const bm = ref({ href: '' })
 const portal = ref({ on: false, base: '', account: null })
+// the switch answers only once the saved setting is read: a click before that was overwritten by the answer arriving
+const portalRead = ref(false)
 // (data.js: the report being read, not read, or read earlier - said the same way as on every page)
 const { st, load: loadReport } = dataState(async () => { rep.value = await api.get('/sources/report') })
 async function load() {
@@ -31,6 +33,7 @@ async function load() {
   api.get('/import/pdportal/bookmarklet').then((c) => (bm.value = c)).catch(() => {})
   const [st, accounts] = await Promise.all([api.get('/settings'), api.get('/accounts').catch(() => [])])
   portal.value = { on: !!st.settings['sources.pdportal'], base: st.settings['app.base_url'], account: accounts.find((a) => a.tenant_key === 'pdportal:ubc') || null }
+  portalRead.value = true
 }
 const setPortal = (on) => run(() => api.put('/settings', { settings: { 'sources.pdportal': on } }), on ? T('sources.pdPortalIsRead') : T('sources.pdPortalIsNo'), load)
 const portalLogin = () => run(() => api.post('/accounts/takeover', { tenant_key: 'pdportal:ubc', url: 'https://pdportal.apsc.ubc.ca/home.htm', save_credentials: false }), T('sources.aBrowserWindowIs'), load)
@@ -70,7 +73,7 @@ function lastOf(r) {
       <Status v-else tone="warn" :label="$t('sources.neverSignedIn')" />
       <button @click="portalLogin"><Icon name="login" />{{ $t('sources.signInToPd') }}</button>
     </CardHead>
-    <label class="src-toggle"><input type="checkbox" :checked="portal.on" @change="setPortal($event.target.checked)" /> {{ $t('sources.readPdPortalWhen') }} <span class="hint">{{ $t('sources.appliedAsYouChange') }}</span></label>
+    <label class="src-toggle"><input type="checkbox" :checked="portal.on" :disabled="!portalRead" @change="setPortal($event.target.checked)" /> {{ $t('sources.readPdPortalWhen') }} <span class="hint">{{ $t('sources.appliedAsYouChange') }}</span></label>
     <p class="hint">{{ $t('sources.whenThePortalRefuses') }}<router-link to="/settings/system/browser">{{ $t('sources.settingsSystemAndData') }}</router-link>{{ $t('sources.andTurnTheOrdinary') }}</p>
     <details class="tech"><summary>{{ $t('sources.orImportFromYour') }}</summary>
       <ol class="src-steps">

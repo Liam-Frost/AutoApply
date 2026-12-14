@@ -942,6 +942,38 @@ def test_an_interview_after_a_rejection_is_recorded_announced_and_reopens(app_en
         assert [e.new for e in s.query(ApplicationEvent).filter_by(application_id=app_id).order_by(ApplicationEvent.id)] == ["rejected", "interview"]
 
 
+@pytest.mark.parametrize("kind,body", [
+    ("assessment_expired", "Your assessment has expired."),
+    ("reminder", "This is a reminder to complete your online assessment."),
+])
+def test_a_late_assessment_notice_after_a_rejection_is_announced_but_does_not_reopen(app_env, monkeypatch, kind, body):
+    """Only a new invitation or an explicit continuation says the process goes on. An expiry notice or a reminder of an
+    assessment that comes after the rejection is on record and announced; the application stays closed."""
+    with db.session() as s:
+        app_id = record(s).id
+    messages = [mailbox.Message("first", "staff@example.invalid", SUBJECT, REJECTION, AT),
+                mailbox.Message("second", "staff@example.invalid", SUBJECT, body, AT + timedelta(days=3))]
+
+    def classify(subject, sender, text, at):
+        if text == REJECTION:
+            return fields()
+        return fields(category="assessment", summary="About your assessment.",
+                      recruitment={"kind": kind, "round_type": "online_assessment", "evidence": body})
+
+    monkeypatch.setattr(mail, "triage", classify)
+    sent = []
+    monkeypatch.setattr(notify, "send", lambda *a, **kw: sent.append(kw.get("tag")))
+    for message in messages:
+        monkeypatch.setattr(mailbox, "fetch", lambda *a, m=message, **kw: [m])
+        mail.track()
+    with db.session() as s:
+        assert s.get(Application, app_id).status == "rejected"
+    assert len(sent) == 2 and sent[0] == "rejection"       # the later mail is announced too
+    with db.session() as s:
+        assert s.query(MailEvent).filter_by(message_id="second").one().application_id == app_id
+        assert [e.new for e in s.query(ApplicationEvent).filter_by(application_id=app_id)] == ["rejected"]
+
+
 def test_mail_after_a_rejection_the_owner_ended_is_announced_but_does_not_reopen(app_env, monkeypatch):
     with db.session() as s:
         app = record(s, "rejected")

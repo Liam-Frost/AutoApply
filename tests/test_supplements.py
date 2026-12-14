@@ -404,6 +404,38 @@ def test_revoked_history_cannot_be_reused_by_dropping_sources(agent, monkeypatch
         do(aid, "generate", item=key, confirmed=True, sources=[], text="Wrote tests.")
 
 
+def test_history_references_saved_before_the_upgrade_still_hold(agent, monkeypatch):
+    """Before the upgrade a work-history reference was the confirmed item's revision id (an integer); the items are now
+    named by their own key. A generation queued and a document written before the upgrade keep working."""
+    from autoapply import supplements
+    from autoapply.models import FactRevision, SupplementSheet
+
+    monkeypatch.setattr(supplements, "history", lambda *args: [{"id": "exp-lantern", "source": "profile", "text": "Wrote tests."}])
+    with db.session() as s:
+        evidence = {"kind": "history", "title": "Lantern Works - Intern", "bullets": ["Wrote tests."], "ranges": [],
+                    "source_kind": "profile", "source_ref": "", "group": "g-lantern"}
+        rev = FactRevision(fact_key="exp-lantern", revision=1, project_key="exp-lantern", source_kind="profile",
+                           evidence_json=evidence, permitted_scope="applications")
+        s.add(rev)
+        s.flush()
+        old_id = rev.id
+    aid = start(agent, "Work history")
+    key = api.get(aid)["items"][0]["id"]
+    do(aid, "generate", item=key, confirmed=True, sources=["exp-lantern"], text="Wrote tests.")
+    with db.session() as s:     # the queued generation as it was stored before the upgrade
+        sheet = s.get(SupplementSheet, aid)
+        items = [dict(i) for i in sheet.items]
+        items[0]["recipe"] = {**items[0]["recipe"], "history": [old_id]}
+        sheet.items = items
+    assert tasks.drain() == 1
+    item = api.get(aid)["items"][0]
+    assert item.get("preview"), item
+    with db.session() as s:     # and the document as it was written before the upgrade
+        doc = s.get(Document, item["preview"]["document_id"])
+        doc.meta = {**doc.meta, "history_refs": [old_id]}
+    assert do(aid, "choose", item=key, version_id=item["preview"]["version_id"])["items"][0]["choice"] == item["preview"]
+
+
 def offline_worker(monkeypatch, channel, name, expected, *, resume=False):
     """Use real application work, tools and snapshots. Only the model and remote pages are simulated."""
     from contextlib import contextmanager

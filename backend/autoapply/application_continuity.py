@@ -132,7 +132,7 @@ def repair(s, app):
     if not prior or not any(i.get("legacy") for i in prior.items_json):
         return "no_legacy_files"
     _require(draft.review_status in ("pending", "approved") and not draft.schema.get("rebuild_required")
-             and prior.body_json == review._body(draft) and not prior.previous_id, "version_changed")
+             and review.same_body(draft, prior) and not prior.previous_id, "version_changed")
     _require(not s.query(ManifestReview.id).filter_by(manifest_id=prior.id).first(), "review_changed")
     previous_input = s.get(MaterialInput, prior.input_id) if prior.input_id else None
     _require(previous_input and previous_input.constraints_json.get("profile_digest")
@@ -177,7 +177,7 @@ def reconcile(*, apply=False):
 
 def restored_attachments(s, draft, manifest_id):
     m = review.latest(s, draft) if draft else None
-    _require(m and m.id == manifest_id and m.body_json == review._body(draft)
+    _require(m and m.id == manifest_id and review.same_body(draft, m)
              and all(i.get("recovered") for i in m.items_json), "version_changed")
     job = draft.application.job
     for i in m.items_json:

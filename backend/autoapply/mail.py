@@ -1195,11 +1195,16 @@ def _record(app_id: int, category: str, summary: str, received: datetime | None,
 POSITIVE = ("interview", "assessment", "offer")
 
 
-def reopen_after_rejection(s: Any, a: Application, category: str, received: datetime | None, event: str = "new") -> bool:
+def reopen_after_rejection(s: Any, a: Application, category: str, received: datetime | None, event: str = "new",
+                           kind: str | None = None) -> bool:
     """A rejected application that an interview, assessment or offer arrives for after the rejection is open again, at
     that stage. Not for a mail older than the rejection (read back later), one that calls something off, or an
-    application the applicant ended themselves. Returns whether it was reopened."""
+    application the applicant ended themselves. ``kind``: the recruitment fact the mail states, when it was read for
+    one - then only a new invitation or an explicit continuation reopens it, never a notice about something already
+    over (an expired assessment, a reminder, a cancellation). Returns whether it was reopened."""
     if a.status != "rejected" or category not in POSITIVE or event == "cancelled" or a.recruitment_end:
+        return False
+    if kind is not None and kind not in mail_recruitment.CONTINUES:
         return False
     from .models import ApplicationEvent
 
