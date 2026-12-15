@@ -60,6 +60,11 @@ def main() -> None:
         env = {**os.environ, "UV_PROJECT_ENVIRONMENT": str(release / ".venv"), "UV_CACHE_DIR": str(data / "uv-cache"),
                "UV_LINK_MODE": "hardlink"}
         subprocess.run([uv, "sync", "--locked", "--no-dev", "--all-extras"], cwd=release, env=env, check=True)
+        # The browser of the Playwright version this release pins, as an update installs it: a release staged after
+        # a Playwright bump started without it, and every application of the next hour failed to open a page.
+        py = release / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        subprocess.run([str(py), "-m", "playwright", "install", "chromium"], cwd=release,
+                       env={k: v for k, v in env.items() if k not in ("VIRTUAL_ENV", "PYTHONPATH", "PYTHONHOME")}, check=True)
     except BaseException:
         # A folder left half made has its interface and no environment: the server would count it as a copy it can
         # start, in the place of the last build that does start, and the same name could not be staged again.
