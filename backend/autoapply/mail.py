@@ -1346,8 +1346,21 @@ def move_misplaced(days: int = MOVE_DAYS) -> int:
             if (s.query(MailEvent.application_id).filter_by(message_id=mid).scalar()) == to:
                 moved += 1
                 index.add_mail(to, mi, facts)
+                _drop_followups(on, mid)
                 log.info("a mail placed on application %s names application %s: moved", on, to)
     return moved
+
+
+def _drop_followups(application_id: int, message_id: str) -> None:
+    """A mail moved off an application takes with it what it asked for there: its follow-up on the application it
+    left is closed (the one it names gets its own when the mail is read there), not left to remind about the wrong file."""
+    from . import reminders
+    from .models import Todo
+
+    with db.session() as s:
+        for t in s.query(Todo).filter(Todo.kind == reminders.KIND, Todo.status == "open", Todo.ref.like(f"followup:{application_id}:%")):
+            if (t.payload or {}).get("message_id") == message_id:
+                reminders._close_item(t, cancelled=True)
 
 
 def place_again() -> dict[str, int]:

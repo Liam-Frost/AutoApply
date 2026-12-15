@@ -793,7 +793,7 @@ class CaseIndex:
         return {a.id for a in self.apps.values()
                 if any(identifier_key(r) in said or _occurs(r.lower(), text) for r in a.references)}
 
-    def stated(self, application_id: int, mail: MailInput, facts: MailFacts | None) -> bool:
+    def stated(self, application_id: int, mail: MailInput, facts: MailFacts | None, whole: bool = False) -> bool:
         """Does the mail state this posting's title as its own (the classification's title, or one of the titles its facts
         give) - not only have the words somewhere in its text? Only a title with at least two words of its own."""
         from .mail_identity import role_title
@@ -801,11 +801,13 @@ class CaseIndex:
         a = self.apps.get(application_id)
         if a is None:
             return False
-        whole, base = _title_words(a.title)
+        whole_title, base = _title_words(a.title)
         if not _specific(base):
             return False
         said = [t for t in [mail.job_title, *(facts.job_titles if facts else [])] if t]
-        return any(role_title(t) in (whole, base) or _title_words(t)[1] in (whole, base) for t in said)
+        if whole:      # the title with its qualifier, as written
+            return any(role_title(t) == whole_title or _title_words(t)[0] == whole_title for t in said)
+        return any(role_title(t) in (whole_title, base) or _title_words(t)[1] in (whole_title, base) for t in said)
 
     def open_for(self, application_id: int, received: datetime | None) -> bool:
         """Can a mail received then be about this application, sent or not (in play, not another listing, begun by then)?"""
@@ -828,21 +830,27 @@ class CaseIndex:
         stated = {a for a in possible if self.stated(a, mail, facts) and (EMPLOYERS & set(reasons[a]) or a in numbered)}
         if numbered and stated:
             both = numbered & stated
-            return (next(iter(both)), "both") if len(both) == 1 else None
+            if len(both) != 1 or self.contradicted(next(iter(both)), mail, facts):
+                return None
+            return next(iter(both)), "both"
         found, how = (numbered, "number") if numbered else (stated, "title")
         if len(found) > 1:
             # (two postings of one title: the one the program was sending then, else the one that had been sent - an
             # outcome not about one that had ended already)
             if mail.category == "rejection":
                 found = {a for a in found if self.status_at(a, mail.received_at) not in ("rejected", "withdrawn")} or found
-            for narrower in ({a for a in found if SENDING in reasons[a]}, {a for a in found if self.eligible(a, mail.received_at)}):
+            # (the title as the mail writes it, qualifier and all, before which one was being sent: "Firmware Engineer
+            # (Platform B)" is not the applicant's sent "(Platform A)")
+            for narrower in ({a for a in found if self.stated(a, mail, facts, whole=True)}, {a for a in found if SENDING in reasons[a]},
+                             {a for a in found if self.eligible(a, mail.received_at)}):
                 if len(narrower) == 1:
                     found = narrower
                     break
         if len(found) != 1:
             return None
         app_id = next(iter(found))
-        return None if how != "both" and self.contradicted(app_id, mail, facts) else (app_id, how)
+        # (a title and a number can both be another employer's posting's: the employer the mail names decides)
+        return None if self.contradicted(app_id, mail, facts) else (app_id, how)
 
     def contradicted(self, application_id: int, mail: MailInput, facts: MailFacts | None) -> bool:
         """Does the mail name an employer that is another application's and not this one's (nor a party in its file)?"""

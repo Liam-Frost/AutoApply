@@ -1,5 +1,6 @@
 """Durable, application-scoped scheduling. Browser ownership stays with the forms worker."""
 import json
+import re
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -131,7 +132,8 @@ def matches(confirmation, page_url, job_id):
         tie = " ".join(str(confirmation["ties_to_posting"]).split()).casefold()
         title = " ".join(str(job.title or "").split()).casefold()
         keys = [k.casefold() for k in [str(job.source_id or ""), *_numbers(job)] if len(k) >= 5]
-        return bool(title and title in tie or any(k in tie for k in keys))
+        # (whole: "R-0000123456" is not in "R-00001234567", another posting's number on the same site)
+    return bool(title and title in tie or any(re.search(r"(?<![\w-])" + re.escape(k) + r"(?![\w-])", tie) for k in keys))
 
 
 def clear(s, app):

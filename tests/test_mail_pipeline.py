@@ -683,3 +683,50 @@ def test_a_confirmation_kept_on_an_application_being_prepared_counts_once_the_ru
     with db.session() as s:
         a = s.get(Application, target)
         assert a.status == "confirmed" and "acme-early" in str(a.evidence)
+
+
+def test_a_moved_mail_takes_what_it_asked_for_with_it(app_env):
+    """A mail moved to the application it names leaves no follow-up behind on the one it was on: the same mail would
+    otherwise remind about two files."""
+    from autoapply import db, mail, reminders
+    from autoapply.models import Todo
+
+    x, y = _beta_history()
+    with db.session() as s:
+        s.add(Todo(kind=reminders.KIND, ref=f"followup:{x}:info_request", title="Beta Example: complete your application", body="",
+                   status="open", payload={"application_id": x, "message_id": "y-rem-2", "category": "info_request"}))
+        s.add(Todo(kind=reminders.KIND, ref=f"followup:{x}:interview", title="Beta Example: interview", body="",
+                   status="open", payload={"application_id": x, "message_id": "x-conf", "category": "interview"}))
+    assert mail.move_misplaced() == 2
+    with db.session() as s:
+        left = {t.payload["message_id"]: t.status for t in s.query(Todo).filter(Todo.ref.like(f"followup:{x}:%"))}
+    assert left == {"y-rem-2": "done", "x-conf": "open"}       # (only what the moved mail asked for)
+
+
+def test_a_title_and_number_of_another_employers_posting_do_not_place_a_mail(app_env):
+    """Two employers with a posting of the same title and the same site number: the mail names its employer, and a
+    match of title and number on the other one's application is not enough."""
+    from autoapply import mail_cases
+
+    _app("Contoso Example", "Firmware Engineer Intern", "contoso:R-50001", status="confirmed", submitted=datetime(2026, 12, 1),
+         created=datetime(2026, 12, 1))
+    _app("Northwind Example", "Data Platform Intern", "northwind:R-77001", status="confirmed", submitted=datetime(2026, 12, 1),
+         created=datetime(2026, 12, 1))
+    mi = _in("nw-conf", "Thank you for applying", datetime(2026, 12, 10, 9), company="Northwind Example",
+             sender="Northwind Careers <nw@myworkday.example>")
+    facts = mail_cases.MailFacts.from_json(_facts("Northwind Example", titles=("Firmware Engineer Intern",), ids=("R-50001",)))
+    assert mail_cases.CaseIndex.load().named(mi, facts) is None
+
+
+def test_the_title_as_written_with_its_qualifier_names_the_application(app_env):
+    """Two postings of one title at one employer, told apart by a qualifier; the sent one is not chosen for a mail that
+    writes out the other one's whole title."""
+    from autoapply import mail_cases
+
+    _app("Beta Example", "Firmware Engineer (Platform A)", "beta:R-60001", status="confirmed", submitted=datetime(2026, 12, 1),
+         created=datetime(2026, 12, 1))
+    b = _app("Beta Example", "Firmware Engineer (Platform B)", "beta:R-60002", status="needs_input", created=datetime(2026, 12, 5))
+    mi = _in("b-conf", "Thank you for applying", datetime(2026, 12, 10, 9), company="Beta Example",
+             sender="Beta Careers <beta@myworkday.example>")
+    facts = mail_cases.MailFacts.from_json(_facts("Beta Example", titles=("Firmware Engineer (Platform B)",)))
+    assert mail_cases.CaseIndex.load().named(mi, facts) == (b, "title")
