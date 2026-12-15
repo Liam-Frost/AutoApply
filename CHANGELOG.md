@@ -4,6 +4,134 @@
 
 All notable changes to AutoApply, newest first. Versions follow [Semantic Versioning](https://semver.org/); changes not released yet are pending fragments in `changes/fragments/`.
 
+## [2.2.1-rc.1] - 2026-12-16
+
+### Added
+
+- **Inspect transcript fields and prepare a verified redacted PDF for an application.**
+
+  Review embedded images individually, locate academic session codes in transcript tables, and confirm unlocated fields before preparing an image copy.
+
+  The review names the unlocated fields to check in the original and explains when a copy cannot be prepared.
+
+  Merged PDFs are checked again before reuse. Rebuild a copy when its redaction requirements or source document change.
+
+- **Manage hiring sites per employer, preview postings and recheck uncertain vacancies.**
+
+  Uncertain availability, possible duplicates and paused sources are shown as notes and never stop an application. Embedded Greenhouse boards use the employer identifier in the URL. Preview history is separate from saved postings. Workday discovery can resume after a rate limit: one "too many requests" from inside a board's page is waited out and the next board is read, and each scan starts after the board read last. Oracle job lists skip decorative downloads.
+
+- **Choose, prepare and review requested documents for each application before the agent continues.**
+
+- **Choose when to be reminded about an application paused for verification**
+
+- **Set up with an agent, search multiple fields and review applications with versioned Word and LaTeX files.**
+
+  Windows includes a verified Python runtime. Separate permissions and version checks protect edits and approved attachments. Offline TeX compilation uses a pinned local Docker image.
+
+  Material plans use the posting’s application channel. Chat can save multiple answers in one message. Attachments stay editable after restoring a backup to a new folder. Cover letters support multi-sentence entries and Chinese XeLaTeX fonts.
+
+- **Follow a posting's employer from the posting, or while adding a posting by its link**
+
+  "Follow this employer" is in a posting's menu and in an application's actions when its employer is not followed yet, and adding a posting by its link has a box to follow its employer too. The employer's board is read off the addresses the posting is known by: a company's own careers page that hands its form to Greenhouse is followed on that Greenhouse board.
+
+### Changed
+
+- **Cards of an unsent application offer "Not applying"; a posting that went offline takes them away**
+
+  A card asking for a file or a fact offered only "Dismiss", which hid the card and left the application waiting. "Not applying" withdraws the application and marks the posting, as on the application's page. And a posting that is no longer listed takes away the cards about its unsent application (a file asked for a posting the portal stopped showing stayed on the list); an application whose outcome is not known keeps its cards.
+
+- **A file of the application record opens in the page; the arrow beside it downloads it**
+
+  Pressing a file's name under "Files to upload" downloaded it. It now opens below the line in the page's own viewer (pressed again, it closes); the arrow beside the name downloads it.
+
+### Fixed
+
+- **Retry long filenames, restore verified approvals, separate review from form questions and diagnose failed submissions**
+
+  An upload can retry the same attachment bytes with a shorter filename after a site rejects the name. An application task that read an older draft cannot replace a newly approved version with a pending draft.
+
+  Final clicks check the target and wait up to two minutes for form or network results. Diagnostics distinguish cross-origin writes, incomplete requests and connection failures without storing payloads.
+
+  When verification interrupts an application, the applicant can take over the original page. After a final click the agent only checks the outcome.
+
+  Temporary outages and verification interruptions now show the next check and pause controls. A blocked application keeps its browser preference. Uncertain verification handoffs wait for receipt checks. Ordinary automatic forms retain their bounded retries.
+
+  On Windows, unattended Chrome sessions start minimized without requesting focus. If the browser cannot be placed in the background, the session stops. An explicit handoff still shows the original window.
+
+  On Windows, open the waiting Chrome window from the application or task list. Refresh checks handoff status without reloading the form.
+
+  Submission diagnostics link each response to a redacted route and explain verification handoff decisions. Check for verification before the final click and when a rejection appears.
+
+  After an application request completes without an error, background verification traffic alone no longer prompts a takeover. The agent checks for a receipt before marking the application as delivered.
+
+  Radio selections are checked against the approved group question. Editing a paused draft allows a new approval without losing the site's waiting period. Time spent on verification is excluded from the agent's time budget.
+
+  The agent now reports native validation dialogs between actions, reuses verified application attachments, and sends one actionable failure notification. PDFs that open without a password are checked for readable content even when editing is restricted.
+
+  Background-only retries stay hidden even for sites that normally request a window. A single run pauses for review instead of scheduling further attempts. Cover letters can read a marked form name without including profile instructions.
+
+  A positive upload alert no longer counts as a rejection. An approved form can be compared with its saved record before the single submission request. Differences are located by field number without recording the field value in the diagnostic.
+
+- **Cover letters sign themselves from your profile or résumé again and are written freely; a refused save is explained**
+
+  A cover letter no longer fails for want of a name and no longer asks you to adopt one in Settings. It is signed with what you told the agent, else the name your profile gives for forms, else the first line of your résumé; a Word template's own name lines are left as they are. Settings show who the letter is signed as. The nine applicant-detail and writing fields are gone: the writer reads your whole profile, follows the posting's language, and writes every part of the letter itself. The independent check still runs; what it objects to is kept with the letter as notes and told to the agent, and the letter stays the one in use. A refusal the server names by a code is shown as its sentence. An icon that was given no size no longer fills its box (the error banner of a form). The letterhead prints only the contact details themselves, never the notes written beside them in the profile; the closing and the name appear once; without a template, an example letter that fits gives the layout again, as before 2.2.0.
+
+- **Distinguish application rejections from round results and review uncertain outcomes directly on the application**
+
+- **Match interview confirmations across email threads and flag uncertain messages on the application**
+
+  A confirmed first appointment can fill a unique pending interview when the sender, role and time agree. The application summary follows the saved appointment. Review uncertain messages from the list, the application or the email itself.
+
+- **Find LaTeX before uploading, choose materials by job and opt in to UBC features during setup.**
+
+  Setup and Files show supported source formats and distinguish finished attachments from editable projects. Turning off school features stops future portal scans while retaining prior records.
+
+- **Old copies of the program no longer pile up: at most three are kept, builds staged by hand included.**
+
+  At every start the server keeps at most three copies in `data/releases`, whatever they are named: the one that runs, the one to go back to, one prepared or being switched to and the ones the tray's markers name are always kept (all of them, when that is more than three), and the newest of the others fill the three. This now also runs on an installation started by hand and on a source checkout, not in a container. A folder that changed within the last hour is left alone, so a build or an update still being put there is not cleared. A copy that cannot be removed whole because one of its files is open is not offered as a version to go back to, and a later start removes what is left of it.
+
+  `scripts/stage_local_release.py` installs a staged build's dependencies as hard links into a uv cache kept in `data/uv-cache`, and says whether the links took. A build that fails or is interrupted removes the folder it started.
+
+- **A question the agent can answer from your materials no longer waits for you or stops the application**
+
+  A question an earlier run asked stayed open until you answered it, even when a later run had the résumé that answers it, and an open question stopped the application from being sent. The agent now looks at open questions again with what it has, enters what your materials answer, notes where it is from, and goes on; only what none of your materials hold waits for you.
+
+- **An upgrade keeps your automatic sending and preparing; new installs start with the automatic choices**
+
+  Updating the program no longer pauses automation you had chosen, and a revision of the sending setting that leaves sending allowed takes no approval back. A new installation starts with the automatic defaults; you can still choose to approve each record or press the last button yourself.
+
+- **Requested documents and interview answer drafts are written by the AI from your profile and résumé**
+
+  "Generate with the agent" on a requested document (a work history, a portfolio summary, a statement) now has the model write it from your whole profile, résumé, stories and saved experience and the posting; what you type is an optional instruction, and an empty one still gives a complete document. A second pass notes what your material does not support; the document stays usable. Transcripts, proofs of enrolment and reference letters are never generated. The full and concise answer drafts of an interview story are written by the model from the story and its question; without an AI service the story's own parts are put together as before.
+
+- **Mail about an application being sent is placed on it, and misplaced mail moves to the application it names**
+
+  A confirmation that arrives seconds after Submit, while the run has not reported yet, and a "complete your application" reminder for an application still being prepared are now placed on that application instead of on the employer's other one or on a "which application is this?" card. A mail's own posting title and posting number now outweigh what earlier mail taught another application (an address, a number carried by a misplaced reminder). Mails still on such a card are placed again after every mail check and when an application goes out, and mails the program had put on the wrong application are moved to the one they name; mails you placed yourself are never moved.
+
+- **A press that got no answer is tried again; the agent picks the library document a posting asks for**
+
+  A web application whose last press brought no confirmation is settled as not sent and taken up again a few minutes later, up to a few times, whatever the sending mode; only an e-mail application waits until its outcome is known. A document the posting asks for no longer stops the run before it starts: the agent uploads the only one of its kind in your library, or the newest when there are several, notes which one, and asks you only when none fits and the form requires it. Several matching résumés no longer wait for you either: your default, else the newest, is used and noted.
+
+- **Rejections close the application by themselves with an undo; later mail is always announced**
+
+  A rejection read from your mail closes its application without waiting for you, and the card offers to undo it. A mail that arrives after an application was closed is always announced, and a positive one (an interview, an assessment, an offer) reopens it.
+
+- **The agent reads your whole profile and résumé on every run; an approved record guides the send instead of locking it**
+
+  Your saved experience needs no per-job grant: everything you did not exclude is used, in applications, work-history documents and the onboarding preview. When a site words, orders or lists the answers its own way, or adds a field, the agent fills it from the approved record and your materials and sends; where the form differed from the record is kept with the run for you to read. Approved files go under their names; a file the agent made or chose besides must be one of your sendable versions. Your own edits keep your approval, and a posting whose description was rescanned no longer stops an application - only a changed address or way of applying does.
+
+- **A question behind a list that opens on a press (as on Workday) reaches your draft page instead of the agent's report**
+
+  The agent could put a question to you only when the field was one of a fixed set of input kinds. A Workday yes/no list is a button that opens a popup, so two required questions were refused, never reached the questions on your draft, and the agent asked you for them in its report. The question is now recorded in the agent's own words, with the choices it read from the list.
+
+- **The agent enters a code a site mails after Submit; Continue after the budget ran out gives another round**
+
+  After the press that sends, every tool but reading was refused, so when a site mailed a code that had to be typed in before the application was in, the agent could neither read the mail nor ask you for the code, and the application stopped at the code box while showing "result to be confirmed". The agent now fetches the code, types it in and confirms it, with a few actions and no more. A final press refused before it reached the page (the button covered or still moving) no longer locks the run: nothing went out, so the agent may press again. And when an application's budget was spent, pressing Continue started a run that ended at once on the same budget; your press now gives it another round. While the program was only looking for a receipt, "it was not submitted" was refused as out of date; your word now settles it and the agent applies again.
+
+- **A receipt that names the posting's number as the site writes it now counts as sent**
+
+  After a run that was resumed, a real confirmation page was filed as an unknown outcome because the agent wrote the requisition number as the site shows it, without the prefix the program keeps for it. Such a receipt now settles the application as sent.
+
 ## [2.2.0] - 2026-12-08
 
 2.2.0 adds Preparation: for each interview or assessment, AutoApply researches the round with sources, helps you plan
@@ -1851,6 +1979,7 @@ Why it was rewritten, and what is done differently, is in the README under *What
 - The macOS and Linux packages are exercised by CI only.
 - The English interface is machine-translated.
 
+[2.2.1-rc.1]: https://github.com/Liam-Frost/AutoApply/releases/tag/v2.2.1-rc.1
 [2.2.0]: https://github.com/Liam-Frost/AutoApply/releases/tag/v2.2.0
 [2.1.2]: https://github.com/Liam-Frost/AutoApply/releases/tag/v2.1.2
 [2.1.1]: https://github.com/Liam-Frost/AutoApply/releases/tag/v2.1.1
