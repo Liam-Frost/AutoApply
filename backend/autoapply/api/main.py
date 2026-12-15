@@ -26,7 +26,7 @@ from sqlalchemy.orm import joinedload
 
 # Windows takes file types from the registry, which does not know .mjs (the PDF viewer's worker) and on some
 # machines maps .js to text/plain; browsers refuse to run module scripts served that way.
-from .. import access, quiet
+from .. import access, quiet, careers, careers_review
 
 quiet.install()      # no console window for anything this server starts
 mimetypes.add_type("text/javascript", ".mjs")
@@ -527,7 +527,7 @@ def _404(x: Any, what: str = "not found") -> Any:
 # --- jobs ------------------------------------------------------------------------------
 
 
-SOURCE_LABEL = {"manual": T("server.api.main.addedByYou"), "feed": T("server.api.main.jobBoardFeed"), "greenhouse": T("server.api.main.greenhouseBoard"), "ashby": T("server.api.main.ashbyBoard"), "lever": T("server.api.main.leverBoard"), "workday": "Workday",
+SOURCE_LABEL = {"eightfold": "Eightfold", "oracle": "Oracle Cloud HCM", "manual": T("server.api.main.addedByYou"), "feed": T("server.api.main.jobBoardFeed"), "greenhouse": T("server.api.main.greenhouseBoard"), "ashby": T("server.api.main.ashbyBoard"), "lever": T("server.api.main.leverBoard"), "workday": "Workday",
                 "amazon": T("server.api.main.amazonWebsite"), "apple": T("server.api.main.appleCareersSite"), "google": T("server.api.main.googleWebsite"), "microsoft": T("server.api.main.microsoftWebsite"), "meta": T("server.api.main.metaWebsite"), "nvidia": T("server.api.main.nvidiaWebsite"),
                 "amd": T("server.api.main.amdWebsite"), "intel": T("server.api.main.intelCareersSite"), "smartrecruiters": "SmartRecruiters", "page": T("server.api.main.employerCareersPage")}
 
@@ -537,7 +537,11 @@ def _source_label(source):
 
 
 def _job_row(j: Job, a: Application | None) -> dict[str, Any]:
+    reason = j.review_reason
     return {
+        "availability": "open" if j.online else "closed", "pending": bool(reason),
+        "reason": reason, "checked_at": (j.career_evidence or {}).get("verified"),
+        "possible_duplicate_count": list((j.career_pairs or {}).values()).count("possible"),
         "id": j.id, "source": j.source, "source_id": j.source_id, "company": discover.company_name(j.company), "title": j.title, "direction": j.direction,
         "score": j.score, "term": j.term, "months": j.months, "salary": j.salary, "work_type": j.work_type or j.location,
         "deadline": j.deadline, "channel": j.channel, "status": j.status, "online": bool(j.online), "exclusion": j.exclusion,
@@ -579,12 +583,34 @@ def list_jobs() -> dict[str, Any]:
     from .. import employers as _emp
 
     _prio = _emp.priority_names()
+    pending = 0
     for r in rows:
         r["priority"] = _emp.is_priority(r["company"], r["source"], _prio)
         if not r["archived"]:
             counts[r["stage"]] = counts.get(r["stage"], 0) + 1
-    return {"jobs": rows, "counts": counts, "groups": [{"key": k, "label": lab} for k, lab in stages.GROUPS],
+            pending += r["pending"]
+    return {"jobs": rows, "counts": counts, "pending": pending, "groups": [{"key": k, "label": lab} for k, lab in stages.GROUPS],
             "stages": [{"key": k, "label": v[0], "group": v[1], "tone": v[2]} for k, v in stages.STAGES.items()]}
+
+
+@app.post("/api/jobs/{job_id}/recheck", status_code=202)
+def recheck_posting(job_id: int, body: dict[str, Any] = Body(...)):
+    _career_body(body, {"request_id", "revision"})
+    return careers_review.enqueue(job_id, body["revision"], body["request_id"])
+
+
+@app.post("/api/jobs/{job_id}/clear-pending")
+def clear_pending(job_id: int, body: dict[str, Any] = Body(...)):
+    _career_body(body, {"revision"})
+    return careers_review.clear(job_id, body["revision"])
+
+
+@app.post("/api/jobs/{job_id}/duplicate-review")
+def duplicate_review(job_id: int, body: dict[str, Any] = Body(...)):
+    if (set(body) != {"other_job_id", "decision", "pair_revision"} or type(body["other_job_id"]) is not int
+            or body["decision"] not in ("same", "different") or not isinstance(body["pair_revision"], str)):
+        raise careers.Conflict(422)
+    return careers_review.decide(job_id, body["other_job_id"], body["pair_revision"], body["decision"])
 
 
 @app.get("/api/jobs/{job_id}")
@@ -593,6 +619,7 @@ def get_job(job_id: int) -> dict[str, Any]:
         j = _404(s.get(Job, job_id))
         a = j.application
         out = _job_row(j, a)
+        out.update(careers_review.describe(s, j))
         out.update(directions=persona.directions(j, s), material_revision=material_plans.job_revision(j))
         out["duplicates"] = [{"id": x.id, "source_label": _source_label(x.source), "title": x.title, "apply_url": x.apply_url, "online": bool(x.online)}
                              for x in s.query(Job).filter(Job.duplicate_of == j.id)]
@@ -698,6 +725,8 @@ def patch_job(job_id: int, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     allowed = {"status", "score", "note", *EDITABLE}
     with db.session() as s:
         j = _404(s.get(Job, job_id))
+        if j.application and j.application.status == UNKNOWN and j.source not in ("manual", "pdportal"):
+            careers_review.protect_target(j, j.apply_url)      # an unknown outcome is looked for where it was sent
         edited = dict(j.edited or {})
         for k in body.get("use_source") or []:
             if k in edited:
@@ -2106,7 +2135,7 @@ def list_tasks(limit: int = 100, task_id: int | None = None) -> list[dict[str, A
         work = s.query(Task)
         if task_id is not None:
             work = work.filter(Task.id == task_id)
-        rows = [{"id": t.id, "kind": t.kind, "status": t.status, "ref": t.ref, "error": t.error, "result": t.result, "attempts": t.attempts,
+        rows = [{"id": t.id, "kind": t.kind, "label": humanize.task_label(t.kind, t.payload), "status": t.status, "ref": t.ref, "error": t.error, "result": t.result, "attempts": t.attempts,
                  "created_at": t.created_at.isoformat(), "started_at": t.started_at.isoformat() if t.started_at else None,
                  "finished_at": t.finished_at.isoformat() if t.finished_at else None,
                  "due_at": t.due_at.isoformat() if t.due_at and t.status == "queued" else None,      # waiting for its time, not for its turn
@@ -2118,7 +2147,6 @@ def list_tasks(limit: int = 100, task_id: int | None = None) -> list[dict[str, A
     for r in rows:
         if r["kind"] == "profile_init" and (r["result"] or {}).get("draft"):     # a whole profile: the page that shows it asks for it (/api/profile/init)
             r["result"] = {k: v for k, v in r["result"].items() if k != "draft"}
-        r["label"] = humanize.TASK.get(r["kind"], r["kind"])
         r["subject"] = humanize.subject(r["ref"])
         r["status_label"], r["tone"] = humanize.TASK_STATUS.get(r["status"], (r["status"], ""))
         r["explained"] = humanize.explain(r["error"])
@@ -2277,7 +2305,7 @@ def overview() -> dict[str, Any]:
             "stage_counts": _stage_counts(s),
             "weekly": _weekly(s),
             "closing_soon": _closing_soon(s),
-            "running": [{"label": humanize.TASK.get(t.kind, t.kind), "subject": humanize.subject(t.ref)} for t in s.query(Task).filter(Task.status == "running")],
+            "running": [{"label": humanize.task_label(t.kind, t.payload), "subject": humanize.subject(t.ref)} for t in s.query(Task).filter(Task.status == "running")],
             "recent_applications": [{"job_id": a.job_id, "company": a.job.company, "title": a.job.title, "submitted_at": a.submitted_at.isoformat(),
                                      **stages.describe(stages.stage(a.job.status, bool(a.job.online), a.job.deadline or "", a.status))}
                                     for a in s.query(Application).filter(Application.submitted_at.isnot(None)).order_by(Application.submitted_at.desc()).limit(8)],
@@ -4119,19 +4147,70 @@ def delete_contact(contact_id: int) -> dict[str, Any]:
 
 
 # --- employers the user wants watched -------------------------------------------------------
+@app.exception_handler(careers.Conflict)
+async def _careers_conflict(request: Request, exc: careers.Conflict):
+    messages = {404: T("server.careers.error404"), 409: T("server.careers.error409"),
+                422: T("server.careers.error422")}
+    return _Said({"detail": messages[exc.code]}, status_code=exc.code)
+
+
+def _career_body(body, fields):
+    if set(body) != fields or not all(isinstance(body[k], str) and 0 < len(body[k]) <= 128
+                                      for k in fields - {"enabled"}):
+        raise careers.Conflict(422)
+
+
+@app.patch("/api/employers/{emp_id}/sites/{site_id}")
+def edit_employer_site(emp_id: str, site_id: str, body: dict[str, Any] = Body(...)):
+    if "decision" in body:
+        _career_body(body, {"revision", "decision"})
+        if body["decision"] not in ("confirm", "reject"):
+            raise careers.Conflict(422)
+    else:
+        _career_body(body, {"revision", "enabled"})
+        if type(body["enabled"]) is not bool:
+            raise careers.Conflict(422)
+    return careers.site_change(emp_id, site_id, body)
+
+
+@app.post("/api/employers/{emp_id}/rediscover", status_code=202)
+def rediscover_employer(emp_id: str, body: dict[str, Any] = Body(...)):
+    _career_body(body, {"revision", "request_id"})
+    return careers.submit(emp_id, "rediscover", body)
+
+
+@app.post("/api/employers/{emp_id}/previews", status_code=202)
+def preview_employer(emp_id: str, body: dict[str, Any] = Body(...)):
+    _career_body(body, {"revision", "request_id"} | ({"site_id"} if "site_id" in body else set()))
+    return careers.submit(emp_id, "preview", body)
+
+
+@app.get("/api/employers/{emp_id}/previews")
+def employer_previews(emp_id: str, site_id: str | None = None, batch_id: int | None = None, cursor: int | None = None):
+    return careers.history(emp_id, site_id, batch_id, cursor)
+
+
 @app.get("/api/employers")
 def list_employers() -> dict[str, Any]:
+    from sqlalchemy.orm import load_only
+
     from .. import employers
 
     employers.migrate_legacy()
+    watched = careers.listing()
+    scopes = {}
+    for entry in careers.entries():      # (a paused employer's postings are still counted)
+        scopes.setdefault(employers.source_of(entry), []).append(entry)
+    counts = {}
     with db.session() as s:
-        counts: dict[tuple[str, str], int] = {}
-        for src, ten in s.query(Job.source, Job.tenant).filter(Job.online == 1, Job.duplicate_of.is_(None)):
-            counts[(src, ten or "")] = counts.get((src, ten or ""), 0) + 1
+        jobs = s.query(Job).options(load_only(Job.source, Job.tenant, Job.apply_url, Job.career_evidence))
+        for job in jobs.filter(Job.online == 1, Job.duplicate_of.is_(None)):
+            entries = [*scopes.get((job.source, job.tenant or ""), []), *scopes.get((job.source, None), [])]
+            for eid in {entry["id"] for entry in entries if discover._belongs(job, entry)}:
+                counts[eid] = counts.get(eid, 0) + 1
     rows = []
-    for e in employers.listing():
-        src, scope = employers.source_of(e)
-        n = counts.get((src, scope), 0) if scope is not None else sum(v for (a, _), v in counts.items() if a == src)
+    for e in watched:
+        n = counts.get(e["id"], 0)
         rows.append({**e, "kind_label": employers.KIND_LABEL.get(e["kind"], e["kind"]), "open_jobs": n})
     return {"employers": rows, "priority_min_score": db.get_setting("employers.priority_min_score")}
 
@@ -4158,7 +4237,10 @@ def add_employer(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
 def detect_employer(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     from .. import employers
 
-    d = employers.detect(str(body.get("url", "")))
+    try:
+        d = employers.detect(str(body.get("url", "")))
+    except ValueError:
+        raise careers.Conflict(422) from None
     return {**d, "kind_label": employers.KIND_LABEL.get(d["kind"], d["kind"])}
 
 
@@ -4171,11 +4253,11 @@ def edit_employer(emp_id: str, body: dict[str, Any] = Body(...)) -> dict[str, An
 
 
 @app.delete("/api/employers/{emp_id}")
-def delete_employer(emp_id: str) -> dict[str, Any]:
+def delete_employer(emp_id: str, revision: str | None = None) -> dict[str, Any]:
     """Stop watching an employer. Postings already found stay."""
     from .. import employers
 
-    employers.remove(emp_id)
+    employers.remove(emp_id, revision)
     return {"ok": True}
 
 

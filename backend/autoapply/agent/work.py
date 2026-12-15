@@ -379,6 +379,8 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
             try:
                 approved = delivery_review.require_approved(s, draft, task_payload.get("manifest_id"))
                 allowed_files = delivery_review.files(s, approved)
+                if job.career_pending == "target":
+                    job.career_pending = None      # approved again for the address the source gives now
             except delivery_review.Conflict as exc:
                 if task_payload.get("manifest_id"):
                     return {"skipped": exc.reason}
@@ -1270,21 +1272,37 @@ def _forms(a: Application) -> set[str]:
     form only when it really is its form (a board whose posting address is the application form itself)."""
     from .. import discover
 
-    found = {discover.norm_url(str((d.schema or {}).get("url") or "")) for d in a.drafts}
+    urls = [str((d.schema or {}).get("url") or "") for d in a.drafts]
+    if a.job.source not in ("manual", "pdportal"):
+        # Application forms may encode the selected posting in either the query or a client-side route.
+        from urllib.parse import parse_qsl, urlencode
+
+        found = set()
+        for url in urls:
+            try:
+                parsed = urlparse(url)
+            except ValueError:
+                continue
+            if parsed.scheme not in ("https", "http") or not parsed.netloc or not parsed.path.strip("/"):
+                continue
+            query = urlencode([(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+                               if not k.casefold().startswith("utm_") and k.casefold() not in ("gclid", "fbclid")])
+            found.add(parsed._replace(netloc=parsed.netloc.lower(), query=query).geturl())
+        return found
+    found = {discover.norm_url(url) for url in urls}
     return {u for u in found if u and "/" in u}
 
 
 def same_forms(only: int | None = None) -> list[int]:
-    """Two postings of one employer under one title whose applications are made on the very same form are one
-    opening (an employer's site that lists it under two numbers, a parent company that lists its subsidiary's): one
-    application is kept - the one that is out, else the approved one, else the earlier - and the other is set aside as
-    another listing of it. Looked at over every open application (``only``: the pairs this one is in), so that two
-    that are already there are found without either of them being run again. Returns the applications set aside."""
+    """An identical public form is a reason to review both applications. Only pairs of school or manual
+    postings retain the legacy rule of setting aside one record. Return just those set aside."""
+    from sqlalchemy import text
     from .. import discover
     from ..models import RANK
 
     aside: list[int] = []
     with db.session() as s:
+        s.execute(text("BEGIN IMMEDIATE"))
         apps = [a for a in s.query(Application).filter(Application.status != "withdrawn").order_by(Application.id) if a.job is not None and a.drafts]
         forms = {a.id: _forms(a) for a in apps}
         rank = lambda a: (a.status in SENT or a.status == UNKNOWN, any(d.review_status == "approved" for d in a.drafts), RANK.get(a.status, 0) > 0, -a.id)  # noqa: E731
@@ -1297,6 +1315,17 @@ def same_forms(only: int | None = None) -> list[int]:
                     continue
                 if (discover.norm_company(one.job.company), discover.norm_title(one.job.title)) != (discover.norm_company(two.job.company), discover.norm_title(two.job.title)):
                     continue      # (one form for every opening of an employer: other titles are other applications)
+                a, b = one.job, two.job
+                if a.source not in ("manual", "pdportal") or b.source not in ("manual", "pdportal"):
+                    if a.source in ("manual", "pdportal") or b.source in ("manual", "pdportal"):
+                        continue
+                    if a.duplicate_of or b.duplicate_of or (a.term and b.term and a.term != b.term):
+                        continue
+                    if (a.career_pairs or {}).get(str(b.id)) in ("same", "different") or (b.career_pairs or {}).get(str(a.id)) in ("same", "different"):
+                        continue
+                    for left, right in ((a, b), (b, a)):
+                        left.career_pairs = {**(left.career_pairs or {}), str(right.id): "possible"}
+                    continue
                 keep, drop = (one, two) if rank(one) > rank(two) else (two, one)
                 if drop.status in SENT or drop.status == UNKNOWN:
                     continue                                   # both are out: nothing to set aside

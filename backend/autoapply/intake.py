@@ -20,6 +20,12 @@ from __future__ import annotations
 from .say import say as T
 
 import re
+
+# Labels and status messages read from public postings, never presented as UI copy.
+NEXT_POSTINGS = re.compile(
+    r"^(?:next(?: page)?|load more(?: jobs)?|show more jobs|view all jobs|加载更多|下一页|suivant)$", re.I)
+CLOSED_POSTING = re.compile(
+    r"(?:this (?:job|position) (?:is no longer available|has been filled|is closed)|该职位已关闭)", re.I)
 from datetime import date, datetime
 from typing import Any, Iterable, Iterator
 

@@ -143,7 +143,7 @@ def enqueue(kind: str, *, ref: str = "", payload: dict[str, Any] | None = None, 
 # A fourth is preparation for a hiring round (prep/): researching it, writing material, evaluating a practice answer,
 # drafting a debrief - writing and reading the web, never an application's form. One at a time as well; it never takes
 # a forms slot and is never counted among the applications being worked.
-BACKGROUND = ("discover", "score", "mail")
+BACKGROUND = ("discover", "score", "mail", "careers", "career_recheck")
 DESK = ("supplement", "profile_init", "cover_letter", "mail_reply")
 PREPARATION = ("prep_research", "prep_generate", "prep_evaluate", "prep_reflect")
 LANES = ("forms", "background", "desk", "preparation")
@@ -573,7 +573,7 @@ def plan() -> dict[str, Any]:
     from .models import Todo
 
     def row(t: Task) -> dict[str, Any]:
-        return {"id": t.id, "kind": t.kind, "label": humanize.TASK.get(t.kind, t.kind), "subject": humanize.subject(t.ref), "ref": t.ref,
+        return {"id": t.id, "kind": t.kind, "label": humanize.task_label(t.kind, t.payload), "subject": humanize.subject(t.ref), "ref": t.ref,
                 "status": t.status, "by_hand": bool((t.payload or {}).get("_by_hand")), "lane": lane_of(t.kind),
                 "created_at": t.created_at.isoformat() if t.created_at else None, "started_at": t.started_at.isoformat() if t.started_at else None,
                 "due_at": t.due_at.isoformat() if t.due_at else None, "why": humanize.explain(t.error)["message"] if t.error else ""}
@@ -723,8 +723,15 @@ def may_retry(s: Any, t: Task) -> None:
 
 def retry(task_id: int) -> None:
     with db.session() as s:
+        s.execute(text("BEGIN IMMEDIATE"))
         t = s.get(Task, task_id)
         may_retry(s, t)
+        if t.kind == "careers":
+            from . import careers
+            try:
+                careers.resume_batch(s, t)
+            except careers.Conflict as exc:
+                raise NothingToRetry(T("server.careers.error409")) from exc
         t.status, t.error = "queued", ""
         asked_again(t)
     _wake.set()

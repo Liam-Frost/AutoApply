@@ -48,13 +48,26 @@ def _row(key: str, sid: str, title: str, url: str, *, location: str = "", jd: st
 
 
 def _client() -> httpx.Client:
-    return httpx.Client(timeout=45, headers=HDR, follow_redirects=True)
+    return httpx.Client(timeout=45, headers=HDR, follow_redirects=False)
+
+
+def _follow(c: httpx.Client, response: httpx.Response) -> httpx.Response:
+    """Check the actual next request, including redirects of Apple's search POST."""
+    origin = response.url
+    for _ in range(5):
+        request = response.next_request
+        if not request:
+            break
+        if request.url.scheme != "https" or request.url.netloc != origin.netloc or request.url.userinfo:
+            raise httpx.RequestError("Unconfirmed careers redirect", request=response.request)
+        response = c.send(request, follow_redirects=False)
+    return response
 
 
 def _get(c: httpx.Client, url: str, **kw: Any) -> httpx.Response:
     """GET with one polite retry on 429 / 5xx."""
     for attempt in (1, 2, 3):
-        r = c.get(url, **kw)
+        r = _follow(c, c.get(url, **kw))
         if r.status_code in (429, 500, 502, 503) and attempt < 3:
             time.sleep(4 * attempt)
             continue
@@ -142,6 +155,7 @@ def apple(terms: list[str], keep: Keep = _all) -> Iterator[dict[str, Any]]:
         for q in terms:
             for page in range(1, MAX_PER_TERM // 20 + 1):
                 r = c.post("https://jobs.apple.com/api/v1/search", json={"query": q, "filters": {}, "page": page, "locale": "en-us", "sort": "relevance", "format": fmt})
+                r = _follow(c, r)
                 r.raise_for_status()
                 res = r.json().get("res", {}).get("searchResults", [])
                 for j in res:

@@ -53,9 +53,11 @@ const COLUMNS = computed(() => [
 ])
 const more = (r) => !!r.error || r.dropped.length > 0
 const toggle = (r) => { if (more(r)) open.value = open.value === r.name ? null : r.name }
+// (the last read, a partial one too: a source that only ever reads partially has been read all the same)
 function lastOf(r) {
-  if (r.error) return { primary: r.ok_at ? fmtTime(r.ok_at) : '', secondary: r.fails > 1 ? T('sources.failedTimes', { n: r.fails }) : T('sources.readFailed'), tone: 'bad', tip: r.error }
-  return { primary: r.ok_at ? fmtTime(r.ok_at) : '', secondary: r.ok_at ? '' : T('sources.notReadYet'), tone: r.ok_at ? '' : 'muted' }
+  const at = r.read_at || r.ok_at
+  if (r.error) return { primary: at ? fmtTime(at) : '', secondary: r.fails > 1 ? T('sources.failedTimes', { n: r.fails }) : T('sources.readFailed'), tone: 'bad', tip: r.error }
+  return { primary: at ? fmtTime(at) : '', secondary: at ? '' : T('sources.notReadYet'), tone: at ? '' : 'muted' }
 }
 </script>
 
@@ -96,6 +98,8 @@ function lastOf(r) {
       <DataTable :columns="COLUMNS" :rows="rep.sources" row-key="name" density="standard" clickable :expanded-key="open" :label="$t('sources.whatEachSourceGave')"
                  :row-class="(r) => (more(r) ? null : 'src-plain')" @row="toggle">
         <template #cell-source="{ row }">
+          <span v-if="row.decline || row.partial" class="tag">{{ $t(row.partial ? 'careers.partial' : 'careers.decline') }}</span>
+          <span v-if="['model', 'rule', 'structured'].includes(row.method)" class="t-meta">{{ $t('careers.' + row.method) }}</span>
           <EntityCell :primary="row.name === 'pdportal' ? row.label : row.name" :secondary="row.name === 'pdportal' ? '' : row.label">
             <template v-if="row.priority" #after><span v-tip="$t('sources.priority')" class="mark prio" role="img" :aria-label="$t('sources.priority')"><Icon name="star" /></span></template>
           </EntityCell>

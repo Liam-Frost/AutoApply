@@ -128,7 +128,7 @@ def init_db() -> None:
 
 # Columns added after the first release. SQLite has no "ADD COLUMN IF NOT EXISTS", so check first.
 _NEW_COLUMNS = {"jobs": {"brief": "TEXT DEFAULT ''", "duplicate_of": "INTEGER", "posted": "VARCHAR DEFAULT ''", "archived_at": "DATETIME", "missed_since": "DATETIME", "jd_partial": "VARCHAR DEFAULT ''",
-                         "edited": "JSON"},
+                         "edited": "JSON", "career_evidence": "JSON", "career_pending": "VARCHAR", "career_pairs": "JSON"},
                 "applications": {"note": "TEXT DEFAULT ''", "archived_at": "DATETIME", "recruitment_end": "VARCHAR", "recruitment_end_reason": "TEXT"},
                 "recruitment_rounds": {"assessment_availability": "VARCHAR NOT NULL DEFAULT 'unknown'", "application_inactive": "BOOLEAN NOT NULL DEFAULT 0"},
                 "mail_events": {"event": "VARCHAR DEFAULT 'new'", "linked_by": "VARCHAR DEFAULT ''", "asks": "JSON", "thread_id": "VARCHAR DEFAULT ''", "round_id": "INTEGER REFERENCES recruitment_rounds(id)", "recruitment_signal": "JSON",

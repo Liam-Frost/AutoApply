@@ -28,13 +28,15 @@ import { daysUntil, deadlineLabel, isPast, keepVisible, parseDeadline } from '..
 import { renderMarkdown } from '../md'
 import { fromQuery, sameQuery, toQuery } from '../urlstate'
 import { ask, persona, run, toast } from '../ui'
-import { dateOf, dateTimeOf, dayText } from '../i18n/format'
+import { asDate, dateOf, dateTimeOf, dayText } from '../i18n/format'
 import { dirLabel, filterOptions, under } from '../directions'
 
 const route = useRoute()
 const router = useRouter()
 const jobs = ref([])
+// (a posting that needs verification, or may be a duplicate, stays in its own group: those are hints, not stages)
 const GROUPS = ['todo', 'started', 'skip', 'closed', 'archived']
+const pendingTotal = ref(0)      // postings that need verification, not archived (the server's count)
 const group = ref('todo')
 const sortKey = ref('score')
 const sortDir = ref(-1)
@@ -57,12 +59,12 @@ function toggleCol(k) {
 }
 
 // Filters. Empty string / 0 / false = not filtering on that field.
-const F0 = { q: '', minScore: 0, direction: '', term: '', channel: '', deadline: '', link: false, prio: false }
+const F0 = { q: '', minScore: 0, direction: '', term: '', channel: '', deadline: '', link: false, prio: false, pend: false }
 const f = reactive({ ...F0 })
 const DEADLINES = { '': 'postings.deadline.any', 3: 'postings.deadline.in3', 7: 'postings.deadline.in7', 14: 'postings.deadline.in14', none: 'postings.deadline.none' }
 // the conditions that are used now and then are behind "Filters": how many of them are set is said on its button
 const behind = computed(() => ['term', 'channel'].filter((k) => f[k]).length + (f.minScore ? 1 : 0) + (f.link ? 1 : 0) + (f.prio ? 1 : 0))
-const activeFilters = computed(() => ['q', 'direction', 'deadline'].filter((k) => f[k]).length + behind.value)
+const activeFilters = computed(() => ['q', 'direction', 'deadline', 'pend'].filter((k) => f[k]).length + behind.value)
 function clearFilters() { Object.assign(f, F0) }
 
 const inScope = computed(() => jobs.value.filter((j) => j.group === group.value))
@@ -94,6 +96,7 @@ const rows = computed(() => {
     if (f.channel && j.channel_label !== f.channel) return false
     if (f.link && !j.apply_url) return false
     if (f.prio && !j.priority) return false
+    if (f.pend && !j.pending) return false
     if (f.deadline === 'none' && j.deadline) return false
     if (f.deadline && f.deadline !== 'none') { const d = daysUntil(j.deadline); if (d == null || isPast(j.deadline) || d > +f.deadline) return false }      // (dates.js: calendar days; what is over is not "due soon")
     return !needle || matches(j, needle)
@@ -179,7 +182,11 @@ async function bulk(action) {
   if ((await run(() => api.post('/jobs/bulk', action === 'draft' ? { action, items, request_id: requestId() } : { action, ids }), bulkSaid(action), load)) !== false) picked.value = new Set()
 }
 
-async function read() { jobs.value = (await api.get('/jobs')).jobs }
+async function read() {
+  const data = await api.get('/jobs')
+  jobs.value = data.jobs
+  pendingTotal.value = data.pending || 0
+}
 // Which posting is open is in the address (?open=ID): the drawer opens for it, the browser's Back closes it, and the
 // address can be kept or sent. Opening by a click adds a step to the history; closing takes that step back.
 let stepped = false
@@ -196,7 +203,17 @@ async function show(id) {
   if (!id) { sel.value = null; editing.value = null; return }
   try { sel.value = await api.get('/jobs/' + id); showJd.value = false; if (editNext) startEdit() } catch (e) { toast(e.message, 'bad'); closeSel() } finally { editNext = false }
 }
-const refreshSel = async () => { if (sel.value) sel.value = await api.get('/jobs/' + sel.value.id) }
+const refreshSel = async () => {
+  const id = sel.value?.id
+  if (!id) return
+  const row = await api.get('/jobs/' + id)
+  if (sel.value?.id === id) sel.value = row
+}
+watch(sel, (row, _, cleanup) => {
+  if (!['queued', 'running'].includes(row?.recheck?.status)) return
+  const timer = setTimeout(() => run(refreshSel, '', load, { el: null }), 2500)
+  cleanup(() => clearTimeout(timer))
+})
 const briefing = ref(false)
 async function writeBrief() {
   briefing.value = true
@@ -208,7 +225,50 @@ const act = (fn, ok) => run(fn, ok, async () => { await load(); await refreshSel
 const appEnded = (a) => !a || ['withdrawn', 'returned'].includes(a.stage)
 const live = (j) => !!j.app && !appEnded(j.app)
 const isSent = (j) => ['submitted', 'confirmed', 'rejected', 'interview', 'assessment', 'offer'].includes(j.app_status)
+// "Needs verification", "possible duplicate" and a paused source are hints: they are shown and explained, and never
+// keep an application from being started (the agent judges the page itself when it applies).
 const canStart = (j) => !live(j) && !!j.apply_url && j.online
+// What a posting's hint says, on its row and in its drawer (one line per reason).
+const REASONS = ['unavailable', 'conflict', 'target']
+const reasonOf = (j) => (j.pending && REASONS.includes(j.reason) ? j.reason : j.pending ? 'unavailable' : '')
+const hintsOf = (j) => [
+  ...(j.pending ? [{ id: 'pending', label: T('careers.pendingJob'), tip: T('careers.why.' + reasonOf(j)), tone: 'warn' }] : []),
+  ...(j.possible_duplicate_count ? [{ id: 'possible', label: T('careers.possibleTag'), tip: T('careers.possibleHow'), tone: '' }] : []),
+  ...(j.source_paused ? [{ id: 'paused', label: T('careers.sourcePausedTag'), tip: T('careers.sourcePaused'), tone: '' }] : []),
+]
+// The recheck's state, as the task or its result says it; a check that could not tell changes nothing.
+const RECHECK = ['queued', 'running', 'held', 'waiting_human', 'succeeded', 'done', 'failed', 'superseded', 'cancelled']
+const recheckText = (s) => (RECHECK.includes(s) ? T('careers.recheckState.' + s) : '')
+// The evidence is kept per "<source>:<posting>": said by the source's name (this posting's, or a duplicate's)
+function evidenceLabel(j, key) {
+  const at = key.lastIndexOf(':')
+  const source = at < 0 ? key : key.slice(0, at), id = Number(key.slice(at + 1))
+  if (id === j.id) return j.source_label || source
+  const dup = (j.duplicates || []).find((d) => d.id === id)
+  return dup?.source_label || source
+}
+const evidenceOf = (j) => Object.entries(j?.career_evidence?.sites || {}).map(([key, state]) => ({ key, label: evidenceLabel(j, key), state }))
+// Which of the two postings of a pair has an application
+const pairApplied = (p) => (p.application_id && p.other_application_id ? 'both' : p.application_id ? 'this' : p.other_application_id ? 'other' : '')
+// A posting changed meanwhile (409): what is shown is read again (act does that) and the applicant is told so.
+const fresh = (fn) => async () => {
+  try { return await fn() } catch (e) { if (e.status === 409) throw Object.assign(new Error(T('careers.stale')), { status: 409 }); throw e }
+}
+const requests = new Map()
+function recheck(j) {
+  const key = j.id + '/' + j.revision
+  if (!requests.has(key)) requests.set(key, Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-'))
+  return act(fresh(async () => {
+    const result = await api.post('/jobs/' + j.id + '/recheck', { revision: j.revision, request_id: requests.get(key) })
+    requests.delete(key)
+    return result
+  }), T('careers.recheckState.queued'))
+}
+const decide = (j, p, decision) => act(fresh(() => api.post('/jobs/' + j.id + '/duplicate-review', {
+  other_job_id: p.other_job_id, pair_revision: p.pair_revision, decision,
+})), T(decision === 'same' ? 'careers.markedSame' : 'careers.markedDifferent'))
+const clearPending = (j) => act(fresh(() => api.post('/jobs/' + j.id + '/clear-pending', { revision: j.revision })), T('careers.cleared'))
+const pairLink = (p) => ({ path: '/jobs', query: { ...route.query, open: String(p.other_job_id) } })
 const planInput = ref(null)
 watch(() => [sel.value?.id, sel.value?.directions?.revision, sel.value?.material_revision], (now, old) => {
   if (now.some((key, i) => key !== old[i])) planInput.value = null
@@ -345,6 +405,8 @@ onMounted(async () => { await load(); if (route.query.open) show(route.query.ope
 
   <div class="filters" role="group" :aria-label="$t('postings.filter.more')">
     <input v-model="f.q" class="search" type="search" :placeholder="$t('postings.search')" :aria-label="$t('postings.search')" />
+    <!-- postings that need verification stay in their own tab; this only narrows the tab that is open to them -->
+    <button v-if="pendingTotal || f.pend" v-tip="$t('careers.pendingFilterHow')" class="job-pending-filter" :aria-pressed="f.pend ? 'true' : 'false'" @click="f.pend = !f.pend"><Icon name="alert" />{{ $t('careers.pendingFilter', { n: pendingTotal }, pendingTotal) }}</button>
     <AaSelect v-model="f.direction" :aria-label="$t('postings.filter.direction')"><option value="">{{ $t('postings.filter.allDirections') }}</option><option v-for="o in directions" :key="o.value" :value="o.value" :data-sub="o.sub || null">{{ o.label }} ({{ o.n }})</option></AaSelect>
     <AaSelect v-model="f.deadline" :aria-label="$t('postings.filter.deadline')"><option v-for="(l, k) in DEADLINES" :key="k" :value="k">{{ $t(l) }}</option></AaSelect>
     <!-- what is used now and then: behind one button, which says how many of them are set -->
@@ -374,10 +436,11 @@ onMounted(async () => { await load(); if (route.query.open) show(route.query.ope
     <template #cell-score="{ row }"><span v-tip="row.score == null ? $t('postings.notScored') : ''" class="score-num" :class="scoreCls(row.score)">{{ fmtScore(row.score) }}</span></template>
     <template #cell-job="{ row }">
       <EntityCell :primary="row.company" :secondary="row.title" :to="{ path: '/jobs', query: { ...$route.query, open: row.id } }">
-        <template v-if="row.priority || row.source === 'manual' || row.also_listed" #after>
+        <template v-if="row.priority || row.source === 'manual' || row.also_listed || hintsOf(row).length" #after>
           <span v-if="row.priority" v-tip="$t('postings.priority')" class="mark prio" role="img" :aria-label="$t('postings.priority')"><Icon name="star" /></span>
           <span v-if="row.source === 'manual'" v-tip="$t('postings.manual')" class="mark" role="img" :aria-label="$t('postings.manual')"><Icon name="edit" /></span>
           <span v-if="row.also_listed" v-tip="$t('postings.alsoListedHow')" class="mark num">{{ $t('postings.alsoListed', { n: row.also_listed }) }}</span>
+          <span v-for="h in hintsOf(row)" :key="h.id" v-tip="h.tip" class="tag job-hint" :class="h.tone" :data-hint="h.id">{{ h.label }}</span>
         </template>
       </EntityCell>
     </template>
@@ -428,12 +491,22 @@ onMounted(async () => { await load(); if (route.query.open) show(route.query.ope
   <SideDrawer v-if="sel" :title="sel.company" :sub="sel.title" :wide="false" @close="closeSel">
     <div class="job-state">
       <span class="score-num" :class="scoreCls(sel.score)">{{ sel.score == null ? $t('postings.notScored') : $t('postings.scoreIs', { n: sel.score }) }}</span>
+      <span v-if="sel.pending" class="tag warn job-review-reason">{{ $t('careers.pendingJob') }} · {{ $t('careers.' + reasonOf(sel)) }}</span>
       <span v-if="!sel.online" class="tag">{{ $t('postings.takenDown') }}</span>
+      <span v-if="sel.source_paused" class="tag">{{ $t('careers.sourcePausedTag') }}</span>
+      <span v-if="sel.checked_at" class="t-meta">{{ $t('careers.lastChecked', { when: dateTimeOf(asDate(sel.checked_at)) }) }}</span>
       <Trunc v-if="sel.exclusion" class="tag bad" :text="sel.exclusion" />
       <span v-if="sel.status === 'skipped' && !sel.exclusion" class="meta">{{ $t('postings.group.skip') }}</span>
       <span v-if="sel.archived" class="meta">{{ $t('postings.group.archived') }}</span>
       <span v-if="sel.source === 'manual'" class="meta">{{ $t('postings.manual') }}</span>
     </div>
+
+    <!-- a hint, said and explained; it does not keep the application from being started -->
+    <div v-if="sel.pending" class="callout warn job-pending-note">
+      <Icon name="alert" /><div class="grow">{{ $t('careers.why.' + reasonOf(sel)) }}</div>
+      <button v-if="sel.revision" class="sm" @click="clearPending(sel)">{{ $t('careers.clearNote') }}</button>
+    </div>
+    <p v-if="sel.source_paused" class="callout"><Icon name="info" /><span>{{ $t('careers.sourcePaused') }}</span></p>
 
     <div v-if="live(sel)" class="callout job-has-app">
       <Icon name="check" /><div class="grow">{{ $t('postings.hasApplication') }} <Status :tone="sel.app.tone" :label="sel.app.stage_label" /></div>
@@ -497,6 +570,34 @@ onMounted(async () => { await load(); if (route.query.open) show(route.query.ope
       </div>
     </template>
 
+    <template v-if="sel.possible_duplicates && sel.possible_duplicates.length">
+      <SectionHead :title="$t('careers.possible')" :help="$t('careers.possibleHow')" />
+      <div class="card job-list job-pairs">
+        <div v-for="pair in sel.possible_duplicates" :key="pair.other_job_id" class="job-pair">
+          <router-link :to="pairLink(pair)">{{ pair.company }} · {{ pair.title }}</router-link>
+          <span v-if="pairApplied(pair)" class="t-meta">{{ $t('careers.applied.' + pairApplied(pair)) }}</span>
+          <Status v-if="pair.decision === 'same'" tone="info" :label="$t('careers.decidedSame')" />
+          <template v-else-if="pair.pair_revision">
+            <button class="sm" @click="decide(sel, pair, 'same')">{{ $t('careers.same') }}</button>
+            <button class="sm ghost" @click="decide(sel, pair, 'different')">{{ $t('careers.different') }}</button>
+          </template>
+        </div>
+      </div>
+    </template>
+
+    <!-- where the posting was checked: per source, with its state and when -->
+    <template v-if="sel.revision">
+      <SectionHead :title="$t('careers.evidenceTitle')">
+        <button class="sm" :disabled="['queued', 'running'].includes(sel.recheck?.status)" @click="recheck(sel)">{{ $t('careers.recheck') }}</button>
+      </SectionHead>
+      <div class="card job-list job-evidence">
+        <div v-for="e in evidenceOf(sel)" :key="e.key">{{ e.label }} · {{ $t('careers.' + (['open', 'closed'].includes(e.state) ? e.state : 'unknown')) }}<span v-if="sel.career_evidence.at" class="t-meta"> · {{ dateTimeOf(asDate(sel.career_evidence.at)) }}</span></div>
+        <div v-if="!evidenceOf(sel).length" class="t-meta">{{ $t('careers.noEvidence') }}</div>
+        <div v-if="sel.career_evidence?.rechecks" class="t-meta">{{ $t('careers.rechecks', { n: sel.career_evidence.rechecks }, sel.career_evidence.rechecks) }}</div>
+        <div v-if="sel.recheck && recheckText(sel.recheck.status)" class="t-meta job-recheck">{{ recheckText(sel.recheck.status) }}</div>
+      </div>
+    </template>
+
     <template v-if="sel.history && sel.history.length">
       <SectionHead :title="$t('postings.history')" />
       <div class="card job-list">
@@ -546,3 +647,11 @@ onMounted(async () => { await load(); if (route.query.open) show(route.query.ope
   </SideDrawer>
   </template>
 </template>
+
+<style scoped>
+.actions.job-acts, .job-state { flex-wrap: wrap; }
+.job-state .job-review-reason { white-space: normal; height: auto; overflow-wrap: anywhere; }
+.job-pair { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); overflow-wrap: anywhere; }
+.job-evidence > div { overflow-wrap: anywhere; }
+.job-pending-filter[aria-pressed="true"] { background: var(--primary-soft); color: var(--primary); }
+</style>

@@ -1,0 +1,683 @@
+"""Versioned operations on followed employers. No network I/O in write transactions."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from contextlib import contextmanager
+from datetime import timedelta, timezone
+from urllib.parse import parse_qsl, urlencode, urlsplit
+from uuid import uuid4
+
+from sqlalchemy import func, text
+
+from . import db, employers, intake
+from .models import CareerBatch, CareerFollow, Job, Notification, Setting, Task, now
+from .sources.careers_access import _public_link, inspect_site
+
+
+class Conflict(Exception):
+    def __init__(self, code: int):
+        self.code = code
+
+
+@contextmanager
+def edit():
+    with db.session() as s:
+        s.execute(text("BEGIN IMMEDIATE"))
+        setting = s.get(Setting, "employers")
+        before = setting.value if setting else "[]"
+        rows = db._loads(before) or []
+        yield s, rows
+        after = db._dumps(rows)
+        if before != after:
+            if setting:
+                setting.value = after
+            else:
+                s.add(Setting(key="employers", value=after))
+
+
+def _site(url, reason, info):
+    ref = {k: v for k, v in info["ref"].items() if k != "search"}
+    identity = [info["kind"], ref or url]
+    sid = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:24]
+    return dict(id=sid, url=url, reason=reason, enabled=True, **{k: info[k] for k in ("kind", "ref")})
+
+
+def initialize(s, e, *, added=False):
+    follow = s.get(CareerFollow, e["id"])
+    if follow is None:
+        if e["kind"] == "greenhouse" and e["ref"].get("board") == "job_board":
+            corrected = employers.detect(e["url"])
+            if corrected["kind"] == "greenhouse":
+                e["ref"] = corrected["ref"]
+        follow = CareerFollow(employer=e["id"], generation=uuid4().hex, revision=uuid4().hex,
+                              sites=[_site(e.get("url", ""), "configured", e)], upgraded=False)
+        s.add(follow)
+        s.flush()
+    if not follow.upgraded and e.get("enabled", True) and follow.sites[0]["enabled"]:
+        follow.upgraded = True
+        if e["kind"] == "page":
+            _queue(s, follow, "rediscover", "auto-" + follow.revision, None)
+        elif added:
+            _queue(s, follow, "preview", "auto", None)
+    return follow
+
+
+def _find(s, rows, emp, revision=None):
+    e = next((r for r in rows if r["id"] == emp), None)
+    if e is None:
+        raise Conflict(404)
+    f = initialize(s, e)
+    if revision is not None and revision != f.revision:
+        raise Conflict(409)
+    return e, f
+
+
+def _batches(s, f):
+    return s.query(CareerBatch).filter_by(generation=f.generation)
+
+
+def _supersede(s, query):
+    pending = query.filter(CareerBatch.status.in_(("queued", "running")))
+    s.query(Task).filter(Task.id.in_(pending.with_entities(CareerBatch.task_id)), Task.status.in_(("queued", "held"))).update(
+        {"status": "cancelled", "finished_at": now()}, synchronize_session=False)
+    pending.update({"status": "superseded"})
+
+
+def _invalidate(s, f):
+    f.revision = uuid4().hex
+    _supersede(s, _batches(s, f))
+    s.query(Notification).filter(Notification.ref.startswith("career:" + f.generation + ":"), Notification.held == 1).update(
+        {"held": 0}, synchronize_session=False)
+
+
+def _changed(s, e, f):
+    if e["kind"] == "page" and _batches(s, f).filter(
+            CareerBatch.operation == "rediscover", CareerBatch.request_id.in_(["auto", "auto-" + f.revision]),
+            CareerBatch.status.in_(["queued", "running"])).first():
+        f.upgraded = False
+    _invalidate(s, f)
+    initialize(s, e)
+
+
+def change(emp, body, *, remove=False):
+    with edit() as (s, rows):
+        e, f = _find(s, rows, emp, body.get("revision"))
+        if remove:
+            # Legacy jobs predate follow generations. Do not reactivate their queued work on deletion.
+            from . import discover
+            for site in f.sites:
+                if site["reason"] in ("confirm", "rejected", "deferred"):
+                    continue
+                entry = _entry(e, site)
+                src, scope = employers.source_of(entry)
+                q = s.query(Job).filter_by(source=src)
+                if scope:
+                    q = q.filter_by(tenant=scope)
+                for job in q:
+                    if not (job.career_evidence or {}).get("origin") and discover._belongs(job, entry):
+                        job.career_evidence = {**(job.career_evidence or {}), "origin": {
+                            "employer": emp, "site": site["id"], "generation": f.generation, "number": job.source_id}}
+            rows.remove(e)
+            _supersede(s, _batches(s, f))
+            s.query(Notification).filter(Notification.ref.startswith("career:" + f.generation + ":")).delete(synchronize_session=False)
+            _batches(s, f).delete()
+            s.delete(f)
+            return
+        delta = {k: body[k] for k in ("enabled", "name", "priority") if k in body and body[k] != e.get(k)}
+        if delta:
+            e.update(delta)
+            _changed(s, e, f)
+
+
+def _active(f):
+    children = [a for a in f.sites if a["reason"] in ("verified", "confirmed")]
+    return [a for a in (children or f.sites[:1]) if a["enabled"]]
+
+
+def _target(url):
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return ""
+    keys = {"id", "jobid", "job_id", "pid", "gh_jid", "for", "requisitionid", "positionid"}
+    query = urlencode([(k, v) for k, v in parse_qsl(parsed.query)
+                       if k.lower() in keys and re.fullmatch(r"[\w.-]{1,100}", v)])
+    fragment = parsed.fragment if re.fullmatch(r"/?(?:jobs?|positions?)/[\w.-]+", parsed.fragment) else ""
+    return _public_link("", parsed._replace(query=query, fragment=fragment).geturl()) or ""
+
+
+def _public(site, active):
+    return {"id": site["id"], "target": _target(site["url"]), "kind": site["kind"],
+            "reason": site["reason"], "enabled": site["enabled"], "active": site in active,
+            "preview": site.get("preview")}
+
+
+def site_change(emp, site_id, body):
+    with edit() as (s, rows):
+        e, f = _find(s, rows, emp, body["revision"])
+        sites = [dict(a) for a in f.sites]
+        a = next((a for a in sites if a["id"] == site_id), None)
+        if not a:
+            raise Conflict(404)
+        if "decision" in body:
+            if a["reason"] != "confirm":
+                raise Conflict(409)
+            a["enabled"] = body["decision"] == "confirm"
+            a["reason"] = "confirmed" if a["enabled"] else "rejected"
+        else:
+            if a["reason"] in ("confirm", "rejected", "deferred"):
+                raise Conflict(409)
+            a["enabled"] = body["enabled"]
+        f.sites = sites
+        _changed(s, e, f)
+        return {"revision": f.revision, "site": _public(a, _active(f) if e["enabled"] else [])}
+
+
+def _queue(s, f, op, request_id, sid, *, probe_failure=None):
+    # (the operation is the batch's; kept on the task too so that the task list can name it - humanize.task_label)
+    payload = {"operation": op, **({"probe_failure": probe_failure} if probe_failure else {})}
+    task = Task(kind="careers", ref="career:" + f.generation + ":" + uuid4().hex, priority=90, payload=payload)
+    s.add(task)
+    s.flush()
+    batch = CareerBatch(generation=f.generation, revision=f.revision, operation=op,
+                        request_id=request_id, site_id=sid, task_id=task.id)
+    s.add(batch)
+    s.flush()
+    return batch
+
+
+def _status(b):
+    return {"batch_id": b.id, "task_id": b.task_id, "status": b.status, "site_id": b.site_id,
+            "created_at": b.created_at.replace(tzinfo=timezone.utc).isoformat()}
+
+
+def submit(emp, op, body):
+    with edit() as (s, rows):
+        e, f = _find(s, rows, emp)
+        _sync_tasks(s)
+        sid = body.get("site_id")
+        q = _batches(s, f).filter_by(operation=op)
+        request_id = "client-" + hashlib.sha256(body["request_id"].encode()).hexdigest()
+        old = q.filter_by(request_id=request_id).first()
+        if old:
+            if (old.revision, old.site_id) != (body["revision"], sid):
+                raise Conflict(409)
+            return _status(old)
+        if f.revision != body["revision"] or not e["enabled"]:
+            raise Conflict(409)
+        if op == "rediscover" and not f.sites[0]["enabled"]:
+            raise Conflict(409)
+        if sid and not any(a["id"] == sid for a in f.sites):
+            raise Conflict(404)
+        if op == "preview" and not any(not sid or a["id"] == sid for a in _active(f)):
+            raise Conflict(409)
+        if sid:
+            q = q.filter((CareerBatch.site_id == sid) | CareerBatch.site_id.is_(None))
+        _supersede(s, q)
+        return _status(_queue(s, f, op, request_id, sid))
+
+
+def resume_batch(s, task):
+    """Resume only an interrupted attempt, never replay a committed or superseded result."""
+    _expire(s)
+    batch = s.query(CareerBatch).filter_by(task_id=task.id).first()
+    if task.status != "failed" or not batch or batch.status != "failed" or batch.results:
+        raise Conflict(409)
+    follow = s.query(CareerFollow).filter_by(generation=batch.generation).first()
+    if not follow or follow.revision != batch.revision:
+        raise Conflict(409)
+    newer = _batches(s, follow).filter(CareerBatch.id > batch.id, CareerBatch.operation == batch.operation)
+    if batch.site_id:
+        newer = newer.filter((CareerBatch.site_id == batch.site_id) | CareerBatch.site_id.is_(None))
+    if newer.first():
+        raise Conflict(409)
+    batch.status = "queued"
+
+
+def _sync_tasks(s):
+    """Reconcile queue cancellations and interrupted workers before reporting an active batch."""
+    active = s.query(CareerBatch, Task).join(Task, Task.id == CareerBatch.task_id).filter(
+        CareerBatch.status.in_(("queued", "running")))
+    for batch, task in active:
+        if task.status == "cancelled":
+            batch.status = "superseded"
+        elif task.status == "failed":
+            batch.status = "failed"
+        elif task.status == "queued" and task.attempts:
+            batch.status = "queued"
+
+
+def _expire(s):
+    _sync_tasks(s)
+    cutoff = now() - timedelta(days=90)
+    for f in s.query(CareerFollow):
+        sites = []
+        for site in f.sites:
+            preview = site.get("preview")
+            if preview and preview["at"] <= cutoff.isoformat():
+                site = {k: v for k, v in site.items() if k != "preview"}
+            elif preview and preview.get("last_success") and preview["last_success"] <= cutoff.isoformat():
+                site = {**site, "preview": {**preview, "last_success": None, "last_count": None}}
+            sites.append(site)
+        if sites != f.sites:
+            f.sites = sites
+    # A paused queue can retain a task for longer than the lifetime of its eventual samples.
+    completed = s.query(CareerBatch).outerjoin(Task, Task.id == CareerBatch.task_id).filter(
+        CareerBatch.status.notin_(("queued", "running")))
+    finished = func.coalesce(Task.finished_at, CareerBatch.created_at)
+    expired = completed.with_entities(CareerBatch.id).filter(finished <= cutoff)
+    s.query(CareerBatch).filter(CareerBatch.id.in_(expired)).delete(synchronize_session=False)
+    s.query(Notification).filter(Notification.ref.startswith("career:"), Notification.created_at <= cutoff).delete(synchronize_session=False)
+    for b in completed.filter(finished <= now() - timedelta(days=30)):
+        if any("samples" in row for row in b.results):
+            b.results = [{k: v for k, v in row.items() if k != "samples"} for row in b.results]
+
+
+def listing():
+    with edit() as (s, rows):
+        _expire(s)
+        out = []
+        for e in rows:
+            f = initialize(s, e)
+            active = _active(f) if e["enabled"] else []
+            data = {**e, "revision": f.revision, "sites": [_public(a, active) for a in f.sites]}
+            for op in ("rediscover", "preview"):
+                last = _batches(s, f).filter_by(operation=op).order_by(CareerBatch.id.desc()).first()
+                data[op] = _status(last) if last else None
+            out.append(data)
+        return out
+
+
+def history(emp, site_id=None, batch_id=None, cursor=None):
+    with edit() as (s, rows):
+        _expire(s)
+        _, f = _find(s, rows, emp)
+        if site_id and not any(a["id"] == site_id for a in f.sites):
+            raise Conflict(404)
+        q = _batches(s, f).filter_by(operation="preview")
+        if batch_id is not None:
+            q = q.filter_by(id=batch_id)
+        if cursor is not None:
+            q = q.filter(CareerBatch.id < cursor)
+        items = []
+        for b in q.order_by(CareerBatch.id.desc()):
+            results = [r for r in b.results if not site_id or r["site_id"] == site_id]
+            if site_id and not results and b.site_id != site_id:
+                continue
+            items.append({**_status(b), "results": results})
+            if len(items) > 20:
+                break
+        return {"items": items[:20], "next_cursor": items[19]["batch_id"] if len(items) > 20 else None}
+
+
+def _merge(f, found):
+    sites = {a["id"]: a for a in f.sites}
+    for hit in found:
+        deferred = hit.reason == "restricted" and hit.retry_after > 0
+        if hit.reason not in ("verified", "confirm") and not deferred:
+            continue
+        target = _public_link("", hit.url)
+        if not target:
+            continue
+        info = hit.info or employers.detect(target)
+        if deferred and info["kind"] == "page":
+            continue      # only a known board is retried on its own; the employer's page is the whole rediscovery
+        a = _site(target, "deferred" if deferred else hit.reason, info)
+        previous = sites.get(a["id"])
+        if not previous or (previous["reason"] in ("confirm", "deferred") and a["reason"] == "verified") or (
+                previous["reason"] == "deferred" and a["reason"] == "confirm"):
+            sites[a["id"]] = a
+    if list(sites.values()) != f.sites:
+        f.sites = list(sites.values())
+        return True
+    return False
+
+
+def _retry_deferred(s, f, found, current):
+    """A board that was rate limited is kept and read again later by itself, whatever else was verified."""
+    delays = {_public_link("", hit.url): hit.retry_after for hit in found}
+    live = {x.site_id for x in _batches(s, f).filter(CareerBatch.operation == "rediscover",
+                                                     CareerBatch.status.in_(("queued", "running")))}
+    for site in f.sites:
+        if site["reason"] != "deferred" or site["id"] in live or site["id"] == current.site_id:
+            continue
+        batch = _queue(s, f, "rediscover", f"deferred-{site['id']}-{current.id}", site["id"])
+        s.get(Task, batch.task_id).due_at = now() + timedelta(seconds=max(delays.get(site["url"]) or 0, 60))
+
+
+def _entry(e, site):
+    return {**e, **{key: site[key] for key in ("url", "kind", "ref")}, "site_id": site["id"],
+            "report_name": e["name"] if site["reason"] == "configured" else
+            f"{e['name']} · {site['kind']} · {site['id'][:6]}"}
+
+
+def entries():
+    """Every watched site that can hold postings, paused or not. Read only: no lock, nothing initialized."""
+    with db.session() as s:
+        setting = s.get(Setting, "employers")
+        follows = {f.employer: f for f in s.query(CareerFollow)}
+        result = []
+        for e in (db._loads(setting.value) if setting else []) or []:
+            f = follows.get(e["id"])
+            for site in (f.sites if f else [e]):
+                if f and site["reason"] in ("confirm", "rejected", "deferred"):
+                    continue
+                result.append(_entry(e, site) if f else e)
+        return result
+
+
+def sources():
+    stored = {r["id"] for r in db.get_setting("employers") or []}
+    listed = employers.listing()      # (read before the write lock is taken: nothing else is waited on while it is held)
+    with edit() as (s, rows):
+        _expire(s)
+        current = {r["id"]: r for r in rows}
+        result = []
+        for e in listed:
+            # An employer paused, changed or removed after the list was read is taken as it is now, under the lock:
+            # its old settings would otherwise go out with the revision of its new ones and pass as current.
+            if e["id"] in current:
+                e = json.loads(json.dumps(current[e["id"]]))     # (a copy: nothing read here is saved)
+            elif e["id"] in stored:
+                continue
+            if not e.get("enabled", True):
+                continue
+            follow = s.get(CareerFollow, e["id"])
+            if not follow and (e["id"] in current or e["kind"] == "page"):
+                follow = initialize(s, e)
+            if follow:
+                result.extend({**_entry(e, a), "_revision": follow.revision} for a in _active(follow))
+            else:
+                result.append(e)
+        labels = [e.get("report_name", e["name"]) for e in result]
+        for e in result:
+            label = e.get("report_name", e["name"])
+            if labels.count(label) > 1:
+                e["report_name"] = label + " · " + e["id"]
+        return result
+
+
+_SEASONS = {"spring": "spring", "summer": "summer", "fall": "fall", "autumn": "fall", "winter": "winter"}
+
+
+def terms_differ(a, b):
+    """Sources word one term differently ("Summer 2027", "2027", "May 2027 - Aug 2027"): only a year or a season
+    that both name and that disagree makes two terms different."""
+    if not a or not b:
+        return False
+    words = [re.findall(r"[a-z]+|\d{4}", t.casefold()) for t in (a, b)]
+    years = [{w for w in ws if w.isdigit()} for ws in words]
+    seasons = [{_SEASONS[w] for w in ws if w in _SEASONS} for ws in words]
+    if all(years) and years[0] != years[1]:
+        return True
+    if all(seasons) and seasons[0] != seasons[1]:
+        return True
+    return not any(years + seasons) and a.strip().casefold() != b.strip().casefold()
+
+
+def same_posting(a, b):
+    from .careers_review import detail_key
+
+    first = (a.career_evidence or {}).get("origin") or {}
+    second = (b.career_evidence or {}).get("origin") or {}
+    if first and second and first["employer"] != second["employer"]:
+        return False
+    if (not first or not second or "feed" in (a.source, b.source)) and (
+            not (a.company or "").strip() or a.company.strip().casefold() != (b.company or "").strip().casefold()):
+        return False
+    if terms_differ(a.term, b.term):
+        return False
+    if a.source == b.source and a.source not in ("page", "feed"):
+        if not a.tenant or a.tenant != b.tenant:
+            return False
+        aid = first.get("number", a.source_id)
+        bid = second.get("number", b.source_id)
+        if not aid or aid != bid:
+            return False
+        if a.source == "workday":
+            return bool(re.fullmatch(r"[A-Za-z0-9_-]+:[A-Za-z0-9_-]*\d[A-Za-z0-9_-]*", aid))
+        return True
+    key = detail_key(a.apply_url or "")
+    return bool(key and key == detail_key(b.apply_url or ""))
+
+
+def observe(job, site, state, at):
+    """Only equally recent authoritative details can contradict one another. ``unknown`` changes nothing."""
+    evidence = dict(job.career_evidence or {})
+    if at < evidence.get("at", ""):
+        return
+    if at != evidence.get("at"):
+        # A new round of details starts a new absence episode; a posting shown again after it closed stays known.
+        evidence = {"origin": evidence.get("origin"), "target_hash": evidence.get("target_hash"),
+                    "reappeared": evidence.get("reappeared"), "at": at, "sites": {},
+                    "verified": evidence.get("verified"), "prior_verified": evidence.get("verified")}
+    evidence["sites"] = {**evidence["sites"], site: state}
+    states = set(evidence["sites"].values())
+    if {"open", "closed"} <= states:
+        if job.career_pending != "target":
+            job.career_pending = "conflict"
+        job.online = evidence.get("previous", job.online)
+        # The first detail of the round may have moved the status with the availability: both go back together, or a
+        # posting kept online stays grouped as closed and is never prepared.
+        if "previous_status" in evidence and job.status in ("offline", "new", "scored"):
+            job.status = evidence["previous_status"]
+        evidence["verified"] = evidence.get("prior_verified")
+    elif "open" in states or "closed" in states:
+        evidence.setdefault("previous", job.online)
+        evidence.setdefault("previous_status", job.status)
+        job.online = int("open" in states)
+        if job.online and job.status == "offline":
+            job.status = "scored" if job.score is not None else "new"
+        elif not job.online and job.application is None and job.status in ("new", "scored", "queued"):
+            job.status = "offline"
+        if job.online:
+            # An open page outweighs absence: the absence rule counts again from now.
+            evidence.pop("reappeared", None)
+            job.missed_since = None
+        evidence["verified"] = at
+        if job.career_pending != "target":
+            job.career_pending = None
+    job.career_evidence = evidence
+
+
+def _preferences():
+    settings = db.all_settings()
+    terms = [term for term in settings.get("sources.search_terms") or [] if term.strip()]
+    return terms, intake.rules(settings)
+
+
+def _preference_key(generation, preferences):
+    # Quiet-hours delivery rechecks the inputs without keeping a copy of the applicant's filters.
+    encoded = json.dumps([generation, preferences], sort_keys=True).encode()
+    return hashlib.sha256(encoded).hexdigest()[:24]
+
+
+def _read(e, terms, rules, result):
+    e["preview_only"] = True
+    seen = set()
+    samples = []
+    matched = 0
+    for row in employers.rows_for(e, terms or ["intern"], intake.keeper(rules)):
+        sid = row["source_id"]
+        if sid in seen:
+            continue
+        ok = not intake.check(row, rules)
+        if len(samples) < 20 or (ok and matched < 20):
+            url = row.get("apply_url") or ""
+            sample = {"title": (row.get("title") or "")[:250], "location": (row.get("location") or "")[:250],
+                      "url": _target(url) if url.startswith("https://") else ""}
+            number = str(sid).split(":")[-1]
+            if e["kind"] not in ("feed", "page") and re.fullmatch(r"[\w.-]{1,100}", number):
+                sample["number"] = number
+            if ok:
+                samples.insert(matched, sample)
+            else:
+                samples.append(sample)
+            del samples[20:]
+        seen.add(sid)
+        matched += int(ok)
+        # Preserve validated rows if a later page is interrupted.
+        result.update(count=len(seen), matched=matched, samples=samples)
+    if not seen:
+        result.update(count=0, matched=0, samples=[])
+    result["outcome"] = "partial" if e.get("partial") else "matched" if matched else "unmatched" if seen else "empty"
+
+
+def _preview(entry, preferences, probe_failure):
+    import httpx
+    from playwright.sync_api import TimeoutError as BrowserTimeout
+    from .sources.public import Refused, Resting
+
+    result = {"outcome": probe_failure}
+    try:
+        if not probe_failure:
+            _read(entry, *preferences, result)
+    except (httpx.TimeoutException, BrowserTimeout, TimeoutError):
+        result["outcome"] = "timeout"
+    except (Refused, Resting):
+        result["outcome"] = "restricted"
+    except httpx.HTTPStatusError as exc:
+        result["outcome"] = "restricted" if exc.response.status_code in (401, 403, 429) else "failed"
+    except Exception:
+        result["outcome"] = "unrecognized" if entry.get("unrecognized") else "failed"
+    return {"site_id": entry["site_id"], "method": entry.get("method", entry["kind"]),
+            **{k: entry[k] for k in ("selection_calls", "expansion_calls") if k in entry}, **result}
+
+
+def _still_running(s, batch_id, task_id, attempt):
+    batch = s.get(CareerBatch, batch_id)
+    task = s.get(Task, task_id)
+    return (batch and batch.status == "running" and batch.task_id == task_id and task
+            and task.attempts == attempt and task.status == ("running" if attempt else "queued"))
+
+
+_COMPLETE = {"matched", "unmatched", "empty"}
+
+
+def _latest(site, result, at):
+    previous = site.get("preview") or {}
+    summary = {k: v for k, v in result.items() if k != "samples"}
+    last_count = previous.get("last_count")
+    if "count" in result:
+        summary["decline"] = result["count"] * 2 < (last_count or 0)
+    complete = result["outcome"] in _COMPLETE
+    summary.update(at=at, last_success=at if complete else previous.get("last_success"),
+                   last_count=result["count"] if complete else last_count)
+    return {**site, "preview": summary}
+
+
+def execute(task_id, *, attempt=0):
+    from . import i18n, notify
+
+    with edit() as (s, rows):
+        _expire(s)
+        b = s.query(CareerBatch).filter_by(task_id=task_id).first()
+        if not b or b.status not in ("queued", "running"):
+            return {"status": b.status if b else "superseded"}
+        task = s.get(Task, task_id)
+        if not attempt and task and task.status == "queued" and task.due_at and task.due_at.replace(tzinfo=timezone.utc) > now():
+            return {"status": "queued"}
+        if not task or task.attempts != attempt or task.status != ("running" if attempt else "queued"):
+            return {"status": "superseded"}
+        if not attempt and db.get_setting("schedule.paused"):
+            return {"status": "queued"}
+        f = s.query(CareerFollow).filter_by(generation=b.generation).one()
+        e = next((r for r in rows if r["id"] == f.employer), None)
+        if not e or f.revision != b.revision or not e["enabled"]:
+            b.status = "superseded"
+            return {"status": b.status}
+        b.status = "running"
+        op, bid = b.operation, b.id
+        excluded = [a["url"] for a in f.sites if not a["enabled"]]
+        entries = [_entry(e, a) for a in _active(f) if not b.site_id or a["id"] == b.site_id]
+        # A board that asked to be read later is rediscovered on its own, from its own address.
+        start = next((a["url"] for a in f.sites if a["id"] == b.site_id), e["url"]) if op == "rediscover" else None
+        probe_failure = task.payload.get("probe_failure")
+    results = []
+    found = []
+    if op == "rediscover":
+        try:
+            from .sources.careers_readers import rendered_links
+            found = inspect_site(start, e["name"], rendered=rendered_links, excluded=excluded)
+            status = "succeeded"
+            if found and all(a.reason in ("failed", "restricted", "timeout", "redirect_loop") for a in found):
+                status = "failed"
+            elif not found or any(a.reason != "verified" for a in found):
+                status = "partial"
+        except Exception:
+            status = "failed"
+    else:
+        preferences = _preferences()
+        for entry in entries:
+            with db.session() as s:
+                if not _still_running(s, bid, task_id, attempt):
+                    return {"status": "superseded"}
+            results.append(_preview(entry, preferences, probe_failure))
+        # Each site orders matches first. Allocate the shared budget across all matches before other rows.
+        remaining = 20
+        for r in results:
+            if "samples" in r:
+                n = min(remaining, r["matched"])
+                remaining -= n
+                r["samples"], r["_others"] = r["samples"][:n], r["samples"][r["matched"]:]
+        for r in results:
+            if "samples" in r:
+                extra = r.pop("_others")[:remaining]
+                r["samples"].extend(extra)
+                remaining -= len(extra)
+        status = "failed" if not any("count" in r for r in results) else "partial" if any(
+            r["outcome"] not in _COMPLETE for r in results) else "succeeded"
+    ref = ""
+    with edit() as (s, rows):
+        b = s.get(CareerBatch, bid)
+        if not _still_running(s, bid, task_id, attempt):
+            return {"status": "superseded"}
+        f = s.query(CareerFollow).filter_by(generation=b.generation).one()
+        if (f.revision != b.revision or not any(r["id"] == f.employer for r in rows)
+                or (op == "preview" and _preferences() != preferences)):
+            b.status = "superseded"
+            return {"status": b.status}
+        if op == "rediscover" and not any(hit.reason == "verified" for hit in found):
+            delay = max((hit.retry_after for hit in found), default=0)
+            task = s.get(Task, task_id)
+            retries = task.payload.get("_discovery_retries", 0)
+            if delay and retries < 2:
+                # Keep the same cancellable request and revision. The worker
+                # finalizes only running attempts, so no success is reported.
+                task.due_at = now() + timedelta(seconds=delay)
+                task.payload = {**task.payload, "_discovery_retries": retries + 1}
+                task.started_at = None
+                task.status = b.status = "queued"
+                return {"status": b.status}
+        b.status = status
+        if op == "rediscover":
+            changed = _merge(f, found)
+            if changed:
+                _invalidate(s, f)
+            if b.site_id is None or changed:
+                _retry_deferred(s, f, found, b)
+            if (b.site_id is None or changed) and _active(f) and not _batches(s, f).filter(CareerBatch.operation == "preview",
+                    CareerBatch.id > b.id, CareerBatch.revision == f.revision).first():
+                failure = None
+                if status == "failed" and _active(f) == f.sites[:1] and e["kind"] == "page":
+                    # A broken third-party board does not rule out postings on the configured page itself.
+                    origin = urlsplit(e["url"]).hostname
+                    failure = next((a.reason if a.reason in ("restricted", "timeout") else "failed"
+                                    for a in found if urlsplit(a.url).hostname == origin), None)
+                _supersede(s, _batches(s, f).filter_by(operation="preview"))
+                _queue(s, f, "preview", "after-" + str(b.id), None, probe_failure=failure)
+        else:
+            b.results = results
+            latest = {r["site_id"]: r for r in results}
+            at = now().isoformat()
+            f.sites = [_latest(a, latest[a["id"]], at) if a["id"] in latest else a for a in f.sites]
+            ref = f"career:{f.generation}:{f.revision}:{_preference_key(f.generation, preferences)}:{b.id}"
+            summary = notify.career_summary(status, results)
+            s.add(Notification(category="task_result", text=f"#{b.id} · {i18n.tr(summary)}", ref=ref,
+                               held=int(bool(db.get_setting("notify.task_result")))))
+    if ref:
+        notify.flush_careers()
+    return {"status": status}

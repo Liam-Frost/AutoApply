@@ -119,12 +119,14 @@ def items(start: date, end: date, *, kinds: tuple[str, ...] = SHOWN, states: tup
                 if not within(at):
                     continue
                 a = j.application
-                if not all_deadlines and (j.status == "skipped" or j.archived_at is not None or not j.online or state_of(a) not in ("unapplied", "in_progress")
-                                          or (a is not None and a.status == "withdrawn")):
+                if not all_deadlines and (j.status == "skipped" or j.archived_at is not None or not (j.online or j.review_reason)
+                                          or state_of(a) not in ("unapplied", "in_progress") or (a and a.status == "withdrawn")):
                     continue
                 if (j.score or 0) < min_score or not keep(j, a):
                     continue
-                add(f"job:{j.id}", "deadline", j.title, at, whole, job=j, app=a, link=j.apply_url or "")
+                title = T("server.careers.deadline", p0=j.title) if j.review_reason else j.title
+                add(f"job:{j.id}", "deadline", title, at, whole, job=j, app=a, link=j.apply_url or "",
+                    note=T("server.careers.pending") if j.review_reason else "")
         asked = {k for k in ("interview", "assessment", "offer", "info_request") if k in kinds}
         for t in s.query(Todo).filter(Todo.due_at.isnot(None)):
             p = dict(t.payload or {})
