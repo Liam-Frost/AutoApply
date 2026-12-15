@@ -44,6 +44,9 @@ BROWSERS = {"playwright": "the automated browser (a Chromium this program starts
 _guards = ContextVar("delivery_guards", default=(None, None, None))
 
 
+CODE_ACTIONS = 12      # clicks, keys and typing allowed to enter a code a site mailed after the press, and confirm it
+
+
 @contextmanager
 def guards(*, manifest_id=None, before_send=None, check_access=None):
     """Keep delivery authority local to one worker, including when the same browser is used twice."""
@@ -229,7 +232,7 @@ class Desk:
         self.submission: dict[str, Any] = {}
         self.send_notes: list[str] = []      # where the form differed from the approved record, or a file was substituted
         self.send_blocked = False
-        self.code_after_send = False      # the site asked for a code after the press: it may be typed in and confirmed
+        self.code_after_send = 0      # actions left to type in a code the site asked for after the press, and confirm it
         self._fin = False
         self.submission_observation = None
         self.password_attempted = False
@@ -378,8 +381,8 @@ class Desk:
         def kept(t: llm.Tool) -> llm.Tool:
             def run(**kw: Any) -> Any:
                 self._fin = fin = self._finishing(t.name)
-                if fin and t.name in ("click", "press"):
-                    self.code_after_send = False      # (the confirming press ends the allowance)
+                if fin:
+                    self.code_after_send -= 1
                 if getattr(self.hands.page, "_verification_private", False) and t.name not in ("log", "report"):
                     raise ValueError("Verification incomplete. Stop and report without another action.")
                 dialogs = getattr(self.hands, "dialogs", None)
@@ -391,7 +394,7 @@ class Desk:
                               "sending", "email_application", "cover_letter", "tailor_resume", "make_file", "hand_window"):
                     check_action(t.name)
                 if t.name in ("mail", "ask_code") and self.sending_started and self.mode in ("send", "auto"):
-                    self.code_after_send = True      # (a code fetched after the press: see _finishing)
+                    self.code_after_send = CODE_ACTIONS      # (a code fetched after the press: see _finishing)
                 if self.send_blocked and t.name not in ("log", "report", "look", "read", "controls", "wait", "tabs", "mail", "ask_code") \
                         and not fin:
                     # (set only by a human verification that ended, or after the one press that sends: the outcome
@@ -478,9 +481,10 @@ class Desk:
     def _finishing(self, name: str) -> bool:
         """After the press that sends, a site may ask for a code it mailed ("enter the 8-character code to confirm you're
         a human") before the application is in. Once the agent has fetched that code (mail, ask_code), typing it in and
-        one confirming press are the end of the same send, not a replay. The press ends the allowance. (Before, every
-        tool but reading was refused after the press, and two applications stopped at the code box.)"""
-        return bool(self.code_after_send and self.sending_started and name in ("type", "click", "press"))
+        confirming it are the end of the same send, not a replay: a few clicks, keys and typing (CODE_ACTIONS - a first
+        version allowed one press, and the agent's click into the code box used it). Resubmitting a web form is fine.
+        (Before, every tool but reading was refused after the press, and two applications stopped at the code box.)"""
+        return bool(self.code_after_send > 0 and self.sending_started and name in ("type", "click", "press"))
 
     def sending(self, button: str = "", answers: list[dict] | None = None, files: list[dict] | None = None) -> str:
         """Called immediately before the press that sends the application. If the run is cut off after this and

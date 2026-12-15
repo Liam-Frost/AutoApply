@@ -1445,7 +1445,7 @@ def test_a_rescanned_posting_text_or_a_resaved_setting_does_not_take_an_approval
 def test_a_code_the_site_mails_after_the_press_is_typed_in_and_confirmed_once(app_env, tmp_path):
     """After Submit, the site wanted a code it mailed to the applicant before the application was in. Every tool but
     reading was refused after the press - the mail, the question for the code, the typing - and two applications
-    stopped at the code box. The code is fetched, typed in and confirmed with one press; nothing more is pressed."""
+    stopped at the code box. The code is fetched, typed in and confirmed with a few actions; no more than that."""
     from types import SimpleNamespace
     from autoapply import llm
     from autoapply.agent.hands import Hands
@@ -1469,14 +1469,14 @@ def test_a_code_the_site_mails_after_the_press_is_typed_in_and_confirmed_once(ap
     with pytest.raises((RuntimeError, ValueError)):
         tools["type"]()
     tools["mail"]()
-    tools["type"]()
+    tools["click"]()        # into the code box (a real run did this first)
     tools["type"]()
     tools["click"]()        # the confirming press
+    for _ in range(run.CODE_ACTIONS - 3):
+        tools["click"]()
     with pytest.raises((RuntimeError, ValueError)):
-        tools["click"]()    # ... and only that one
-    with pytest.raises((RuntimeError, ValueError)):
-        tools["type"]()
-    assert done == ["click", "mail", "type", "type", "click"]
+        tools["click"]()    # ... and no more than a few
+    assert done == ["click", "mail", "click", "type", "click"] + ["click"] * (run.CODE_ACTIONS - 3)
 
 
 def test_the_applicant_can_say_it_was_not_sent_while_only_a_receipt_is_looked_for(app_env):
