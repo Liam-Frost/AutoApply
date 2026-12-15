@@ -36,6 +36,9 @@ function questionText(a) {
 }
 const props = defineProps({ applicationId: Number, supplements: Boolean, d: { type: Object, required: true }, inputId: Number })
 const emit = defineEmits(['update', 'reload'])
+// the record's file shown in the page, by its version (pressed again, it closes)
+const reading = ref(0)
+const openFile = (m) => { reading.value = reading.value === m.version_id ? 0 : m.version_id }
 const editing = ref(null)
 const editingRecord = ref(null)
 const editVal = ref('')
@@ -231,7 +234,7 @@ const workAgain = () => run(() => reviewAction(() => api.post(`/drafts/${props.d
         <div v-for="m in d.materials" :key="m.slot" class="file-line rec-file">
           <span class="meta">{{ m.slot_label || m.label || m.slot }}</span>
           <template v-if="m.document_id && m.version_id">
-            <button class="sm ghost rec-name" :aria-expanded="reading === m.version_id" @click="show(m)"><Trunc data-notr :text="m.name" /></button>
+            <button class="sm ghost rec-name" :aria-expanded="reading === m.version_id" @click="openFile(m)"><Trunc data-notr :text="m.name" /></button>
             <a :href="`api/documents/${m.document_id}/versions/${m.version_id}/file`" :download="m.name" class="rec-down" :aria-label="$t('files.page.download')"><Icon name="download" /></a>
           </template>
           <Trunc v-else data-notr :text="m.name" />
