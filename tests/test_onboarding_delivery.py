@@ -1440,3 +1440,40 @@ def test_a_rescanned_posting_text_or_a_resaved_setting_does_not_take_an_approval
     attempt = review.start_web(aid, mid)
     with db.session() as s:
         review.verify_attempt(s, attempt)
+
+
+def test_a_code_the_site_mails_after_the_press_is_typed_in_and_confirmed_once(app_env, tmp_path):
+    """After Submit, the site wanted a code it mailed to the applicant before the application was in. Every tool but
+    reading was refused after the press - the mail, the question for the code, the typing - and two applications
+    stopped at the code box. The code is fetched, typed in and confirmed with one press; nothing more is pressed."""
+    from types import SimpleNamespace
+    from autoapply import llm
+    from autoapply.agent.hands import Hands
+
+    aid = _app()
+    answers = [{"question": "Skills", "entered": "Python, SQL, Go", "from": "Résumé"}]
+    did = work.keep_record(aid, {"answers": answers}, {}, "")
+    drafts.approve(did)
+    with db.session() as s:
+        mid = review.require_approved(s, s.get(Draft, did)).id
+    done = []
+
+    hands = Hands(SimpleNamespace(url="https://example.invalid"))
+    hands.manifest_id = mid
+    desk = run.Desk(tmp_path, hands, site="test", mode="send")
+    desk.before_send = lambda d: review.start_web(aid, mid, uploaded=d.hands.uploaded)
+    tools = {t.name: t.fn for t in desk.guard([llm.Tool(n, "", {}, lambda n=n: done.append(n)) for n in ("click", "type", "mail", "ask_code")])}
+    assert desk.sending("Submit", answers, []).startswith("noted. Press it now")
+    tools["click"]()
+    # before a code is fetched, the press is not repeated and nothing is typed
+    with pytest.raises((RuntimeError, ValueError)):
+        tools["type"]()
+    tools["mail"]()
+    tools["type"]()
+    tools["type"]()
+    tools["click"]()        # the confirming press
+    with pytest.raises((RuntimeError, ValueError)):
+        tools["click"]()    # ... and only that one
+    with pytest.raises((RuntimeError, ValueError)):
+        tools["type"]()
+    assert done == ["click", "mail", "type", "type", "click"]

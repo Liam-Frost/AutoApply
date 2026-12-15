@@ -442,6 +442,12 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
         (folder / "places.json").unlink(missing_ok=True)
         (folder / "unanswered.json").unlink(missing_ok=True)
     left = _left(folder)
+    if (left["steps"] < 20 or left["seconds"] < 120) and tasks.running_by_hand():
+        # The applicant pressed to go on: that is the word that grants another round. A press of "continue" on an
+        # application whose budget was spent started a run that ended at once on the same budget - four seconds, and
+        # the card was back.
+        grant(app_id, f"by-hand:{task_id}")
+        left = _left(folder)
     if left["steps"] < 20 or left["seconds"] < 120:
         return _budget_used(app_id, title, folder)
     # Every run that fills the form has the applicant's résumé and documents - an approved one and one whose files
