@@ -493,6 +493,8 @@ def test_a_posting_gone_from_its_listing_takes_the_cards_of_its_unsent_applicati
             ids[j.company] = a.id
     for aid in ids.values():
         notify.add_todo("answer", "A file is needed", ref=f"application:{aid}", payload={"application_id": aid})
+    notify.add_todo("login", "Go on with it", ref=f"application:{ids['Acme']}:resume", payload={"application_id": ids["Acme"]})
+    notify.add_todo("mail_out", "A mail to send", ref="mail:99", payload={"application_id": ids["Acme"], "outgoing_id": 99})
     discover.upsert(rows[2:], source="pdportal")      # Acme and Initech are no longer listed
     with db.session() as s:
         open_ = {t.ref for t in s.query(Todo).filter_by(status="open")}

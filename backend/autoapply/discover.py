@@ -263,10 +263,17 @@ def put_cards_away(s) -> int:
     refs = {r for a in over for r in (f"application:{a.id}", f"job:{a.job_id}", *(f"draft:{d.id}" for d in a.drafts))}
     if not refs:
         return 0
+    # A card is about the application by its reference, one under it ("application:7:resume", a run waiting to go on),
+    # or the application named in what it carries (a mail to send: "mail:12"). (Only the three exact references were
+    # matched: the card to go on and the mail to send stayed, with their buttons.)
+    ids = {a.id for a in over}
+    under = tuple(f"application:{i}:" for i in ids)
     n = 0
-    for t in s.query(Todo).filter(Todo.status == "open", Todo.ref.in_(refs)):
-        t.status, t.done_at = "done", now()
-        n += 1
+    for t in s.query(Todo).filter(Todo.status == "open"):
+        p = t.payload if isinstance(t.payload, dict) else {}
+        if t.ref in refs or t.ref.startswith(under) or p.get("application_id") in ids:
+            t.status, t.done_at = "done", now()
+            n += 1
     return n
 
 
