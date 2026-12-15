@@ -627,7 +627,7 @@ def get_job(job_id: int) -> dict[str, Any]:
         from .. import employers as _emp2
 
         out["priority"] = _emp2.is_priority(j.company, j.source)
-        out["followed"] = _emp2.followed(j.company)
+        out["followed"] = _emp2.follows(j)
         out["contacts"] = _contacts_for(j.company)
         out["archived"] = j.archived_at is not None
         from .. import applications as _apps
@@ -1127,7 +1127,8 @@ def get_application(application_id: int) -> dict[str, Any]:
     out["contacts"] = _contacts_for(out["company"])
     from .. import employers
 
-    out["employer_followed"] = employers.followed(out["company"])
+    with db.session() as s:
+        out["employer_followed"] = employers.follows(s.get(Application, application_id).job)
     return out
 
 

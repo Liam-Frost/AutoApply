@@ -415,14 +415,27 @@ def migrate_legacy() -> int:
     return len(rows)
 
 
-def followed(company: str, names: set[str] | None = None) -> bool:
-    """Is a posting of this company's under an employer on the list (any, not only the ones read first)?"""
+def _same(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Two readings of one board (a Workday search words are how it is read, not which board it is)."""
+    return a["kind"] == b["kind"] and {k: v for k, v in a["ref"].items() if k != "search"} == {k: v for k, v in b["ref"].items() if k != "search"}
+
+
+def follows(job: Any) -> bool:
+    """Is the employer of this posting followed (and not paused)? By the board its addresses belong to; failing that,
+    by the very same name. (Not by a name's first words: following "Acme" is not following "Acme Robotics", a board of
+    its own - the action to follow it was greyed out.)"""
     from .discover import norm_company
 
-    if names is None:
-        names = {norm_company(e["name"]) for e in listing() if e.get("enabled", True)}
-    c = norm_company(company or "")
-    return bool(c) and (c in names or any(n and (c.startswith(n + " ") or n.startswith(c + " ")) for n in names))
+    rows = [e for e in listing() if e.get("enabled", True)]
+    app = getattr(job, "application", None)
+    for u in (job.apply_url, (app.evidence or {}).get("url") if app is not None else None):
+        if not u:
+            continue
+        d = detect(u)
+        if d["kind"] != "page" and any(_same(r, detect(_board(d, u))) for r in rows):
+            return True
+    c = norm_company(job.company or "")
+    return bool(c) and any(norm_company(r["name"]) == c for r in rows)
 
 
 def _board(d: dict[str, Any], url: str) -> str:
@@ -470,6 +483,9 @@ def follow_posting(job_id: int) -> dict[str, Any]:
     d, url = next(((d, u) for d, u in found if d["kind"] != "page"), found[0])
     url = _board(d, url)
     for r in listing():
-        if r["kind"] == d["kind"] and (r["url"] == url if d["kind"] in ("page", "feed") else r["ref"] == detect(url)["ref"]):
+        if r["url"] == url if d["kind"] in ("page", "feed") else _same(r, detect(url)):
+            if not r.get("enabled", True):      # (paused before: following it again is reading it again)
+                update(r["id"], enabled=True)
+                r = {**r, "enabled": True}
             return {**r, "already": True}
     return add(name, url)

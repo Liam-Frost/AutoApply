@@ -610,3 +610,14 @@ def test_the_employer_of_a_posting_is_followed_from_the_posting(app_env):
     assert c.post(f"/api/jobs/{jid}/follow-employer").json()["already"] is True      # once, not twice
     assert c.get(f"/api/jobs/{jid}").json()["followed"] is True
     assert [e["name"] for e in employers.listing()].count("Acme Robotics") == 1
+    # following "Acme" (a board of its own) is not following "Acme Robotics"
+    other = employers.listing()
+    employers.save([r for r in other if r["name"] != "Acme Robotics"] + [{**r, "id": "acme-x", "name": "Acme", "ref": {"board": "acme"},
+                                                                           "url": "https://job-boards.greenhouse.io/acme"} for r in other if r["name"] == "Acme Robotics"])
+    assert c.get(f"/api/jobs/{jid}").json()["followed"] is False
+    # paused, then followed again from the posting: it is read again
+    row = c.post(f"/api/jobs/{jid}/follow-employer").json()
+    employers.update(row["id"], enabled=False)
+    assert c.get(f"/api/jobs/{jid}").json()["followed"] is False
+    assert c.post(f"/api/jobs/{jid}/follow-employer").json()["enabled"] is True
+    assert c.get(f"/api/jobs/{jid}").json()["followed"] is True
