@@ -627,6 +627,7 @@ def get_job(job_id: int) -> dict[str, Any]:
         from .. import employers as _emp2
 
         out["priority"] = _emp2.is_priority(j.company, j.source)
+        out["followed"] = _emp2.followed(j.company)
         out["contacts"] = _contacts_for(j.company)
         out["archived"] = j.archived_at is not None
         from .. import applications as _apps
@@ -1124,6 +1125,9 @@ def get_application(application_id: int) -> dict[str, Any]:
     with db.session() as s:
         out["recovery"] = verification_recovery.view(s, s.get(Application, application_id))
     out["contacts"] = _contacts_for(out["company"])
+    from .. import employers
+
+    out["employer_followed"] = employers.followed(out["company"])
     return out
 
 
@@ -4232,6 +4236,20 @@ def add_employer(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
 
     try:
         row = employers.add(str(body.get("name", "")), str(body.get("url", "")), priority=bool(body.get("priority", True)))
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    return {**row, "kind_label": employers.KIND_LABEL.get(row["kind"], row["kind"])}
+
+
+@app.post("/api/jobs/{job_id}/follow-employer")
+def follow_employer_of_posting(job_id: int) -> dict[str, Any]:
+    """Follow the employer of this posting: its company, its board read off the addresses the posting is known by."""
+    from .. import employers
+
+    try:
+        row = employers.follow_posting(job_id)
+    except KeyError:
+        raise HTTPException(404, "not found") from None
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
     return {**row, "kind_label": employers.KIND_LABEL.get(row["kind"], row["kind"])}

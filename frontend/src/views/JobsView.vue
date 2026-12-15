@@ -44,7 +44,7 @@ const sel = ref(null)
 const picked = ref(new Set())
 const showJd = ref(false)
 const adding = ref(false)
-const add = ref({ url: '', company: '', title: '' })
+const add = ref({ url: '', company: '', title: '', follow: false })
 
 // Optional columns. The fixed ones (score, job, deadline, application) answer "what is it, how good, how urgent, did I
 // begin"; the rest is detail that lives in the drawer unless the applicant asks for it here.
@@ -309,6 +309,7 @@ function menuOf(j, inDrawer = false) {
     j.status !== 'skipped' ? { id: 'skip', label: T('postings.do.skip'), icon: 'x', disabled: isSent(j) } : { id: 'restore', label: T('postings.do.restore'), icon: 'back' },
     { id: 'score', label: T('postings.do.score'), icon: 'refresh', disabled: !j.has_jd, hint: j.has_jd ? '' : T('postings.noJdToScore') },
     { id: 'edit', label: T('postings.do.edit'), icon: 'edit' },
+    ...(j.followed === false ? [{ id: 'follow', label: T('postings.do.follow'), icon: 'plus' }] : []),      // (known only in the drawer)
     j.archived ? { id: 'unarchive', label: T('postings.do.unarchive'), icon: 'inbox' } : { id: 'archive', label: T('postings.do.archive'), icon: 'inbox', hint: T('postings.archiveHow') },
     ...(deletable ? [{ divider: true }, { id: 'delete', label: T('postings.do.delete'), icon: 'trash', danger: true }] : []),
   ]
@@ -322,6 +323,7 @@ function onMenu(j, id) {
   if (id === 'restore') return setStatus(j, 'scored')
   if (id === 'score') return rescore(j)
   if (id === 'edit') return edit(j)
+  if (id === 'follow') return act(() => api.post(`/jobs/${j.id}/follow-employer`), T('application.followed', { p0: j.company }))
   if (id === 'archive' || id === 'unarchive') return setArchived(j, id === 'archive')
   if (id === 'delete') return remove(j)
 }
@@ -339,7 +341,13 @@ async function saveEdit() {
 const useSource = (k) => act(() => api.patch(`/jobs/${sel.value.id}`, { use_source: [k] }), T('postings.sourceUsed')).then(() => { if (editing.value) editing.value[k] = sel.value[k] || '' })
 const sourceSays = (k) => (sel.value && sel.value.edited ? sel.value.edited[k] : null)
 
-const addJob = () => run(async () => { await api.post('/jobs', add.value); add.value = { url: '', company: '', title: '' }; adding.value = false }, T('postings.addedScoring'), load)
+// (ticked: the employer of the posting is followed too - the link pasted is often the first the applicant saw of it)
+const addJob = () => run(async () => {
+  const { follow, ...posting } = add.value
+  const made = await api.post('/jobs', posting)
+  if (follow) await api.post(`/jobs/${made.id}/follow-employer`)
+  add.value = { url: '', company: '', title: '', follow: false }; adding.value = false
+}, T('postings.addedScoring'), load)
 const scan = () => run(() => api.post('/tasks', { kind: 'discover' }), T('postings.scanning'))
 const facts = computed(() => {
   const j = sel.value
@@ -397,6 +405,7 @@ onMounted(async () => { await load(); if (route.query.open) show(route.query.ope
       <label for="add-company">{{ $t('postings.addCompany') }}</label><input id="add-company" v-model="add.company" :placeholder="$t('postings.optional')" />
       <label for="add-title">{{ $t('postings.addJobTitle') }}</label><input id="add-title" v-model="add.title" :placeholder="$t('postings.optional')" />
     </div>
+    <label class="check"><input v-model="add.follow" type="checkbox" /> {{ $t('postings.addFollow') }}</label>
     <p class="hint">{{ $t('postings.addHint') }}</p>
     <div class="actions"><button class="primary" :disabled="!add.url" @click="addJob">{{ $t('postings.add') }}</button><button class="ghost" @click="adding = false">{{ $t('postings.cancel') }}</button></div>
   </div>

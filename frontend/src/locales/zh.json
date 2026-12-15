@@ -3076,7 +3076,8 @@
       "discard": "作废记录",
       "archive": "归档",
       "unarchive": "取消归档",
-      "openJob": "在岗位页打开"
+      "openJob": "在岗位页打开",
+      "follow": "关注这个雇主"
     },
     "answerFirst": "请先回答问题，再批准",
     "approved": "已批准，Agent 开始处理",
@@ -3208,7 +3209,8 @@
       "prepDebrief": "已记录复盘"
     },
     "materialsDraft": "申请记录中的材料",
-    "openTimeline": "查看完整时间线"
+    "openTimeline": "查看完整时间线",
+    "followed": "已关注 {p0}，之后会留意它的新岗位"
   },
   "applications": {
     "title": "申请",
@@ -3420,7 +3422,8 @@
       "edit": "编辑",
       "archive": "归档",
       "unarchive": "取消归档",
-      "delete": "删除"
+      "delete": "删除",
+      "follow": "关注这个雇主"
     },
     "archiveHow": "从日常列表中移除，记录保留",
     "noJdToScore": "没有岗位说明全文，无法评分",
@@ -3487,7 +3490,8 @@
     },
     "dueTip": "申请截止：{when}",
     "noDeadline": "未注明截止时间",
-    "sourceSaysJd": "来源当前的岗位说明与此不同。"
+    "sourceSaysJd": "来源当前的岗位说明与此不同。",
+    "addFollow": "同时关注这个雇主（之后会留意它的新岗位）"
   },
   "common": {
     "pdf": {

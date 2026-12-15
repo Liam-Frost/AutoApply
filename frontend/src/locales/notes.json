@@ -5430,5 +5430,9 @@
   "refusal.request_reused": "Shown instead of the refusal code 'request_reused' when the program refuses an action or a task stops for that reason.",
   "refusal.revision_required": "Shown instead of the refusal code 'revision_required' when the program refuses an action or a task stops for that reason.",
   "refusal.version_changed": "Shown instead of the refusal code 'version_changed' when the program refuses an action or a task stops for that reason.",
-  "refusal.version_required": "Shown instead of the refusal code 'version_required' when the program refuses an action or a task stops for that reason."
+  "refusal.version_required": "Shown instead of the refusal code 'version_required' when the program refuses an action or a task stops for that reason.",
+  "application.do.follow": "Action in an application's menu: adds the posting's employer to the followed employers, so its new postings are looked for.",
+  "application.followed": "Confirmation after following; {p0} is the employer's name.",
+  "postings.do.follow": "Action in a posting's menu: adds its employer to the followed employers.",
+  "postings.addFollow": "Checkbox in the form that adds a posting by its link: follow the posting's employer as well."
 }

@@ -413,3 +413,63 @@ def migrate_legacy() -> int:
     save(rows)
     db.set_setting("employers.migrated", True)
     return len(rows)
+
+
+def followed(company: str, names: set[str] | None = None) -> bool:
+    """Is a posting of this company's under an employer on the list (any, not only the ones read first)?"""
+    from .discover import norm_company
+
+    if names is None:
+        names = {norm_company(e["name"]) for e in listing() if e.get("enabled", True)}
+    c = norm_company(company or "")
+    return bool(c) and (c in names or any(n and (c.startswith(n + " ") or n.startswith(c + " ")) for n in names))
+
+
+def _board(d: dict[str, Any], url: str) -> str:
+    """The address of the whole board a posting's address belongs to (a posting's own page is not the board)."""
+    r = d["ref"]
+    return {"greenhouse": lambda: f"https://job-boards.greenhouse.io/{r['board']}",
+            "lever": lambda: f"https://jobs.lever.co/{r['company']}",
+            "ashby": lambda: f"https://jobs.ashbyhq.com/{r['board']}",
+            "smartrecruiters": lambda: f"https://careers.smartrecruiters.com/{r['company']}",
+            "workday": lambda: f"https://{r['host']}/{r['site']}"}.get(d["kind"], lambda: url)()
+
+
+def follow_posting(job_id: int) -> dict[str, Any]:
+    """Follow the employer of a posting the applicant came across (a link they pasted, a posting of a portal): its
+    name is the posting's company, and its board is read off the addresses the posting is known by - the one it was
+    found at, the page the application was sent on, the pages the agent worked on (a careers page often hands the form
+    to a hiring service whose board can be read: Neuralink's own page sends it to Greenhouse). An address no service
+    is known for is followed as a page. Already on the list: that one is returned, nothing is added."""
+    import json
+
+    from .agent.work import folder_of
+    from .models import Job
+
+    with db.session() as s:
+        j = s.get(Job, job_id)
+        if j is None:
+            raise KeyError(job_id)
+        name, urls = j.company, [j.apply_url]
+        a = j.application
+        if a is not None:
+            urls.append((a.evidence or {}).get("url"))
+            journal = folder_of(a.id) / "journal.jsonl"
+            if journal.exists():
+                for ln in journal.read_text(encoding="utf-8", errors="replace").splitlines():
+                    try:
+                        u = json.loads(ln).get("url")
+                    except (ValueError, AttributeError):
+                        continue
+                    if isinstance(u, str) and u.startswith("http") and u not in urls:
+                        urls.append(u)
+    urls = [u for u in urls if u]
+    if not urls:
+        raise ValueError(T("server.employers.enterTheUrlOf"))
+    found = [(detect(u), u) for u in urls]
+    d, url = next(((d, u) for d, u in found if d["kind"] != "page"), found[0])
+    url = _board(d, url)
+    for r in listing():
+        if r["kind"] == d["kind"] and (r["url"] == url if d["kind"] in ("page", "feed") else r["ref"] == detect(url)["ref"]):
+            return {**r, "already": True}
+    return add(name, url)

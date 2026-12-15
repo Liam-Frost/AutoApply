@@ -152,6 +152,8 @@ const ACTIONS = {
   archive: { label: () => (a.value.archived ? T('application.do.unarchive') : T('application.do.archive')), when: () => true,
     run: () => act(() => api.post('/applications/bulk', { action: a.value.archived ? 'unarchive' : 'archive', ids: [a.value.id] }), a.value.archived ? T('application.unarchived') : T('application.archivedOk')) },
   open_job: { label: () => T('application.do.openJob'), when: () => true, run: () => router.push({ path: '/jobs', query: { open: a.value.job_id } }) },
+  // (an employer met through this posting: its other postings are looked for from now on)
+  follow: { label: () => T('application.do.follow'), when: () => !a.value.employer_followed, run: () => act(() => api.post(`/jobs/${a.value.job_id}/follow-employer`), T('application.followed', { p0: a.value.company })) },
 }
 // what matters now, by where it stands: at most three, the first one the main one
 const mainKeys = computed(() => {
@@ -184,7 +186,7 @@ const mainKeys = computed(() => {
 const LAST = ['withdraw', 'discard']
 const menuItems = computed(() => {
   if (!a.value) return []
-  const keys = Object.keys(ACTIONS).filter((k) => (!hasRequests.value || !['approve', 'rework', 'execute', 'rerun', 'answer'].includes(k)) && (!a.value.recovery || ['stop','note','withdraw','open_job','archive'].includes(k)) && ACTIONS[k].when() && !mainKeys.value.includes(k))
+  const keys = Object.keys(ACTIONS).filter((k) => (!hasRequests.value || !['approve', 'rework', 'execute', 'rerun', 'answer'].includes(k)) && (!a.value.recovery || ['stop','note','withdraw','open_job','follow','archive'].includes(k)) && ACTIONS[k].when() && !mainKeys.value.includes(k))
   const item = (k) => ({ id: k, label: ACTIONS[k].label(), disabled: !!(ACTIONS[k].disabled && ACTIONS[k].disabled()), danger: LAST.includes(k) })
   const calm = keys.filter((k) => !LAST.includes(k)), last = keys.filter((k) => LAST.includes(k))
   return [...calm.map(item), ...(calm.length && last.length ? [{ divider: true }] : []), ...last.map(item)]
