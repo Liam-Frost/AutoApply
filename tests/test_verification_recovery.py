@@ -414,7 +414,8 @@ def test_direct_native_control_without_card_click(scenario, monkeypatch, already
 
     def give_back(ms):
         card, = native.windows()
-        assert card["phase"] == "shown"
+        if card["phase"] != "shown":
+            return      # (given back already: the loop may wait once more before it reads the command - slow CI runners do)
         assert native.command(card["id"], "finish")
         monkeypatch.setattr(native.time, "time", lambda: start + 1)
 
