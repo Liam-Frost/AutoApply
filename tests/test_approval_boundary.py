@@ -73,6 +73,22 @@ def test_a_question_carries_the_agents_own_words_and_what_it_looked_through(app_
     assert "already on the record" in desk.ask_field(ref="4", question="Skills, please?", tried="résumé")
 
 
+def test_a_list_that_opens_on_a_press_is_asked_about_in_the_agents_words(app_env, tmp_path):
+    """A recruiting site's yes/no list is a button that opens a popup. The question was refused for the kind of control,
+    the two required questions never reached the applicant's page, and the agent asked for them in its report instead."""
+    hands = Hands(None)
+    hands.controls = lambda: hands._seen.update({"198": '[198] button "Select One" required closed'})
+    desk = run.Desk(tmp_path, hands, site="local", mode="auto")
+    said = desk.ask_field(ref="198", question="Have you or a close relative ever worked for Example Audit LLP?", options=["Yes", "No"],
+                          tried="profile, résumé and earlier answers: nothing about it")
+    assert "on the record" in said
+    asked = desk.asked[0]
+    assert asked["question"] == "Have you or a close relative ever worked for Example Audit LLP?" and asked["options"] == ["Yes", "No"]
+    assert "Select One" not in asked["why"] and not asked.get("field")      # (the button's own text is not what the form asks)
+    # without the agent's words there is nothing to ask
+    assert "own words" in desk.ask_field(ref="198", tried="profile") and len(desk.asked) == 1
+
+
 def test_an_existing_tailored_resume_does_not_hold_auto_back(agent, monkeypatch, tmp_path):
     """A rewritten résumé is looked at first only in the run that writes it (run.tailor_resume), as in 2.2.0 - not in
     every run after, which turned "send by itself" into "approve first" for good."""
