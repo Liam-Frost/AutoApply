@@ -164,6 +164,10 @@ _TERMINAL = re.compile(r"unable to apply|application received|thank you for appl
 _STALL_SECONDS = 30
 
 
+class NotPressed(ValueError):
+    """The final press was refused before anything reached the page: the one press is not spent."""
+
+
 class Observation:
     def __init__(self, page, write, *, handoff=None):
         self.page = page
@@ -270,7 +274,7 @@ class Observation:
 
         self.outcome = "not_ready"
         if not known:
-            raise ValueError("Final click requires a control reference or selector.")
+            raise NotPressed("Final click requires a control reference or selector. Nothing was pressed: click the button by its number.")
         before = self.page.evaluate("() => document.body.innerText.slice(-6000)")
         self.baseline = classify(before)
         self.prior_signals = set(_TERMINAL.findall(before.lower()))
@@ -295,7 +299,7 @@ class Observation:
                 self.outcome = "armed"
                 return
             self.page.wait_for_timeout(150)
-        raise ValueError("Final button disabled, covered or moved. Verify before any further action.")
+        raise NotPressed("Final button disabled, covered or moved. Nothing was pressed.")
 
     def wait(self, timeout=120):
         from . import verification

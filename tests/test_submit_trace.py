@@ -147,3 +147,41 @@ def test_auto_click_does_not_repeat_on_uncertainty(app_env, tmp_path):
         assert len(presses) == 1
     finally:
         work._initial_draft.reset(token)
+
+
+def test_a_press_refused_before_the_page_does_not_spend_the_one_press(app_env, tmp_path):
+    """A real run: the final button was covered when the press was checked, nothing was clicked, and every later
+    action was refused - the application, filled in full, stopped unsent. The refused press is not the press."""
+    from autoapply.agent import run, work
+    from autoapply.agent.submission import NotPressed
+
+    class Page:
+        url = "https://example.test"
+
+        def on(self, *args):
+            pass
+
+    hands = Hands(Page())
+    presses = []
+
+    def press(**kw):
+        if not presses:
+            presses.append("refused")
+            raise NotPressed("Final button disabled, covered or moved. Nothing was pressed.")
+        presses.append("pressed")
+        return "waiting"
+
+    hands.click = press
+    desk = run.Desk(tmp_path, hands, site="local", mode="auto")
+    token = work._initial_draft.set(None)
+    try:
+        assert desk.sending().startswith("noted")
+        click = next(t.fn for t in desk.guard(hands.tools()) if t.name == "click")
+        with pytest.raises(NotPressed):
+            click(selector="button")
+        click(selector="button")
+        with pytest.raises(ValueError):
+            click(selector="button")      # ... and the press that did go through is the only one
+        assert presses == ["refused", "pressed"]
+    finally:
+        work._initial_draft.reset(token)

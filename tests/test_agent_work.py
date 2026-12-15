@@ -219,6 +219,15 @@ def test_three_kinds_of_stop(agent, monkeypatch):
     assert tasks.drain() == 1 and len(agent.seen) == 3                           # no run was started
     status, _, cards, _ = _state(agent.job)
     assert status == "failed" and ("failed", f"application:{_app(agent.job)}") in cards
+    # they press to go on (the recovery card's "continue"): that is their word for another budget - not a run that
+    # ends at once on the same one
+    agent.ends.append({"outcome": "", "stopped": "max_steps", "steps": 30, "seconds": 60.0, "journal": [place]})
+    token = tasks._started_by_hand.set(True)
+    try:
+        agent.work.work(agent.job)
+    finally:
+        tasks._started_by_hand.reset(token)
+    assert len(agent.seen) == 4
     # they give it another budget: it goes on
     agent.ends.append(READY)
     agent.work.grant(_app(agent.job))

@@ -1440,3 +1440,64 @@ def test_a_rescanned_posting_text_or_a_resaved_setting_does_not_take_an_approval
     attempt = review.start_web(aid, mid)
     with db.session() as s:
         review.verify_attempt(s, attempt)
+
+
+def test_a_code_the_site_mails_after_the_press_is_typed_in_and_confirmed_once(app_env, tmp_path):
+    """After Submit, the site wanted a code it mailed to the applicant before the application was in. Every tool but
+    reading was refused after the press - the mail, the question for the code, the typing - and two applications
+    stopped at the code box. The code is fetched, typed in and confirmed with a few actions; no more than that."""
+    from types import SimpleNamespace
+    from autoapply import llm
+    from autoapply.agent.hands import Hands
+
+    aid = _app()
+    answers = [{"question": "Skills", "entered": "Python, SQL, Go", "from": "Résumé"}]
+    did = work.keep_record(aid, {"answers": answers}, {}, "")
+    drafts.approve(did)
+    with db.session() as s:
+        mid = review.require_approved(s, s.get(Draft, did)).id
+    done = []
+
+    hands = Hands(SimpleNamespace(url="https://example.invalid"))
+    hands.manifest_id = mid
+    desk = run.Desk(tmp_path, hands, site="test", mode="send")
+    desk.before_send = lambda d: review.start_web(aid, mid, uploaded=d.hands.uploaded)
+    tools = {t.name: t.fn for t in desk.guard([llm.Tool(n, "", {}, lambda n=n: done.append(n)) for n in ("click", "type", "mail", "ask_code")])}
+    assert desk.sending("Submit", answers, []).startswith("noted. Press it now")
+    tools["click"]()
+    # before a code is fetched, the press is not repeated and nothing is typed
+    with pytest.raises((RuntimeError, ValueError)):
+        tools["type"]()
+    tools["mail"]()
+    tools["click"]()        # into the code box (a real run did this first)
+    tools["type"]()
+    tools["click"]()        # the confirming press
+    for _ in range(run.CODE_ACTIONS - 3):
+        tools["click"]()
+    with pytest.raises((RuntimeError, ValueError)):
+        tools["click"]()    # ... and no more than a few
+    assert done == ["click", "mail", "click", "type", "click"] + ["click"] * (run.CODE_ACTIONS - 3)
+
+
+def test_the_applicant_can_say_it_was_not_sent_while_only_a_receipt_is_looked_for(app_env):
+    """An outcome not known is watched for a receipt ("only checks the receipt, never sends again"); the applicant,
+    who knows it did not go out, said so and was refused (the page was "out of date"). Their word settles it."""
+    from fastapi.testclient import TestClient
+    from autoapply import verification_recovery
+    from autoapply.api.main import app
+    from autoapply.models import VerificationRecovery
+
+    aid = _app()
+    review.start_web(aid, _record(aid))
+    review.recover_attempts()
+    with db.session() as s:
+        s.add(VerificationRecovery(application_id=aid, generation=1, phase="unknown", state={"snapshot": {}}))
+    client = TestClient(app)
+    url = f"/api/applications/{aid}"
+    shown = client.get(url).json()
+    assert shown["recovery"]["phase"] == "unknown"
+    response = client.post(url + "/not-submitted", json={**shown["seen"], "request_id": "said-not-sent", "not_submitted": True})
+    assert response.status_code == 200 and response.json()["task_id"], response.text
+    with db.session() as s:
+        assert s.get(Application, aid).status == "approved" and s.get(VerificationRecovery, aid) is None
+        assert verification_recovery.view(s, s.get(Application, aid)) is None

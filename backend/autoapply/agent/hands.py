@@ -323,7 +323,21 @@ class Hands:
         }""", [px, py]):
             raise ValueError("A required file is missing. Resolve the failed upload before continuing.")
         if trace:
-            trace.arm(px, py, bool(ref or selector))
+            from .submission import NotPressed
+            try:
+                trace.arm(px, py, bool(ref or selector))
+            except NotPressed:
+                if not (ref or selector):
+                    self.final_observation = trace
+                    raise
+                # (a page that was still scrolling, a banner that slid away: placed again and checked once more)
+                at = self._at(ref, selector)
+                px, py = at["x"], at["y"]
+                try:
+                    trace.arm(px, py, True)
+                except NotPressed as e:
+                    self.final_observation = trace      # (the press is not spent: the next click is watched as the final one)
+                    raise NotPressed(f"{e} Look at the page; when the button can be pressed, click it once more by its number.") from None
         self.page.mouse.click(px, py)
         if double:
             self.page.mouse.click(px, py)
