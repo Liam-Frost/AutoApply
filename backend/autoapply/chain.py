@@ -72,6 +72,9 @@ def look(settled: int | None = None) -> list[dict[str, Any]]:
                     say("waits_for_nothing", task_id=t.id, waits_for=ref, reason=t.error or "")
             if going or held or app.job_id in letters:
                 continue      # (work is queued or running; or the applicant put it aside, which the queue's page shows)
+            if (not app.job.online or app.job.status == "offline") and app.status != UNKNOWN:
+                continue      # (a posting no longer listed: its application is listed as ended and its cards were put away -
+                              # discover.put_cards_away; mending them back would bring them back every ten minutes)
             if app.job_id != settled and app.updated_at is not None and app.updated_at.replace(tzinfo=None) > fresh.replace(tzinfo=None):
                 continue
             if app.status in WORKED:

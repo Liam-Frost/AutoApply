@@ -497,3 +497,10 @@ def test_a_posting_gone_from_its_listing_takes_the_cards_of_its_unsent_applicati
     with db.session() as s:
         open_ = {t.ref for t in s.query(Todo).filter_by(status="open")}
     assert open_ == {f"application:{ids['Initech']}", f"application:{ids['Hooli']}"}
+    from datetime import timedelta
+
+    from autoapply import chain
+    from autoapply.models import now
+    with db.session() as s:      # (not "in the middle of being changed": the upkeep looks at it)
+        s.get(Application, ids["Acme"]).updated_at = now() - timedelta(hours=1)
+    assert not [x for x in chain.look() if x["application_id"] == ids["Acme"]]      # ... and the upkeep does not bring them back
