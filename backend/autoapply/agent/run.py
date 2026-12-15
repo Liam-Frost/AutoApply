@@ -642,35 +642,48 @@ class Desk:
         if not str(tried).strip():
             return ("Before asking, look for the answer in the applicant's profile, résumé, stories and earlier answers, and "
                     "say in `tried` where you looked. Ask only for what none of them holds. No question recorded.")
+        # The field is read for its label and choices where the program can; where it cannot, the agent's own words
+        # stand. A question was refused when its control was not one of a fixed list of input kinds: a Workday list is
+        # a button that opens a popup, two required yes/no questions could not be put to the applicant, and the agent
+        # had to ask for them in its report, outside the page where questions are answered.
         self.hands.controls()
-        line = self.hands._seen.get(str(ref), "")
+        line = self.hands._seen.get(str(ref).strip().strip("[]"), "")
         parts = line.split(" ", 2)
-        if len(parts) != 3 or parts[1] not in ("text", "textbox", "radio", "checkbox", "select", "textarea", "combobox",
-                                              "email", "number", "date", "tel", "url", "search", "spinbutton", "switch"):
-            return "Use the current input's ref from controls. No question recorded."
-        decoder = json.JSONDecoder()
-        label, end = decoder.raw_decode(parts[2])
-        if not label.strip():
-            return "No field label. Use a supported applicant fact or report a site issue."
-        tail = parts[2][end:]
-        choices = decoder.raw_decode(tail.split(" options=", 1)[1])[0] if " options=" in tail else []
-        if parts[1] == "radio":
+        kind, label, choices = (parts[1] if len(parts) == 3 else ""), "", []
+        if len(parts) == 3:
+            decoder = json.JSONDecoder()
+            try:
+                label, end = decoder.raw_decode(parts[2])
+                tail = parts[2][end:]
+                choices = decoder.raw_decode(tail.split(" options=", 1)[1])[0] if " options=" in tail else []
+            except ValueError:
+                label, choices = "", []
+        if kind not in self.INPUTS:
+            label = ""          # a button's own text ("Select One") is not what the form asks
+        if kind == "radio":
             from .approval import radio_question
             group = radio_question(self.hands.page, ref)
-            if not group:
-                return "Cannot identify the radio group. Report the missing field context, never assume consent."
-            label, choices = group
-        if parts[1] == "checkbox":
+            if group:
+                label, choices = group
+        if kind == "checkbox":
             choices = ["Yes", "No"]
+        if not choices and options:
+            choices = [" ".join(str(o).split()) for o in options if str(o).strip()][:40]
+        label = str(label or "")
         own = " ".join(str(question or "").split())
         from .work import legacy_permission
         if legacy_permission(own):      # (an approval is the program's, never a question about a field: the site's words stand)
             own = ""
+        if not own and not label.strip():
+            return "Say in `question` what the form asks, in your own words. No question recorded."
         if not own or own.casefold() == " ".join(label.split()).casefold():
             return self._question(label, about, choices, " ".join(x for x in (str(why), f"Already looked: {tried}.") if x.strip()),
                                   suggest, "field")
-        detail = f'The form asks: "{" ".join(label.split())[:300]}". ' + str(why) + f" Already looked: {tried}."
+        detail = (f'The form asks: "{" ".join(label.split())[:300]}". ' if label.strip() else "") + str(why) + f" Already looked: {tried}."
         return self._question(own, about, choices, detail, suggest, "field", field=label)
+
+    INPUTS = ("text", "textbox", "radio", "checkbox", "select", "textarea", "combobox", "email", "number", "date", "tel", "url",
+              "search", "spinbutton", "switch")
 
     FACTS = {"start_date": "When can you start?", "work_authorization": "What is your work authorization?",
              "salary": "What are your salary expectations?", "relocation": "Are you willing to relocate?"}
@@ -1650,8 +1663,9 @@ class Desk:
                             "not one question that describes the section. Never ask about internal approval. "
                             "Only suggest a value supported by the applicant's information; "
                             "they see it as your suggestion and can take it with one press. `why`: where the form asks it, and what your suggestion rests on. "
-                            "`about`: 'applicant' when it is about them in general, 'job' when it is about this job only.",
-                     spec(["ref", "question", "tried"], ref=s, question=s, tried=s, about=s, why=s, suggest=s), self.ask_field),
+                            "`about`: 'applicant' when it is about them in general, 'job' when it is about this job only. `options`: the choices the form "
+                            "offers, when it is a list the program cannot read (one that opens on a press) - open it and give them as written.",
+                     spec(["ref", "question", "tried"], ref=s, question=s, tried=s, about=s, why=s, suggest=s, options=arr), self.ask_field),
             llm.Tool("answered", "Close a question that is open - one you asked in this run, or one an earlier run left. Either the applicant answered it by speaking to "
                                  "you while you worked, or you can answer it yourself now from their materials (the résumé, the profile, their documents, an earlier "
                                  "answer): a question the materials answer is not the applicant's to answer. `question`: as it was asked; `answer`: what is entered; "
