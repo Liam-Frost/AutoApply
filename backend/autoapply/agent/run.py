@@ -443,6 +443,12 @@ class Desk:
                         dialogs.check()
                     return out if t.name in ("report", "done") else self._with_words(out)
                 except Exception as e:  # noqa: BLE001 - told to the agent as it is, without what is hidden
+                    from .submission import NotPressed
+                    if isinstance(e, NotPressed):
+                        # The press was refused before it reached the page (the button was covered, still moving, or
+                        # given by a point): nothing went out, so the one press is not spent. (Before, a refused press
+                        # locked the run, and an application filled in full stopped unsent.)
+                        self.sent_gesture = self.send_blocked = False
                     if any(pw in str(e) for pw in self.hidden):
                         raise RuntimeError(self._clean(f"{type(e).__name__}: {e}")) from None
                     raise
