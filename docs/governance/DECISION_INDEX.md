@@ -7,6 +7,7 @@ A derived view of every decision log and ADR. The source column says where the f
 
 | ID | Date | Tier | Status | By | Reviewed | Decision | Source |
 |---|---|---|---|---|---|---|---|
+| D-20261215-careers-acceptance | 2026-12-15 | C | active | human | true | 官网来源的真实验收如何收口？ | docs/decisions/log.md |
 | D-20261213-application-supplements | 2026-12-13 | C | active | human | true | 申请缺材料时，用户如何选用或生成文件并交给 Agent 继续准备？ | docs/decisions/log.md |
 | D-20261213-careers-amazon | 2026-12-13 | C | active | human | true | 相同正文与不同招聘编号 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-board-proof | 2026-12-13 | B | active | agent | false | 招聘站归属复查与共享冷却 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |

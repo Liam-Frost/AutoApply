@@ -170,3 +170,13 @@
 - brief: docs/decisions/briefs/D-20261213-application-supplements.md
 - adr: docs/adr/ADR-0012-application-supplements.md
 - paths: backend/autoapply/agent/**, backend/autoapply/supplements*.py, backend/autoapply/api/supplements.py, backend/autoapply/drafts.py, backend/autoapply/models.py, frontend/src/views/ApplicationDetail.vue, frontend/src/views/FilesView.vue, frontend/src/views/TodosView.vue
+
+### D-20261215-careers-acceptance 官网来源的真实验收如何收口？
+- tier: C
+- status: active
+- decided_by: human
+- reviewed: true
+- decision: 按你的建议来，M2 今天再测一次就够了，M1 记为已知限制
+- why: 负责人裁定。M2 改为 12 月 13 日与 15 日两轮同参数对照，不再要求连续三天；M1 不再阻断合并，Workday 识别率作为已知限制记录。
+
+仅替代合同中 M1 的合并门槛和 M2 的"连续三个不同日期"要求，其余验收条件不变。
