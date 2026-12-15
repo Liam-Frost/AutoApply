@@ -1,3 +1,5 @@
+import pytest
+
 from autoapply import careers, db, discover
 from autoapply.models import Job, now
 from datetime import timedelta
@@ -12,6 +14,17 @@ def test_equal_conflict_and_older_completion_do_not_replace_last_known_result(ap
     assert j.online and j.career_pending == "conflict"
     careers.observe(j, "b", "closed", "2026-12-06")
     assert not j.online and not j.career_pending
+
+
+@pytest.mark.parametrize("order", [("closed", "open"), ("open", "closed")])
+@pytest.mark.parametrize(("online", "status"), [(1, "scored"), (0, "offline")])
+def test_a_conflict_restores_the_status_with_the_availability(app_env, order, online, status):
+    """Two entries of one employer disagree in one round: the posting is as it was before the round - available and
+    grouped alike - whichever entry was read first."""
+    j = Job(source="page", source_id="x", online=online, status=status, score=8.0)
+    for site, state in zip("ab", order):
+        careers.observe(j, site, state, "2026-12-05")
+    assert (j.online, j.status, j.career_pending) == (online, status, "conflict")
 
 
 def _approved(jid):
@@ -702,6 +715,25 @@ def test_scan_read_under_a_changed_configuration_is_no_reading(app_env):
     assert result["superseded"] and result["seen"] == 0
     with db.session() as s:
         assert not s.query(Job).count()
+
+
+@pytest.mark.parametrize("change", ["pause", "remove"])
+def test_an_employer_paused_while_the_sources_are_listed_is_not_read(app_env, monkeypatch, change):
+    """The person pauses (or removes) an employer between the list being read and the sources being made: no source
+    comes out of the old list carrying the revision of the new configuration."""
+    from autoapply import employers
+
+    entry = employers.add("Demo", "https://jobs.lever.co/demo")
+    assert careers.sources()
+    listing = employers.listing
+
+    def changed_meanwhile():
+        listed = listing()
+        careers.change(entry["id"], {"enabled": False}, remove=change == "remove")
+        return listed
+
+    monkeypatch.setattr(employers, "listing", changed_meanwhile)
+    assert careers.sources() == []
 
 
 def test_upgraded_site_keeps_the_approved_application_workable_and_refreshed(app_env, monkeypatch):

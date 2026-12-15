@@ -370,16 +370,23 @@ def entries():
 
 
 def sources():
+    stored = {r["id"] for r in db.get_setting("employers") or []}
     listed = employers.listing()      # (read before the write lock is taken: nothing else is waited on while it is held)
     with edit() as (s, rows):
         _expire(s)
-        persisted = {r["id"] for r in rows}
+        current = {r["id"]: r for r in rows}
         result = []
         for e in listed:
+            # An employer paused, changed or removed after the list was read is taken as it is now, under the lock:
+            # its old settings would otherwise go out with the revision of its new ones and pass as current.
+            if e["id"] in current:
+                e = json.loads(json.dumps(current[e["id"]]))     # (a copy: nothing read here is saved)
+            elif e["id"] in stored:
+                continue
             if not e.get("enabled", True):
                 continue
             follow = s.get(CareerFollow, e["id"])
-            if not follow and (e["id"] in persisted or e["kind"] == "page"):
+            if not follow and (e["id"] in current or e["kind"] == "page"):
                 follow = initialize(s, e)
             if follow:
                 result.extend({**_entry(e, a), "_revision": follow.revision} for a in _active(follow))
@@ -453,9 +460,14 @@ def observe(job, site, state, at):
         if job.career_pending != "target":
             job.career_pending = "conflict"
         job.online = evidence.get("previous", job.online)
+        # The first detail of the round may have moved the status with the availability: both go back together, or a
+        # posting kept online stays grouped as closed and is never prepared.
+        if "previous_status" in evidence and job.status in ("offline", "new", "scored"):
+            job.status = evidence["previous_status"]
         evidence["verified"] = evidence.get("prior_verified")
     elif "open" in states or "closed" in states:
         evidence.setdefault("previous", job.online)
+        evidence.setdefault("previous_status", job.status)
         job.online = int("open" in states)
         if job.online and job.status == "offline":
             job.status = "scored" if job.score is not None else "new"

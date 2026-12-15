@@ -454,3 +454,88 @@ def test_sitemap_is_read_only_when_the_page_shows_no_postings_and_expired_postin
     pages[employer["url"]] = "<main>Careers</main>"
     assert [r["apply_url"] for r in watch.scan(employer, lambda *_: False)] == ["https://demo.test/jobs/9"]
     assert len(calls) == 1
+
+
+@pytest.fixture
+def served(app_env, chromium, monkeypatch):
+    """The real reader's page and request checks, in front of a local site (the only site it may reach here)."""
+    import threading
+    from contextlib import contextmanager
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import urljoin
+
+    from autoapply.sources import careers_access, careers_readers
+
+    answers = {}
+
+    class Site(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            status, headers, body = answers.get(self.path, (404, {}, "Not found"))
+            self.send_response(status)
+            for name, value in {"content-type": "text/html", **headers}.items():
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    root = f"http://127.0.0.1:{server.server_port}"
+
+    def local_only(base, href):
+        url = urljoin(base, href)
+        return url if url.startswith(root + "/") else None
+
+    @contextmanager
+    def open_page(*a, **kw):
+        context = chromium.new_context(service_workers="block")
+        try:
+            yield context.new_page()
+        finally:
+            context.close()
+
+    monkeypatch.setattr(careers_access, "_public_link", local_only)
+    monkeypatch.setattr(careers_readers.browser, "open_page", open_page)
+    try:
+        yield root, answers
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_page_reached_through_a_redirect_has_the_address_it_was_redirected_to(served):
+    """The careers entry redirects to its own folder: the browser shows that address, so that links relative to the
+    page and the page's own routing point where the site means them to - also after a link that is redirected."""
+    from autoapply.sources import careers_readers
+
+    root, answers = served
+    answers["/careers"] = (302, {"location": "/en/careers/"}, "")
+    answers["/en/careers/"] = (200, {}, '<a id="job" href="jobs/1">Intern</a><a id="old" href="/old">Old</a>'
+                                        '<p id="route"></p><script>route.textContent = location.pathname</script>')
+    answers["/old"] = (301, {"location": "/en/careers/next"}, "")
+    answers["/en/careers/next"] = (200, {}, "<p>Next</p>")
+    with careers_readers.public_page(root + "/careers") as page:
+        response = page.goto(root + "/careers", wait_until="domcontentloaded")
+        assert response.status == 200 and page.url == root + "/en/careers/"
+        assert page.locator("#job").evaluate("a => a.href") == root + "/en/careers/jobs/1"
+        assert page.locator("#route").inner_text() == "/en/careers/"
+        page.locator("#old").click()
+        page.wait_for_url(root + "/en/careers/next")
+        assert page.locator("p").inner_text() == "Next"
+
+
+def test_a_list_whose_data_request_failed_is_not_an_empty_list(served):
+    """The page asks its own site for the postings and gets an error: it then shows its "no jobs" text. That is a
+    failed read, not an empty list - nothing is taken offline because of it."""
+    root, answers = served
+    answers["/careers"] = (200, {}, '<main id="list">No jobs found</main><script>fetch("/api/jobs")'
+                                    '.then(r => r.json()).then(jobs => { if (jobs.length) list.textContent = jobs.length + " jobs" })</script>')
+    answers["/api/jobs"] = (503, {"content-type": "application/json"}, "{}")
+    employer = {"url": root + "/careers", "id": "demo", "name": "Demo"}
+    with pytest.raises(RuntimeError):
+        list(watch.scan(employer))
+    assert employer["partial"]
+    answers["/api/jobs"] = (200, {"content-type": "application/json"}, "[]")
+    assert list(watch.scan(employer)) == [] and not employer["partial"]
