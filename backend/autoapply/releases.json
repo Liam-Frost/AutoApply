@@ -4,6 +4,306 @@
   {
    "changes": [
     {
+     "details": "Review embedded images individually, locate academic session codes in transcript tables, and confirm unlocated fields before preparing an image copy.\n\nThe review names the unlocated fields to check in the original and explains when a copy cannot be prepared.\n\nMerged PDFs are checked again before reuse. Rebuild a copy when its redaction requirements or source document change.",
+     "highlight": false,
+     "id": "2026-12-09-inspect-transcript-fields-prepare-873b",
+     "scope": "agent",
+     "summary": {
+      "en": "Inspect transcript fields and prepare a verified redacted PDF for an application.",
+      "zh": "检查成绩单字段并生成已核对的脱敏 PDF 副本。"
+     },
+     "type": "added"
+    },
+    {
+     "details": "Uncertain availability, possible duplicates and paused sources are shown as notes and never stop an application. Embedded Greenhouse boards use the employer identifier in the URL. Preview history is separate from saved postings. Workday discovery can resume after a rate limit: one \"too many requests\" from inside a board's page is waited out and the next board is read, and each scan starts after the board read last. Oracle job lists skip decorative downloads.",
+     "highlight": false,
+     "id": "2026-12-12-careers-page-sources-ea76",
+     "scope": "postings",
+     "summary": {
+      "en": "Manage hiring sites per employer, preview postings and recheck uncertain vacancies.",
+      "fr": "Gérez les sites de chaque employeur, prévisualisez les annonces et revérifiez leur disponibilité.",
+      "zh": "按雇主管理招聘站点、试读岗位，并重新核实状态不明确的岗位。"
+     },
+     "type": "added"
+    },
+    {
+     "details": "",
+     "highlight": false,
+     "id": "2026-12-13-application-supplements-c944",
+     "scope": "applications",
+     "summary": {
+      "en": "Choose, prepare and review requested documents for each application before the agent continues.",
+      "fr": "Choisissez, préparez et vérifiez les documents demandés avant de relancer la préparation de la candidature.",
+      "zh": "按申请补充材料，从材料库选取、上传或生成，核对后再让 Agent 继续准备。"
+     },
+     "type": "added"
+    },
+    {
+     "details": "",
+     "highlight": false,
+     "id": "2026-12-13-choose-reminded-about-application-32a8",
+     "scope": "settings",
+     "summary": {
+      "en": "Choose when to be reminded about an application paused for verification",
+      "fr": "Choisissez le délai de rappel pour une candidature en pause de vérification",
+      "zh": "可设置申请暂停验证后的提醒间隔"
+     },
+     "type": "added"
+    },
+    {
+     "details": "Windows includes a verified Python runtime. Separate permissions and version checks protect edits and approved attachments. Offline TeX compilation uses a pinned local Docker image.\n\nMaterial plans use the posting’s application channel. Chat can save multiple answers in one message. Attachments stay editable after restoring a backup to a new folder. Cover letters support multi-sentence entries and Chinese XeLaTeX fonts.",
+     "highlight": false,
+     "id": "2026-12-13-set-up-agent-search-90ce",
+     "scope": "applications",
+     "summary": {
+      "en": "Set up with an agent, search multiple fields and review applications with versioned Word and LaTeX files.",
+      "fr": "Configurez avec un agent, cherchez dans plusieurs domaines et validez vos dossiers Word et LaTeX.",
+      "zh": "可由 Agent 引导安装、同时搜索多个方向，按岗位挑选 Word 和 LaTeX 材料，逐版核对申请。"
+     },
+     "type": "added"
+    },
+    {
+     "details": "\"Follow this employer\" is in a posting's menu and in an application's actions when its employer is not followed yet, and adding a posting by its link has a box to follow its employer too. The employer's board is read off the addresses the posting is known by: a company's own careers page that hands its form to Greenhouse is followed on that Greenhouse board.",
+     "highlight": false,
+     "id": "2026-12-15-follow-posting-s-employer-b696",
+     "scope": "postings",
+     "summary": {
+      "en": "Follow a posting's employer from the posting, or while adding a posting by its link",
+      "fr": "Suivre l’employeur d’une offre depuis l’offre, ou en l’ajoutant par son lien",
+      "zh": "可以从岗位直接关注它的雇主，粘贴链接添加岗位时也能顺手关注"
+     },
+     "type": "added"
+    },
+    {
+     "details": "A card asking for a file or a fact offered only \"Dismiss\", which hid the card and left the application waiting. \"Not applying\" withdraws the application and marks the posting, as on the application's page. And a posting that is no longer listed takes away the cards about its unsent application (a file asked for a posting the portal stopped showing stayed on the list); an application whose outcome is not known keeps its cards.",
+     "highlight": false,
+     "id": "2026-12-15-every-do-card-about-4916",
+     "scope": "applications",
+     "summary": {
+      "en": "Cards of an unsent application offer \"Not applying\"; a posting that went offline takes them away",
+      "fr": "Les cartes d’une candidature non envoyée proposent « Ne pas postuler » ; une offre retirée les emporte",
+      "zh": "尚未投出的申请的待办卡片菜单里有“不投递”；岗位下线后，它的待办卡片会自动消掉"
+     },
+     "type": "changed"
+    },
+    {
+     "details": "Pressing a file's name under \"Files to upload\" downloaded it. It now opens below the line in the page's own viewer (pressed again, it closes); the arrow beside the name downloads it.",
+     "highlight": false,
+     "id": "2026-12-15-file-application-record-opens-2a7e",
+     "scope": "applications",
+     "summary": {
+      "en": "A file of the application record opens in the page; the arrow beside it downloads it",
+      "fr": "Un fichier du dossier de candidature s’ouvre dans la page ; la flèche à côté le télécharge",
+      "zh": "申请记录里的文件点击后在页内预览，旁边的箭头用于下载"
+     },
+     "type": "changed"
+    },
+    {
+     "details": "An upload can retry the same attachment bytes with a shorter filename after a site rejects the name. An application task that read an older draft cannot replace a newly approved version with a pending draft.\n\nFinal clicks check the target and wait up to two minutes for form or network results. Diagnostics distinguish cross-origin writes, incomplete requests and connection failures without storing payloads.\n\nWhen verification interrupts an application, the applicant can take over the original page. After a final click the agent only checks the outcome.\n\nTemporary outages and verification interruptions now show the next check and pause controls. A blocked application keeps its browser preference. Uncertain verification handoffs wait for receipt checks. Ordinary automatic forms retain their bounded retries.\n\nOn Windows, unattended Chrome sessions start minimized without requesting focus. If the browser cannot be placed in the background, the session stops. An explicit handoff still shows the original window.\n\nOn Windows, open the waiting Chrome window from the application or task list. Refresh checks handoff status without reloading the form.\n\nSubmission diagnostics link each response to a redacted route and explain verification handoff decisions. Check for verification before the final click and when a rejection appears.\n\nAfter an application request completes without an error, background verification traffic alone no longer prompts a takeover. The agent checks for a receipt before marking the application as delivered.\n\nRadio selections are checked against the approved group question. Editing a paused draft allows a new approval without losing the site's waiting period. Time spent on verification is excluded from the agent's time budget.\n\nThe agent now reports native validation dialogs between actions, reuses verified application attachments, and sends one actionable failure notification. PDFs that open without a password are checked for readable content even when editing is restricted.\n\nBackground-only retries stay hidden even for sites that normally request a window. A single run pauses for review instead of scheduling further attempts. Cover letters can read a marked form name without including profile instructions.\n\nA positive upload alert no longer counts as a rejection. An approved form can be compared with its saved record before the single submission request. Differences are located by field number without recording the field value in the diagnostic.",
+     "highlight": false,
+     "id": "2026-12-12-retry-rejected-resume-filename-5172",
+     "scope": "agent",
+     "summary": {
+      "en": "Retry long filenames, restore verified approvals, separate review from form questions and diagnose failed submissions",
+      "zh": "文件名过长时自动重传，分离审核与表单提问，恢复已核实的旧批准并记录脱敏提交诊断"
+     },
+     "type": "fixed"
+    },
+    {
+     "details": "A cover letter no longer fails for want of a name and no longer asks you to adopt one in Settings. It is signed with what you told the agent, else the name your profile gives for forms, else the first line of your résumé; a Word template's own name lines are left as they are. Settings show who the letter is signed as. The nine applicant-detail and writing fields are gone: the writer reads your whole profile, follows the posting's language, and writes every part of the letter itself. The independent check still runs; what it objects to is kept with the letter as notes and told to the agent, and the letter stays the one in use. A refusal the server names by a code is shown as its sentence. An icon that was given no size no longer fills its box (the error banner of a form). The letterhead prints only the contact details themselves, never the notes written beside them in the profile; the closing and the name appear once; without a template, an example letter that fits gives the layout again, as before 2.2.0.",
+     "highlight": false,
+     "id": "2026-12-13-cover-letter-without-name-b82d",
+     "scope": "files",
+     "summary": {
+      "en": "Cover letters sign themselves from your profile or résumé again and are written freely; a refused save is explained",
+      "fr": "Les lettres se signent à nouveau d’après votre profil ou votre CV et sont rédigées librement ; un refus est expliqué",
+      "zh": "求职信重新自动从个人资料或简历取署名，并由 agent 自由撰写；保存被拒时用文字说明原因"
+     },
+     "type": "fixed"
+    },
+    {
+     "details": "",
+     "highlight": false,
+     "id": "2026-12-13-distinguish-application-rejections-round-c33a",
+     "scope": "mail",
+     "summary": {
+      "en": "Distinguish application rejections from round results and review uncertain outcomes directly on the application",
+      "fr": "Distinguez un refus de candidature du résultat d’une étape et vérifiez les décisions incertaines",
+      "zh": "区分整份申请被拒和单轮未通过，支持在申请中直接核对结果"
+     },
+     "type": "fixed"
+    },
+    {
+     "details": "A confirmed first appointment can fill a unique pending interview when the sender, role and time agree. The application summary follows the saved appointment. Review uncertain messages from the list, the application or the email itself.",
+     "highlight": false,
+     "id": "2026-12-13-match-interview-confirmations-across-b6aa",
+     "scope": "mail",
+     "summary": {
+      "en": "Match interview confirmations across email threads and flag uncertain messages on the application",
+      "fr": "Associer les confirmations d’entretien entre fils de discussion et signaler les courriels à vérifier",
+      "zh": "跨邮件会话关联面试确认，同步申请摘要和日程，在申请中提示待核对邮件"
+     },
+     "type": "fixed"
+    },
+    {
+     "details": "Setup and Files show supported source formats and distinguish finished attachments from editable projects. Turning off school features stops future portal scans while retaining prior records.",
+     "highlight": false,
+     "id": "2026-12-13-materials-and-school-preferences-87bd",
+     "scope": "files",
+     "summary": {
+      "en": "Find LaTeX before uploading, choose materials by job and opt in to UBC features during setup.",
+      "fr": "Découvrez LaTeX avant l’ajout, choisissez vos documents par offre et activez les options UBC à la demande.",
+      "zh": "上传前即可找到 LaTeX，按岗位选择材料，在向导中选择是否启用 UBC 功能。"
+     },
+     "type": "fixed"
+    },
+    {
+     "details": "At every start the server keeps at most three copies in `data/releases`, whatever they are named: the one that runs, the one to go back to, one prepared or being switched to and the ones the tray's markers name are always kept (all of them, when that is more than three), and the newest of the others fill the three. This now also runs on an installation started by hand and on a source checkout, not in a container. A folder that changed within the last hour is left alone, so a build or an update still being put there is not cleared. A copy that cannot be removed whole because one of its files is open is not offered as a version to go back to, and a later start removes what is left of it.\n\n`scripts/stage_local_release.py` installs a staged build's dependencies as hard links into a uv cache kept in `data/uv-cache`, and says whether the links took. A build that fails or is interrupted removes the folder it started.",
+     "highlight": false,
+     "id": "2026-12-13-release-copies-keep-three-5cdf",
+     "scope": "updates",
+     "summary": {
+      "en": "Old copies of the program no longer pile up: at most three are kept, builds staged by hand included.",
+      "fr": "Les anciennes copies du programme ne s'accumulent plus : trois au plus sont gardées, builds locaux compris.",
+      "zh": "旧的程序版本副本不再越积越多：最多保留三份，本地构建的副本也会清理。"
+     },
+     "type": "fixed"
+    },
+    {
+     "details": "A question an earlier run asked stayed open until you answered it, even when a later run had the résumé that answers it, and an open question stopped the application from being sent. The agent now looks at open questions again with what it has, enters what your materials answer, notes where it is from, and goes on; only what none of your materials hold waits for you.",
+     "highlight": false,
+     "id": "2026-12-14-agent-closes-own-question-070d",
+     "scope": "applications",
+     "summary": {
+      "en": "A question the agent can answer from your materials no longer waits for you or stops the application",
+      "fr": "Une question à laquelle vos documents répondent n’attend plus votre réponse et ne bloque plus l’envoi",
+      "zh": "Agent 能从你的材料里答上的问题，不再等你回答，也不再挡住提交"
+     },
+     "type": "fixed"
+    },
+    {
+     "details": "Updating the program no longer pauses automation you had chosen, and a revision of the sending setting that leaves sending allowed takes no approval back. A new installation starts with the automatic defaults; you can still choose to approve each record or press the last button yourself.",
+     "highlight": false,
+     "id": "2026-12-14-automation-kept-on-upgrade-de32",
+     "scope": "settings",
+     "summary": {
+      "en": "An upgrade keeps your automatic sending and preparing; new installs start with the automatic choices",
+      "fr": "Une mise à jour garde l’envoi et la préparation automatiques ; une nouvelle installation part des choix automatiques",
+      "zh": "升级后保留原有的自动投递与自动准备设置；新安装默认使用自动选项"
+     },
+     "type": "fixed"
+    },
+    {
+     "details": "\"Generate with the agent\" on a requested document (a work history, a portfolio summary, a statement) now has the model write it from your whole profile, résumé, stories and saved experience and the posting; what you type is an optional instruction, and an empty one still gives a complete document. A second pass notes what your material does not support; the document stays usable. Transcripts, proofs of enrolment and reference letters are never generated. The full and concise answer drafts of an interview story are written by the model from the story and its question; without an AI service the story's own parts are put together as before.",
+     "highlight": false,
+     "id": "2026-12-14-documents-answers-model-written-3085",
+     "scope": "files",
+     "summary": {
+      "en": "Requested documents and interview answer drafts are written by the AI from your profile and résumé",
+      "fr": "Les documents demandés et les brouillons de réponse d’entretien sont rédigés par l’IA d’après votre profil et votre CV",
+      "zh": "申请所需的补充文件和面试回答草稿由 AI 依据个人资料和简历撰写"
+     },
+     "type": "fixed"
+    },
+    {
+     "details": "A confirmation that arrives seconds after Submit, while the run has not reported yet, and a \"complete your application\" reminder for an application still being prepared are now placed on that application instead of on the employer's other one or on a \"which application is this?\" card. A mail's own posting title and posting number now outweigh what earlier mail taught another application (an address, a number carried by a misplaced reminder). Mails still on such a card are placed again after every mail check and when an application goes out, and mails the program had put on the wrong application are moved to the one they name; mails you placed yourself are never moved.",
+     "highlight": false,
+     "id": "2026-12-14-mail-placed-by-its-naming-e3f6",
+     "scope": "mail",
+     "summary": {
+      "en": "Mail about an application being sent is placed on it, and misplaced mail moves to the application it names",
+      "fr": "Un e-mail sur une candidature en cours d'envoi y est rangé, et un e-mail mal rangé rejoint celle qu'il nomme",
+      "zh": "正在投递中的申请也能接收相关邮件；放错申请的邮件会自动移到它点名的那份申请"
+     },
+     "type": "fixed"
+    },
+    {
+     "details": "A web application whose last press brought no confirmation is settled as not sent and taken up again a few minutes later, up to a few times, whatever the sending mode; only an e-mail application waits until its outcome is known. A document the posting asks for no longer stops the run before it starts: the agent uploads the only one of its kind in your library, or the newest when there are several, notes which one, and asks you only when none fits and the form requires it. Several matching résumés no longer wait for you either: your default, else the newest, is used and noted.",
+     "highlight": false,
+     "id": "2026-12-14-press-retried-documents-chosen-3009",
+     "scope": "applications",
+     "summary": {
+      "en": "A press that got no answer is tried again; the agent picks the library document a posting asks for",
+      "fr": "Un envoi resté sans réponse est retenté ; l’agent choisit dans la bibliothèque le document demandé",
+      "zh": "提交后没有回应会自动重试；岗位要求的文件由 Agent 从材料库中选定"
+     },
+     "type": "fixed"
+    },
+    {
+     "details": "A rejection read from your mail closes its application without waiting for you, and the card offers to undo it. A mail that arrives after an application was closed is always announced, and a positive one (an interview, an assessment, an offer) reopens it.",
+     "highlight": false,
+     "id": "2026-12-14-rejections-close-with-undo-916e",
+     "scope": "mail",
+     "summary": {
+      "en": "Rejections close the application by themselves with an undo; later mail is always announced",
+      "fr": "Un refus clôt la candidature tout seul, avec annulation possible ; les e-mails suivants sont toujours signalés",
+      "zh": "拒信会自动关闭对应申请并可撤销；之后收到的邮件都会提醒"
+     },
+     "type": "fixed"
+    },
+    {
+     "details": "Your saved experience needs no per-job grant: everything you did not exclude is used, in applications, work-history documents and the onboarding preview. When a site words, orders or lists the answers its own way, or adds a field, the agent fills it from the approved record and your materials and sends; where the form differed from the record is kept with the run for you to read. Approved files go under their names; a file the agent made or chose besides must be one of your sendable versions. Your own edits keep your approval, and a posting whose description was rescanned no longer stops an application - only a changed address or way of applying does.",
+     "highlight": false,
+     "id": "2026-12-14-whole-profile-record-guide-742e",
+     "scope": "agent",
+     "summary": {
+      "en": "The agent reads your whole profile and résumé on every run; an approved record guides the send instead of locking it",
+      "fr": "L’agent lit tout votre profil et votre CV à chaque passage ; un dossier approuvé guide l’envoi sans le bloquer",
+      "zh": "Agent 每次都能读取完整的个人资料和简历；已批准的记录用作参考，不再锁死提交"
+     },
+     "type": "fixed"
+    },
+    {
+     "details": "The agent could put a question to you only when the field was one of a fixed set of input kinds. A Workday yes/no list is a button that opens a popup, so two required questions were refused, never reached the questions on your draft, and the agent asked you for them in its report. The question is now recorded in the agent's own words, with the choices it read from the list.",
+     "highlight": false,
+     "id": "2026-12-15-ask-any-list-5b1c",
+     "scope": "applications",
+     "summary": {
+      "en": "A question behind a list that opens on a press (as on Workday) reaches your draft page instead of the agent's report",
+      "fr": "Une question posée par une liste qui s’ouvre au clic (comme sur Workday) arrive sur votre brouillon au lieu du rapport de l’agent",
+      "zh": "点开才出选项的下拉框（如 Workday）里的问题，会出现在草案的待答问题里，不再写进 Agent 的报告让你回复"
+     },
+     "type": "fixed"
+    },
+    {
+     "details": "After the press that sends, every tool but reading was refused, so when a site mailed a code that had to be typed in before the application was in, the agent could neither read the mail nor ask you for the code, and the application stopped at the code box while showing \"result to be confirmed\". The agent now fetches the code, types it in and confirms it, with a few actions and no more. A final press refused before it reached the page (the button covered or still moving) no longer locks the run: nothing went out, so the agent may press again. And when an application's budget was spent, pressing Continue started a run that ended at once on the same budget; your press now gives it another round. While the program was only looking for a receipt, \"it was not submitted\" was refused as out of date; your word now settles it and the agent applies again.",
+     "highlight": false,
+     "id": "2026-12-15-code-after-submit-7c2e",
+     "scope": "applications",
+     "summary": {
+      "en": "The agent enters a code a site mails after Submit; Continue after the budget ran out gives another round",
+      "fr": "Un code envoyé par courriel après l’envoi est saisi par l’agent, et Continuer après un budget épuisé donne un nouveau tour à la candidature",
+      "zh": "网站在点提交后发到邮箱的验证码，Agent 会自己取来填入并完成提交；预算用完后点“继续申请”会再给这份申请一轮预算"
+     },
+     "type": "fixed"
+    },
+    {
+     "details": "After a run that was resumed, a real confirmation page was filed as an unknown outcome because the agent wrote the requisition number as the site shows it, without the prefix the program keeps for it. Such a receipt now settles the application as sent.",
+     "highlight": false,
+     "id": "2026-12-15-receipt-number-as-written-851d",
+     "scope": "applications",
+     "summary": {
+      "en": "A receipt that names the posting's number as the site writes it now counts as sent",
+      "fr": "Un accusé qui donne le numéro du poste tel que le site l’écrit compte désormais comme envoyé",
+      "zh": "回执里按网站写法写出的岗位编号，现在算作已提交"
+     },
+     "type": "fixed"
+    }
+   ],
+   "date": "2026-12-16",
+   "intro": "",
+   "known_limits": [],
+   "title": {
+    "en": "Careers sites, requested documents and a send that finishes",
+    "fr": "Sites carrières, documents demandés et un envoi mené à terme",
+    "zh": "官网招聘源、补充材料与完整走完的提交"
+   },
+   "url": "https://github.com/Liam-Frost/AutoApply/releases/tag/v2.2.1-rc.1",
+   "version": "2.2.1-rc.1"
+  },
+  {
+   "changes": [
+    {
      "details": "A new page, **Preparation**, turns each interview or assessment you are invited to into a preparation of its own. The\nrounds on your calendar are listed there with one next step each; a round can also be started from an application or\ntyped in by hand.\n\n- **What is known about the round.** The invitation's own facts come first (its date, platform, duration). A research\n  (quick or standard, with a time limit, cancellable) then looks for what the employer, the assessment platform and\n  earlier candidates say, and lists each statement with its status - confirmed, reported, inferred or unknown - and the\n  source it came from. The program reads the pages itself and marks a quote \"verified in the source\" only when it found\n  it there; a page it could not read stays a source, shown as seen in search results only, blocked or unreadable,\n  with its link for you to open. A page behind a bot check or a sign-in is recorded as blocked and never worked\n  around. Reports that disagree are shown side by side, and \"unknown\" is said plainly - it is the common outcome. You\n  can correct any statement; the original is kept beside your correction.\n- **A plan that fits your time**, with why each task is there and how long it takes, and the material it needs: each\n  piece can be opened, edited (a new version), written again, and its answers stay hidden until you ask for them.\n  Practice questions made from a reported topic say so; nothing claims to be the real questions, and material built\n  from your stories asks for a figure you can stand behind rather than inventing one.\n- **Practice** - text answers, optionally timed or video-style (a time to prepare, then a time to answer). The AI's\n  feedback quotes your own answer point by point, says \"not shown\" where the answer does not cover a point and says it\n  is the AI's judgement; earlier evaluations are kept.\n- **Debrief** after the round: a line or a longer account, which the AI drafts into what happened, how it felt, what\n  the employer said and advice for next time. You edit and confirm it, and choose whether later rounds may use it -\n  the same company first, then the same kind of round or job. Your experiences are listed on their own tab.\n\nWork that takes the AI or the web runs in a queue lane of its own, so it never holds up an application. When it fails,\nthe page says why at once and offers to try again. Practising or writing a debrief never changes an application's\nstage. AI usage is counted under its own features on the analysis page.",
      "highlight": true,
      "id": "2026-11-30-preparation-workspace-9e0b",

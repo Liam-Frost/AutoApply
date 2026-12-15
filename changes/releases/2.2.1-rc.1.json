@@ -1,0 +1,110 @@
+{
+  "version": "2.2.1-rc.1",
+  "date": "2026-12-16",
+  "title": {
+    "en": "Careers sites, requested documents and a send that finishes",
+    "zh": "官网招聘源、补充材料与完整走完的提交",
+    "fr": "Sites carrières, documents demandés et un envoi mené à terme"
+  },
+  "intro": "",
+  "known_limits": [],
+  "fragments": [
+    {
+      "id": "2026-12-09-inspect-transcript-fields-prepare-873b",
+      "sha256": "7dac8a44dd35495d4eb42ca5c1076b6916ba197906bf8c98abea5b257cb4cd35"
+    },
+    {
+      "id": "2026-12-12-careers-page-sources-ea76",
+      "sha256": "3b528aaac7a00e777fb6651745886c48edd088ec468579c53ce0be2dbfe899c2"
+    },
+    {
+      "id": "2026-12-13-application-supplements-c944",
+      "sha256": "ad6cd4bcc862911fc52eb90af89af84dd15470fe72023247b368f2344b03c8c5"
+    },
+    {
+      "id": "2026-12-13-choose-reminded-about-application-32a8",
+      "sha256": "1e40d4cd5a2435ce6e433dae4949f5aa6cd7effd884ded085ed8cd7c4dcba8fa"
+    },
+    {
+      "id": "2026-12-13-set-up-agent-search-90ce",
+      "sha256": "8d3e8ccc2f667ac717b8630b35362eaea71617d8e6906a4aa8b424e57c8bed3a"
+    },
+    {
+      "id": "2026-12-15-follow-posting-s-employer-b696",
+      "sha256": "98b736a554a6bd3d558c6472835443914a74216edb6c8185ab2e500a7af9c2bd"
+    },
+    {
+      "id": "2026-12-15-every-do-card-about-4916",
+      "sha256": "53d892350b30ee217bd43a618653149c52bd6fc1cd8d4c146c2287b1775c0ae0"
+    },
+    {
+      "id": "2026-12-15-file-application-record-opens-2a7e",
+      "sha256": "1ed6949859a87dacd6e60493481f7f4887f6930540509d04cf7f6416dfb57c42"
+    },
+    {
+      "id": "2026-12-12-retry-rejected-resume-filename-5172",
+      "sha256": "15f10cf87c1475fa3945446994aa92b290781e071fb4b8e23e6110fdf3b0ba1b"
+    },
+    {
+      "id": "2026-12-13-cover-letter-without-name-b82d",
+      "sha256": "8642b428484e4df4f1dfa5c255dcbee612b744e3948fa4ffbfc394fb69aedbc2"
+    },
+    {
+      "id": "2026-12-13-distinguish-application-rejections-round-c33a",
+      "sha256": "7f03598aec8c2830a01bd39c045326b3791bc1883814ea07c8227b7819eeb0fa"
+    },
+    {
+      "id": "2026-12-13-match-interview-confirmations-across-b6aa",
+      "sha256": "9f264ed00d22afd9628e62b5236ed768e350aea9e410ab65c457b9e6104324c5"
+    },
+    {
+      "id": "2026-12-13-materials-and-school-preferences-87bd",
+      "sha256": "6c16fa979a49826cd5861fa8902cd841697327fc73a7cd3bea16587bfea83efc"
+    },
+    {
+      "id": "2026-12-13-release-copies-keep-three-5cdf",
+      "sha256": "735c46304dfc53f2f25aa228c25f1fd2145bd49bc5d53da576dfad0e840ea96f"
+    },
+    {
+      "id": "2026-12-14-agent-closes-own-question-070d",
+      "sha256": "1efd46f1d4ca5e013059e696ab20d76b2015a4c32218ea60fbef8c47a4b2a393"
+    },
+    {
+      "id": "2026-12-14-automation-kept-on-upgrade-de32",
+      "sha256": "5e9db9500405ba0af8cfd6bdbb01842b318cbc37f50adb1326802bd7b3da2ea3"
+    },
+    {
+      "id": "2026-12-14-documents-answers-model-written-3085",
+      "sha256": "b54f4529d96b98e6ba2ca45edfc429782993af8c2a131cadfa492635ced12393"
+    },
+    {
+      "id": "2026-12-14-mail-placed-by-its-naming-e3f6",
+      "sha256": "d92c35ef68e097f8d3fc16065a584b8cafdd1cb23a3ef700fe92da124a77e664"
+    },
+    {
+      "id": "2026-12-14-press-retried-documents-chosen-3009",
+      "sha256": "80706f650b85dda3a8c7ceb4b4b9f219a9431746f36422f57a67c497273230de"
+    },
+    {
+      "id": "2026-12-14-rejections-close-with-undo-916e",
+      "sha256": "16e002d7d3d5dbc811569d5ab49853981fc848c89ced2bf08565ae3b4b4a0c87"
+    },
+    {
+      "id": "2026-12-14-whole-profile-record-guide-742e",
+      "sha256": "a43aba32b8be5e69dfe41069d185894ab8c5723dee6a4d1d1eff116a28920d1a"
+    },
+    {
+      "id": "2026-12-15-ask-any-list-5b1c",
+      "sha256": "f0b36fecb6a9593c510f618e81432e16d8f6e42d2cb93bf3b991472b3957ee07"
+    },
+    {
+      "id": "2026-12-15-code-after-submit-7c2e",
+      "sha256": "4db47047b00ff8f850ac0dfdcdb5e8aefb859d168ab0114a602cb628f8df9ef6"
+    },
+    {
+      "id": "2026-12-15-receipt-number-as-written-851d",
+      "sha256": "1aa3462872e0f715ff33e0046678aada303a0d89c233e8b74cbab4346988cc5a"
+    }
+  ],
+  "corrections": []
+}
