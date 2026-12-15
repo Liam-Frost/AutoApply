@@ -245,7 +245,29 @@ def upsert(rows: Iterable[dict[str, Any]], *, source: str, scope: str | None = N
                 # keep applied jobs' status; only undecided ones become "offline"
                 if j.application is None and j.status in ("new", "scored", "queued"):
                     j.status = "offline"
+            s.flush()
+            put_cards_away(s)
     return {"seen": seen_n, "new": new, "back": back, "offline": offline}
+
+
+def put_cards_away(s) -> int:
+    """A posting that went offline takes with it the cards that ask the applicant something about its application
+    still unsent (a file, an answer, a failed run): the application is listed as ended and there is nothing left to do
+    on them. (They stayed: a card asked for a file for a posting the portal no longer showed.) A posting that comes
+    back is listed with its application's own next step again. An application whose outcome is not known keeps its
+    cards - a receipt may still come. Returns how many cards were put away."""
+    from .models import Application, Todo
+
+    over = (s.query(Application).join(Job, Application.job_id == Job.id)
+            .filter((Job.online == 0) | (Job.status == "offline"), Application.status.notin_((*SENT, UNKNOWN))).all())
+    refs = {r for a in over for r in (f"application:{a.id}", f"job:{a.job_id}", *(f"draft:{d.id}" for d in a.drafts))}
+    if not refs:
+        return 0
+    n = 0
+    for t in s.query(Todo).filter(Todo.status == "open", Todo.ref.in_(refs)):
+        t.status, t.done_at = "done", now()
+        n += 1
+    return n
 
 
 _CORP = re.compile(r"\b(inc|incorporated|corp|corporation|ltd|limited|llc|co|company|canada|ulc|technologies|technology|systems)\b\.?", re.I)
