@@ -184,6 +184,11 @@ button.atl-head:focus-visible { outline: 2px solid var(--focus); outline-offset:
 .rec-blank { margin: var(--s2) 0; }
 .rec-blank ul { font-size: var(--fs-sm); }
 .rec-file { margin-bottom: var(--s2); align-items: center; }
+/* a file of the record: its name opens it in the page (pressed again, it closes); the arrow beside it downloads it */
+.rec-file .rec-name { min-width: 0; max-width: 100%; color: var(--primary); text-align: left; }
+.rec-file .rec-down { display: inline-flex; color: var(--muted); }
+.rec-file .rec-down:hover { color: var(--ink); }
+.rec-view { margin: var(--s2) 0 var(--s3); }
 .rec-words { display: flex; flex-wrap: wrap; gap: 6px; margin-top: var(--s2); }
 .rec-hint { margin-bottom: var(--s2); }
 .rec-tailor { flex-wrap: nowrap; }

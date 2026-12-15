@@ -5,11 +5,13 @@ import { t as T } from '../i18n/catalog'
 // it was; the questions still open; the files that go with it; what the applicant wants changed. It lives on the
 // application's page (ApplicationDetail), which has the buttons that decide about it (approve, send back).
 import { computed, nextTick, ref } from 'vue'
-import { api } from '../api'
+import { api, ROOT } from '../api'
 import { reviewAction, reviewReason, reviewRequest } from '../materialReview'
 import CardHead from './CardHead.vue'
 import PdfAnswer from './PdfAnswer.vue'
+import Icon from './Icon.vue'
 import IconButton from './IconButton.vue'
+import PdfView from './PdfView.vue'
 import SectionHead from './SectionHead.vue'
 import Status from './Status.vue'
 import Trunc from './Trunc.vue'
@@ -228,10 +230,16 @@ const workAgain = () => run(() => reviewAction(() => api.post(`/drafts/${props.d
       <div class="panel">
         <div v-for="m in d.materials" :key="m.slot" class="file-line rec-file">
           <span class="meta">{{ m.slot_label || m.label || m.slot }}</span>
-          <Trunc v-if="m.document_id && m.version_id" as="a" :href="`api/documents/${m.document_id}/versions/${m.version_id}/file`" target="_blank" rel="noopener" data-notr :text="m.name" />
+          <template v-if="m.document_id && m.version_id">
+            <button class="sm ghost rec-name" :aria-expanded="reading === m.version_id" @click="show(m)"><Trunc data-notr :text="m.name" /></button>
+            <a :href="`api/documents/${m.document_id}/versions/${m.version_id}/file`" :download="m.name" class="rec-down" :aria-label="$t('files.page.download')"><Icon name="download" /></a>
+          </template>
           <Trunc v-else data-notr :text="m.name" />
           <Status v-if="m.overwritten" tone="warn" :label="$t('record.overwritten')" :tip="$t('record.overwrittenHow')" />
         </div>
+        <template v-for="m in d.materials" :key="'view-' + m.slot">
+          <PdfView v-if="m.version_id && reading === m.version_id" :key="m.version_id" class="rec-view" :src="`${ROOT}/api/documents/${m.document_id}/bytes?version_id=${m.version_id}`" />
+        </template>
         <div v-if="!d.materials.length" class="muted">{{ $t('record.noFiles') }}</div>
         <div v-if="written" class="tailor">
           <div><b>{{ usesWritten ? $t('record.usesWritten') : $t('record.hasWritten') }}</b><span v-if="written.focus">: {{ written.focus }}</span></div>
