@@ -3076,7 +3076,8 @@
       "discard": "Abandonner le dossier",
       "archive": "Archiver",
       "unarchive": "Désarchiver",
-      "openJob": "Ouvrir dans Annonces"
+      "openJob": "Ouvrir dans Annonces",
+      "follow": "Suivre cet employeur"
     },
     "answerFirst": "Répondez d’abord aux questions en suspens",
     "approved": "Approuvée ; l’agent continue",
@@ -3208,7 +3209,9 @@
       "prepDebrief": "Bilan rédigé"
     },
     "materialsDraft": "Documents du dossier de candidature",
-    "openTimeline": "Voir toute la chronologie"
+    "openTimeline": "Voir toute la chronologie",
+    "followed": "{p0} est suivi : ses nouvelles offres seront recherchées",
+    "followedAlready": "{p0} est suivi"
   },
   "applications": {
     "title": "Candidatures",
@@ -3420,7 +3423,8 @@
       "edit": "Modifier",
       "archive": "Archiver",
       "unarchive": "Désarchiver",
-      "delete": "Supprimer"
+      "delete": "Supprimer",
+      "follow": "Suivre cet employeur"
     },
     "archiveHow": "Retirée de la liste courante ; la fiche est conservée",
     "noJdToScore": "Pas de description complète : elle ne peut pas être notée",
@@ -3487,7 +3491,8 @@
     },
     "dueTip": "Date limite de candidature : {when}",
     "noDeadline": "Aucune date limite indiquée",
-    "sourceSaysJd": "La source contient maintenant une description différente."
+    "sourceSaysJd": "La source contient maintenant une description différente.",
+    "addFollow": "Suivre aussi cet employeur (ses nouvelles offres seront recherchées)"
   },
   "common": {
     "pdf": {

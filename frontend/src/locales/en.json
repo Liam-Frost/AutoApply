@@ -3076,7 +3076,8 @@
       "discard": "Discard record",
       "archive": "Archive",
       "unarchive": "Unarchive",
-      "openJob": "Open in Postings"
+      "openJob": "Open in Postings",
+      "follow": "Follow this employer"
     },
     "answerFirst": "Answer the open questions first",
     "approved": "Approved; the agent continues",
@@ -3208,7 +3209,9 @@
       "prepDebrief": "Debrief written"
     },
     "materialsDraft": "Materials from the application record",
-    "openTimeline": "View full timeline"
+    "openTimeline": "View full timeline",
+    "followed": "Following {p0}: its new postings will be looked for",
+    "followedAlready": "Following {p0}"
   },
   "applications": {
     "title": "Applications",
@@ -3420,7 +3423,8 @@
       "edit": "Edit",
       "archive": "Archive",
       "unarchive": "Unarchive",
-      "delete": "Delete"
+      "delete": "Delete",
+      "follow": "Follow this employer"
     },
     "archiveHow": "Removed from the everyday list; the record is kept",
     "noJdToScore": "No full description: it cannot be scored",
@@ -3487,7 +3491,8 @@
     },
     "dueTip": "Application deadline: {when}",
     "noDeadline": "No deadline given",
-    "sourceSaysJd": "The source now has a different description."
+    "sourceSaysJd": "The source now has a different description.",
+    "addFollow": "Follow this employer too (its new postings will be looked for)"
   },
   "common": {
     "pdf": {

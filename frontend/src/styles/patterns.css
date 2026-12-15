@@ -222,3 +222,5 @@ button.atl-head:focus-visible { outline: 2px solid var(--focus); outline-offset:
 .checkin-feel .seg { display: inline-flex; gap: 4px; }
 .checkin-feel .seg button.on { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); }
 .checkin-feel input { min-width: 200px; flex: 1 1 220px; }
+/* a choice that goes with a form's main button (add a posting: and follow its employer) */
+.card > label.check { display: inline-flex; align-items: center; gap: var(--s2); margin-top: var(--s2); }

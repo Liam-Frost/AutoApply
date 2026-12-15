@@ -413,3 +413,79 @@ def migrate_legacy() -> int:
     save(rows)
     db.set_setting("employers.migrated", True)
     return len(rows)
+
+
+def _same(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Two readings of one board (a Workday search words are how it is read, not which board it is)."""
+    return a["kind"] == b["kind"] and {k: v for k, v in a["ref"].items() if k != "search"} == {k: v for k, v in b["ref"].items() if k != "search"}
+
+
+def follows(job: Any) -> bool:
+    """Is the employer of this posting followed (and not paused)? By the board its addresses belong to; failing that,
+    by the very same name. (Not by a name's first words: following "Acme" is not following "Acme Robotics", a board of
+    its own - the action to follow it was greyed out.)"""
+    from .discover import norm_company
+
+    rows = [e for e in listing() if e.get("enabled", True)]
+    app = getattr(job, "application", None)
+    for u in (job.apply_url, (app.evidence or {}).get("url") if app is not None else None):
+        if not u:
+            continue
+        d = detect(u)
+        if d["kind"] != "page" and any(_same(r, detect(_board(d, u))) for r in rows):
+            return True
+    c = norm_company(job.company or "")
+    return bool(c) and any(norm_company(r["name"]) == c for r in rows)
+
+
+def _board(d: dict[str, Any], url: str) -> str:
+    """The address of the whole board a posting's address belongs to (a posting's own page is not the board)."""
+    r = d["ref"]
+    return {"greenhouse": lambda: f"https://job-boards.greenhouse.io/{r['board']}",
+            "lever": lambda: f"https://jobs.lever.co/{r['company']}",
+            "ashby": lambda: f"https://jobs.ashbyhq.com/{r['board']}",
+            "smartrecruiters": lambda: f"https://careers.smartrecruiters.com/{r['company']}",
+            "workday": lambda: f"https://{r['host']}/{r['site']}"}.get(d["kind"], lambda: url)()
+
+
+def follow_posting(job_id: int) -> dict[str, Any]:
+    """Follow the employer of a posting the applicant came across (a link they pasted, a posting of a portal): its
+    name is the posting's company, and its board is read off the addresses the posting is known by - the one it was
+    found at, the page the application was sent on, the pages the agent worked on (a careers page often hands the form
+    to a hiring service whose board can be read: Neuralink's own page sends it to Greenhouse). An address no service
+    is known for is followed as a page. Already on the list: that one is returned, nothing is added."""
+    import json
+
+    from .agent.work import folder_of
+    from .models import Job
+
+    with db.session() as s:
+        j = s.get(Job, job_id)
+        if j is None:
+            raise KeyError(job_id)
+        name, urls = j.company, [j.apply_url]
+        a = j.application
+        if a is not None:
+            urls.append((a.evidence or {}).get("url"))
+            journal = folder_of(a.id) / "journal.jsonl"
+            if journal.exists():
+                for ln in journal.read_text(encoding="utf-8", errors="replace").splitlines():
+                    try:
+                        u = json.loads(ln).get("url")
+                    except (ValueError, AttributeError):
+                        continue
+                    if isinstance(u, str) and u.startswith("http") and u not in urls:
+                        urls.append(u)
+    urls = [u for u in urls if u]
+    if not urls:
+        raise ValueError(T("server.employers.enterTheUrlOf"))
+    found = [(detect(u), u) for u in urls]
+    d, url = next(((d, u) for d, u in found if d["kind"] != "page"), found[0])
+    url = _board(d, url)
+    for r in listing():
+        if r["url"] == url if d["kind"] in ("page", "feed") else _same(r, detect(url)):
+            if not r.get("enabled", True):      # (paused before: following it again is reading it again)
+                update(r["id"], enabled=True)
+                r = {**r, "enabled": True}
+            return {**r, "already": True}
+    return add(name, url)

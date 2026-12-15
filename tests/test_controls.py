@@ -584,3 +584,40 @@ def test_postings_read_from_pages_keep_their_identity_when_the_id_scheme_changes
     with db.session() as s:
         ids = {j.source: j.source_id for j in s.query(Job)}
     assert ids["page"] == watch._sid(url) != old and ids["greenhouse"] == "acme:1"
+
+
+def test_the_employer_of_a_posting_is_followed_from_the_posting(app_env):
+    """A posting met by chance (a portal's, a pasted link): its employer is followed from it, on the board its form was
+    on - the company's own page hands the form to a hiring service whose board can be read."""
+    from fastapi.testclient import TestClient
+
+    from autoapply import db, employers
+    from autoapply.api.main import app
+    from autoapply.models import Application, Job
+
+    with db.session() as s:
+        j = Job(source="pdportal", source_id="9", company="Acme Robotics", title="Intern", status="scored", online=1,
+                apply_url="https://acme.example.test/careers/apply/?gh_jid=5")
+        s.add(j)
+        s.flush()
+        s.add(Application(job_id=j.id, status="draft_ready",
+                          evidence={"url": "https://job-boards.greenhouse.io/embed/job_app?for=acmerobotics&token=5"}))
+        jid = j.id
+    c = TestClient(app)
+    assert c.get(f"/api/jobs/{jid}").json()["followed"] is False
+    row = c.post(f"/api/jobs/{jid}/follow-employer").json()
+    assert (row["name"], row["kind"], row["url"]) == ("Acme Robotics", "greenhouse", "https://job-boards.greenhouse.io/acmerobotics")
+    assert c.post(f"/api/jobs/{jid}/follow-employer").json()["already"] is True      # once, not twice
+    assert c.get(f"/api/jobs/{jid}").json()["followed"] is True
+    assert [e["name"] for e in employers.listing()].count("Acme Robotics") == 1
+    # following "Acme" (a board of its own) is not following "Acme Robotics"
+    other = employers.listing()
+    employers.save([r for r in other if r["name"] != "Acme Robotics"] + [{**r, "id": "acme-x", "name": "Acme", "ref": {"board": "acme"},
+                                                                           "url": "https://job-boards.greenhouse.io/acme"} for r in other if r["name"] == "Acme Robotics"])
+    assert c.get(f"/api/jobs/{jid}").json()["followed"] is False
+    # paused, then followed again from the posting: it is read again
+    row = c.post(f"/api/jobs/{jid}/follow-employer").json()
+    employers.update(row["id"], enabled=False)
+    assert c.get(f"/api/jobs/{jid}").json()["followed"] is False
+    assert c.post(f"/api/jobs/{jid}/follow-employer").json()["enabled"] is True
+    assert c.get(f"/api/jobs/{jid}").json()["followed"] is True
