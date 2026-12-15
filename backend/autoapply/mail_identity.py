@@ -22,6 +22,10 @@ def _tokens(text: str) -> tuple[str, ...]:
 
 def _company_tokens(name: str) -> tuple[str, ...]:
     words = _tokens(re.sub(r"\b(?:[a-zA-Z]\.){2,}[a-zA-Z]?\b\.?", lambda m: m[0].replace(".", ""), name or ""))
+    # A recruiting system's own code for the hiring company, written before its name ("0000012345 Acme Bank") is no
+    # part of the name: mail never writes it, and with it the name matched neither the full name nor its initials.
+    while len(words) > 1 and re.fullmatch(r"\d{4,}", words[0]):
+        words = words[1:]
     while words and words[-1] in _LEGAL:
         words = words[:-1]
     return tuple(w for w in words if w not in _ARTICLES)

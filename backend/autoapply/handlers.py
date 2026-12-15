@@ -161,6 +161,8 @@ def _mail(t: Task) -> dict[str, Any]:
             app = s.get(Application, int(t.ref[8:]))
             if app is None or app.status not in ("submitted", UNKNOWN):
                 return {"skipped": "the application is confirmed already"}
+    if t.payload.get("place"):      # an application went out: the mail waiting for it placed again (no mailbox read)
+        return mail.place_again()
     try:
         if t.payload.get("history"):      # the mail from before the program read it (mail.read_back): once, or a span asked for
             from datetime import datetime as _dt, timezone as _tz
@@ -172,7 +174,11 @@ def _mail(t: Task) -> dict[str, Any]:
             tasks.enqueue("mail", ref="history", payload={"history": True}, priority=150)
         if out.get("skipped"):
             return out
-        fixed = mail.reconcile()      # a confirmation read while the application was taken for unsent
+        # The mail still on a "which application is this?" card placed again, mails placed wrong moved, and a
+        # confirmation read while the application was taken for unsent counted (reconcile): every check.
+        again = mail.place_again()
+        fixed = again["settled"]
+        out = {**out, **({"placed_again": again["placed_again"]} if again["placed_again"] else {}), **({"moved": again["moved"]} if again["moved"] else {})}
         return {**out, "status_updates": out["status_updates"] + fixed} if fixed else out
     except mail.MailNotConfigured as e:
         return {"skipped": str(e)}

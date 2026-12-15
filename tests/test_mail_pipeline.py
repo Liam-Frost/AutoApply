@@ -508,3 +508,225 @@ def test_a_number_only_in_the_quoted_older_mail_is_no_key(app_env, monkeypatch):
         e = s.query(MailEvent).filter_by(message_id="acme-2").one()
         assert e.application_id == backend and e.placement["reason"] == "" and e.facts["identifiers"] == []
         assert s.query(MailCaseEntry).filter_by(kind="identifier", value="887002").count() == 0
+
+
+# --- mail about an application before it is recorded as sent; what the mail names over what earlier mail taught ------------
+# (2026-12-14, two real cases described with made-up names: a confirmation read while the run that sent its application
+# had not reported yet; a posting's own confirmation sent to the applicant as a "conflict" because two reminders about it
+# had been put on the employer's other application and taught that one its number.)
+def _facts(employer: str, *, titles: tuple = (), ids: tuple = ()) -> dict:
+    return {"about_application": True, "sender_organisation": employer, "sender_role": "employer", "acting_for": "",
+            "employers": [{"name": employer, "role": "hiring employer", "evidence": ""}], "job_titles": list(titles),
+            "identifiers": [{"kind": "requisition", "value": v} for v in ids], "third_parties": [], "asks": "", "next": []}
+
+
+def _stored(mid: str, app_id: int | None, subject: str, received: datetime, *, category: str = "confirmation", company: str = "Beta Example",
+            sender: str = "Beta Careers <beta@myworkday.example>", thread: str = "", facts: dict | None = None, linked_by: str = "",
+            summary: str = "") -> None:
+    from autoapply import db, mail_cases
+    from autoapply.models import MailEvent
+
+    with db.session() as s:
+        e = MailEvent(message_id=mid, sender=sender, subject=subject, received_at=received, category=category, company_guess=company,
+                      application_id=app_id, thread_id=thread, facts=facts, linked_by=linked_by, summary=summary or subject)
+        s.add(e)
+        s.flush()
+        if app_id is not None:
+            mail_cases.record_placed(s, e, app_id)
+
+
+def _card(mid: str, subject: str = "Thank you for applying") -> None:
+    from autoapply import mail
+
+    mail.ask_which(mid, subject, "confirmation", "new", "收到申请", push=False)
+
+
+def test_an_employers_code_before_its_name_is_not_part_of_the_name():
+    from autoapply.mail_identity import same_employer
+
+    assert same_employer("Acme Bank of Example", "0000012345 Acme Bank of Example")
+    assert same_employer("ABE", "0000012345 Acme Bank of Example")       # (its initials, once the code is not read as a word)
+    assert not same_employer("Acme Bank of Example", "0000012345 Globex Example")
+    assert same_employer("3000 Example Labs", "3000 Example Labs")        # (a name that is only words after a number stays itself)
+
+
+def test_a_confirmation_read_before_its_run_reported_is_its_applications(app_env):
+    """The agent pressed Submit; the employer's "Thank you for applying" (its exact title and requisition) came seconds
+    later and was read while the application was still in "recon" - the run had not reported. Only sent applications
+    were candidates: the employer's older application for another posting was the only one offered, the right one was
+    not even a choice."""
+    from autoapply import mail_cases
+
+    start = datetime(2026, 12, 14, 9, 27)
+    going = _app("0000012345 Acme Bank of Example", "Summer Student, Trading Systems - Software Developer", "acme:R-0000123456",
+                 status="recon", created=datetime(2026, 12, 14, 9), changes=((start - timedelta(hours=3), "draft_ready", "recon", "run"),))
+    older = _app("ABE Financial Group", "Machine Learning Research Intern", "150001", submitted=datetime(2026, 12, 4), created=datetime(2026, 12, 3))
+    title = "Summer Student, Trading Systems - Software Developer"
+    mi = _in("a-1", "Thank You For Applying!", start + timedelta(minutes=4), company="ABE", sender="ABE Recruitment <abe@myworkday.example>",
+             summary=f"Thank you for applying to {title} (R-0000123456).")
+    facts = mail_cases.MailFacts.from_json(_facts("ABE", titles=(title,), ids=("R-0000123456",)))
+    got = mail_cases.associate(mi, facts)
+    assert got.application_id == going and got.candidates[0].application_id == going
+    # the employer's name alone stays with its sent application: an application being prepared is one only by what is
+    # its posting's own (its number, its title, the run sending it)
+    got = mail_cases.associate(_in("a-2", "An update from ABE", start + timedelta(minutes=5), company="ABE", category="rejection",
+                                   sender="ABE Recruitment <abe@myworkday.example>"),
+                               mail_cases.MailFacts.from_json(_facts("ABE")))
+    assert going not in {c.application_id for c in got.candidates} and older in {c.application_id for c in got.candidates}
+
+
+def test_a_card_is_placed_again_when_its_application_goes_out(app_env, monkeypatch):
+    """A confirmation that could not be placed while its application was in the run is placed again when the application
+    is recorded as "submit_unknown" (without waiting for the next mail) - and settles it as sent."""
+    from autoapply import db, handlers, lifecycle, mail
+    from autoapply.models import Application, MailEvent, Task, Todo
+
+    target = _app("Acme Example", "Payments Platform Developer Intern", "acme:R-0000777001", status="recon", created=datetime(2026, 12, 14, 9),
+                  changes=((datetime(2026, 12, 14, 5), "draft_ready", "recon", "run"),))
+    _app("Acme Example", "Data Analyst Intern", "150002", submitted=datetime(2026, 12, 4), created=datetime(2026, 12, 3))
+    # read then (the application not yet a candidate): on a card, the program's reading of it kept with it
+    _stored("acme-ty", None, "Thank you for applying", datetime(2026, 12, 14, 9, 31), company="Acme Example",
+            sender="Acme Careers <acme@myworkday.example>", facts=_facts("Acme Example", titles=("Payments Platform Developer Intern",), ids=("R-0000777001",)))
+    _card("acme-ty")
+    with db.session() as s:
+        lifecycle.move(s.get(Application, target), "submit_unknown", source="recover")
+    mail.watch_for_confirmation(target)
+    with db.session() as s:
+        task = s.query(Task).filter_by(kind="mail", ref="place").one()
+        payload = dict(task.payload)
+    monkeypatch.setattr(mail, "track", lambda **kw: (_ for _ in ()).throw(AssertionError("the mailbox is not read")))
+    out = handlers._mail(Task(kind="mail", ref="place", payload=payload))
+    assert out["placed_again"] == 1
+    with db.session() as s:
+        e = s.query(MailEvent).filter_by(message_id="acme-ty").one()
+        a = s.get(Application, target)
+        assert e.application_id == target and e.linked_by == "match" and e.placement["application_id"] == target and e.placement["again"]
+        assert a.status == "confirmed" and a.submitted_at is not None and "acme-ty" in str(a.evidence)
+        assert s.query(Todo).filter_by(kind="mail_unmatched", status="open").count() == 0
+
+
+def _beta_history():
+    """Beta's two applications: X sent weeks ago (its confirmation named its number); Y being prepared, about which two
+    "complete your application" reminders came in X's conversation and were put on X - one by the program, one by the
+    applicant's own hand."""
+    x = _app("Beta Example", "Embedded Firmware Developer", "beta:R-40211", status="confirmed", submitted=datetime(2026, 11, 20),
+             created=datetime(2026, 11, 20))
+    y = _app("Beta Example", "Mobile Application Developer", "beta:R-40210", status="needs_input", created=datetime(2026, 12, 1))
+    _stored("x-conf", x, "Thank you for applying", datetime(2026, 11, 20, 1), thread="beta-thread",
+            facts=_facts("Beta Example", titles=("Embedded Firmware Developer",), ids=("R-40211",)))
+    reminder = _facts("Beta Example", titles=("Mobile Application Developer Co-Op",), ids=("R-40210",))
+    reminder["job_titles"] = ["Mobile Application Developer"]
+    _stored("y-rem-1", x, "Complete your application", datetime(2026, 12, 13, 8), category="other", thread="beta-thread", facts=reminder, linked_by="thread")
+    _stored("y-rem-2", x, "Complete your application", datetime(2026, 12, 13, 20), category="other", thread="beta-thread", facts=reminder)
+    _stored("y-rem-3", x, "Complete your application", datetime(2026, 12, 13, 21), category="other", thread="beta-thread", facts=reminder, linked_by="user")
+    return x, y
+
+
+def test_the_mails_own_title_and_number_outweigh_what_earlier_mail_taught_another_file(app_env):
+    """Y's own confirmation names Y's exact title and Y's posting number; X "owns" the number only because the reminders
+    about Y were put on X, and holds the conversation and the address. What the mail names decides - recorded, no card."""
+    from autoapply import db, lifecycle, mail_cases
+    from autoapply.models import Application
+
+    x, y = _beta_history()
+    with db.session() as s:
+        lifecycle.move(s.get(Application, y), "submitted", source="run")
+    mi = _in("y-conf", "Thank you for applying", datetime(2026, 12, 14, 13, 6), company="Beta Example",
+             sender="Beta Careers <beta@myworkday.example>", thread="beta-thread")
+    facts = mail_cases.MailFacts.from_json(_facts("Beta Example", titles=("Mobile Application Developer",), ids=("R-40210",)))
+    got = mail_cases.associate(mi, facts)
+    assert got.application_id == y and got.reason == "" and got.candidates[0].application_id == y
+    assert any(w.endswith(f":{x}") for w in got.to_json()["outweighed"])
+    # the number alone, in X's conversation: a conversation is not outweighed by a number (a recruiter's reply that
+    # names another requisition) - the applicant is asked, as before
+    got = mail_cases.associate(mi, mail_cases.MailFacts.from_json(_facts("Beta Example", ids=("R-40210",))))
+    assert got.application_id is None and got.reason == "conflict"
+
+
+def test_mails_the_program_put_on_the_wrong_application_are_moved_to_the_one_they_name(app_env):
+    from autoapply import db, mail
+    from autoapply.models import MailCaseEntry, MailEvent
+
+    x, y = _beta_history()
+    with db.session() as s:
+        assert s.query(MailCaseEntry).filter_by(application_id=x, kind="identifier", value="r-40210", active=True).count() == 1
+    assert mail.move_misplaced() == 2
+    with db.session() as s:
+        got = {m.message_id: (m.application_id, m.linked_by, (m.placement or {}).get("moved_from")) for m in s.query(MailEvent)}
+        assert got["y-rem-1"] == (y, "match", x) and got["y-rem-2"] == (y, "match", x)
+        assert got["y-rem-3"] == (x, "user", None)          # (placed by the applicant's own hand: never moved)
+        assert got["x-conf"][0] == x
+        # what the moved mails taught X is taken back (the applicant's own placement still teaches it)
+        holders = {e.application_id for e in s.query(MailCaseEntry).filter_by(kind="identifier", value="r-40210", active=True)}
+        assert y in holders and all(e.source == "user" for e in s.query(MailCaseEntry).filter_by(application_id=x, kind="identifier", value="r-40210", active=True))
+    assert mail.move_misplaced() == 0       # (a second pass finds nothing more)
+
+
+def test_a_confirmation_kept_on_an_application_being_prepared_counts_once_the_run_says_it_was_pressed(app_env):
+    """A confirmation placed on an application the program had not filled yet does not by itself make it confirmed (sites
+    send "we have your application" when one is only started). When the run's own record then says Submit was pressed
+    (submit_unknown), the mail on it counts - without waiting for the next mail check."""
+    from autoapply import db, handlers, lifecycle, mail
+    from autoapply.models import Application, Task
+
+    target = _app("Acme Example", "Payments Platform Developer Intern", "acme:R-0000777002", status="needs_input", created=datetime(2026, 12, 14, 9))
+    _stored("acme-early", target, "Thank you for applying", datetime(2026, 12, 14, 9, 31), company="Acme Example",
+            sender="Acme Careers <acme@myworkday.example>")
+    with db.session() as s:
+        mail._record(target, "confirmation", "收到申请", datetime(2026, 12, 14, 9, 31), "acme-early", session=s)
+        assert s.get(Application, target).status == "needs_input"
+        lifecycle.move(s.get(Application, target), "submit_unknown", source="run")
+    mail.watch_for_confirmation(target)
+    with db.session() as s:
+        payload = dict(s.query(Task).filter_by(kind="mail", ref="place").one().payload)
+    assert handlers._mail(Task(kind="mail", ref="place", payload=payload))["settled"] == 1
+    with db.session() as s:
+        a = s.get(Application, target)
+        assert a.status == "confirmed" and "acme-early" in str(a.evidence)
+
+
+def test_a_moved_mail_takes_what_it_asked_for_with_it(app_env):
+    """A mail moved to the application it names leaves no follow-up behind on the one it was on: the same mail would
+    otherwise remind about two files."""
+    from autoapply import db, mail, reminders
+    from autoapply.models import Todo
+
+    x, y = _beta_history()
+    with db.session() as s:
+        s.add(Todo(kind=reminders.KIND, ref=f"followup:{x}:info_request", title="Beta Example: complete your application", body="",
+                   status="open", payload={"application_id": x, "message_id": "y-rem-2", "category": "info_request"}))
+        s.add(Todo(kind=reminders.KIND, ref=f"followup:{x}:interview", title="Beta Example: interview", body="",
+                   status="open", payload={"application_id": x, "message_id": "x-conf", "category": "interview"}))
+    assert mail.move_misplaced() == 2
+    with db.session() as s:
+        left = {t.payload["message_id"]: t.status for t in s.query(Todo).filter(Todo.ref.like(f"followup:{x}:%"))}
+    assert left == {"y-rem-2": "done", "x-conf": "open"}       # (only what the moved mail asked for)
+
+
+def test_a_title_and_number_of_another_employers_posting_do_not_place_a_mail(app_env):
+    """Two employers with a posting of the same title and the same site number: the mail names its employer, and a
+    match of title and number on the other one's application is not enough."""
+    from autoapply import mail_cases
+
+    _app("Contoso Example", "Firmware Engineer Intern", "contoso:R-50001", status="confirmed", submitted=datetime(2026, 12, 1),
+         created=datetime(2026, 12, 1))
+    _app("Northwind Example", "Data Platform Intern", "northwind:R-77001", status="confirmed", submitted=datetime(2026, 12, 1),
+         created=datetime(2026, 12, 1))
+    mi = _in("nw-conf", "Thank you for applying", datetime(2026, 12, 10, 9), company="Northwind Example",
+             sender="Northwind Careers <nw@myworkday.example>")
+    facts = mail_cases.MailFacts.from_json(_facts("Northwind Example", titles=("Firmware Engineer Intern",), ids=("R-50001",)))
+    assert mail_cases.CaseIndex.load().named(mi, facts) is None
+
+
+def test_the_title_as_written_with_its_qualifier_names_the_application(app_env):
+    """Two postings of one title at one employer, told apart by a qualifier; the sent one is not chosen for a mail that
+    writes out the other one's whole title."""
+    from autoapply import mail_cases
+
+    _app("Beta Example", "Firmware Engineer (Platform A)", "beta:R-60001", status="confirmed", submitted=datetime(2026, 12, 1),
+         created=datetime(2026, 12, 1))
+    b = _app("Beta Example", "Firmware Engineer (Platform B)", "beta:R-60002", status="needs_input", created=datetime(2026, 12, 5))
+    mi = _in("b-conf", "Thank you for applying", datetime(2026, 12, 10, 9), company="Beta Example",
+             sender="Beta Careers <beta@myworkday.example>")
+    facts = mail_cases.MailFacts.from_json(_facts("Beta Example", titles=("Firmware Engineer (Platform B)",)))
+    assert mail_cases.CaseIndex.load().named(mi, facts) == (b, "title")
