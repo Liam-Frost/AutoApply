@@ -31,6 +31,7 @@ import argparse
 import hashlib
 import io
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -119,7 +120,9 @@ def main() -> None:
         app = "AutoApply Test" if a.test else "AutoApply"
         guid = "{5C0A1D52-77E3-4E0B-8B1F-2E9C6A4D7F10}" if a.test else "{B6E0E7A4-3D1C-4C7E-9A52-7F1B5A6D2C31}"
         window(stage, stage / "AutoApplySetup.exe", ver, app, guid, a.test, None)
-        args = [str(iscc), "/Qp", f"/DAppVersion={ver}", f"/DStage={stage}", f"/DOutDir={stage}", "/DOutName=engine", f"/DRepo={ROOT}", f"/DAppName={app}", f"/DAppGuid={guid}"]
+        # (the file version is numbers only: a pre-release, 2.2.1-rc.1, is 2.2.1 there - Inno Setup refused the whole name)
+        file_version = re.match(r"\d+(?:\.\d+){0,3}", ver).group(0)
+        args = [str(iscc), "/Qp", f"/DAppVersion={ver}", f"/DFileVersion={file_version}", f"/DStage={stage}", f"/DOutDir={stage}", "/DOutName=engine", f"/DRepo={ROOT}", f"/DAppName={app}", f"/DAppGuid={guid}"]
         import hashlib
 
         args.extend([f"/DPythonFolder={fetch_python.FOLDER}", f"/DPythonVersion={fetch_python.VERSION}",
