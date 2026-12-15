@@ -119,23 +119,36 @@ def _pattern(href: str) -> str:
     return _sid(prefix + "/" + tail + "?" + "&".join(sorted(k for k, _ in parse_qsl(u.query, keep_blank_values=True))))
 
 
-def pick(found, name, key, employer=None):
+def _names(text: str, title: str) -> bool:
+    """Does a link's own text carry the posting's title (and not only "View job" or "Apply now")?"""
+    def norm(s):
+        return " ".join(s.split()).casefold()
+    return bool(norm(title)) and norm(title) in norm(text)
+
+
+def pick(found, name, key, employer=None, titles=None):
     """The links among ``found`` that are postings: by the rule learned for this page, or by the model.
 
     A learned address shape alone does not make a link a posting - a page's own pages ("life at ...", "benefits")
     often have the same shape. A link is taken by the rule only if it was taken before, or if its address carries a
-    posting's number; the model is asked about the other new links of that shape only, and its answer is remembered."""
+    posting's number; the model is asked about the other new links of that shape only, and its answer is remembered.
+
+    Which links are postings and what a posting is called are learned apart: on a page whose links say "View job",
+    the rule still finds the postings, but a link's text is its title only where the model found that it is.
+    Otherwise a posting keeps the title it is stored under (``titles``: by source id), and a new one is asked about."""
     stats = employer if employer is not None else {}
+    titles = titles or {}
     shapes = [_pattern(a["href"]) for a in found]
     hashes = [_sid(a["href"]) for a in found]
     cache = db.get_setting(key) or {}
     taken, refused = set(cache.get("taken", [])), set(cache.get("refused", []))
+    named = cache.get("named") is True
     reused, unsure = {}, []
     for i, a in enumerate(found):
         if shapes[i] not in cache.get("jobs", []) or hashes[i] in refused:
             continue
-        if hashes[i] in taken or _id_like(a["href"]):
-            reused[i] = dict(n=i, title=a["text"], location=a.get("location", ""))
+        if (hashes[i] in taken or _id_like(a["href"])) and (named or titles.get(hashes[i])):
+            reused[i] = dict(n=i, title=a["text"] if named else titles[hashes[i]], location=a.get("location", ""))
         else:
             unsure.append(i)
     same = bool(cache) and set(shapes) == set(cache["all"])
@@ -158,8 +171,11 @@ def pick(found, name, key, employer=None):
 
     def remember(new_taken, new_refused):
         # (only links still on the page are remembered: the lists stay as long as the page)
-        named = {hashes[i] for i in new_taken if not _id_like(found[i]["href"])}
-        return {"taken": sorted((taken & here) | named), "refused": sorted((refused & here) | {hashes[i] for i in new_refused})}
+        kept = {hashes[i] for i in new_taken if not _id_like(found[i]["href"])}
+        return {"taken": sorted((taken & here) | kept), "refused": sorted((refused & here) | {hashes[i] for i in new_refused}),
+                # (whether the links' own text is the title: as long as every posting the model named says so)
+                "named": cache.get("named", True) is not False and all(_names(found[i]["text"], p["title"])
+                                                                      for i, p in valid.items())}
 
     if same:
         if writable:
@@ -169,6 +185,7 @@ def pick(found, name, key, employer=None):
     positive = {shapes[i] for i in indexes}
     negative = {shape for i, shape in enumerate(shapes) if i not in indexes}
     if positive and not positive & negative and writable:
+        cache = {}      # (a new rule: what the old one learned of titles does not hold for it)
         db.set_setting(key, {"all": sorted(set(shapes)), "jobs": sorted(positive), **remember(indexes, set())})
     return list(valid.values()), "model"
 
@@ -417,8 +434,9 @@ def scan(employer: dict[str, Any], keep: Callable[..., bool] = lambda *a: True) 
     key = "career.rule." + _sid(url)
     employer.update(pages_read=0, selection_calls=0, expansion_calls=0, partial=False, unrecognized=False)
     with db.session() as s:
-        stored = {sid: bool(jd) for sid, jd in s.query(Job.source_id, Job.jd_text).filter(
-            Job.source == "page", Job.tenant == scope)}
+        rows = s.query(Job.source_id, Job.jd_text, Job.title).filter(Job.source == "page", Job.tenant == scope).all()
+    stored = {sid: bool(jd) for sid, jd, _ in rows}
+    titles = {sid: title for sid, _, title in rows if title}
     known = {sid for sid, described in stored.items() if described}
     blocked = []        # requests the page wanted that the read-only browser did not let through
     with public_page(url, blocked=blocked) as page:
@@ -454,7 +472,7 @@ def scan(employer: dict[str, Any], keep: Callable[..., bool] = lambda *a: True) 
             chosen = [(a, a["text"], a["location"]) for a in structured]
             if ordinary:
                 try:
-                    picked, employer["method"] = pick(ordinary, name, rule, employer)
+                    picked, employer["method"] = pick(ordinary, name, rule, employer, titles)
                 except llm.LLMError:
                     if not structured and not empty:
                         raise

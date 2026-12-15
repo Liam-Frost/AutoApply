@@ -347,8 +347,16 @@ def oracle(e, keep, known=frozenset()):
     tenant = host + "/" + site
     seen = set()
     url = _oracle_listing(e["url"])
-    with public_page(url, oracle_site=True) as page:
-        page.goto(url, wait_until="domcontentloaded", timeout=150000)
+    blocked = []        # scripts and data requests that failed or were refused
+    with public_page(url, oracle_site=True, blocked=blocked) as page:
+        response = page.goto(url, wait_until="domcontentloaded", timeout=150000)
+        if response is not None and not response.ok and response.status >= 400:
+            httpx.Response(response.status, request=httpx.Request("GET", url)).raise_for_status()
+
+        def failed():
+            # Only the board's own requests: other sites' files are refused by design, and the board reads without them.
+            return [u for u in blocked if urlsplit(u).netloc == urlsplit(url).netloc]
+
         anchors = page.locator('a[href*="/job/"]')
         empty = page.get_by_text(re.compile(r"^no (?:matching )?(?:jobs|results|positions)\b", re.I))
         anchors.or_(empty).first.wait_for(state="visible", timeout=90000)
@@ -383,7 +391,8 @@ def oracle(e, keep, known=frozenset()):
                 total = re.search(r"Job search results\s+([\d,]+)", body, re.I)
                 expected = int(total[1].replace(",", "")) if total else None
             if not fresh:
-                if not seen and (expected or not empty.first.is_visible()
+                # ("No jobs" shown by a page that could not load its data is no empty list.)
+                if not seen and (expected or failed() or not empty.first.is_visible()
                                  or not re.search(r"(?im)^no (?:matching )?(?:jobs|results|positions)\b", body)):
                     raise ValueError("No verifiable Oracle listing")
                 if seen or links:
@@ -413,7 +422,7 @@ def oracle(e, keep, known=frozenset()):
                 # from a list that stopped loading.
                 e["partial"] = True
                 break
-        if waiting:         # (tiles whose title never rendered)
+        if waiting or failed():     # (tiles whose title never rendered; requests of the list that failed)
             e["partial"] = True
         reads = 0
         broken = False      # the listing could not be restored after a preview: no more previews

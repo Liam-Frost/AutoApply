@@ -770,17 +770,66 @@ def test_upgraded_site_keeps_the_approved_application_workable_and_refreshed(app
     with db.session() as s:
         assert s.get(Job, jid).last_seen == s.get(Job, copy_id).last_seen
         s.get(Job, copy_id).missed_since = now() - timedelta(days=8)
-    # gone from the new board: the absence rule reaches the main record through it
-    for hours in (2, 3):
+    # gone from the new board: its listing - the one still read - is rechecked by the scheduler like any other, and
+    # the absence rule then reaches the main record through it
+    from autoapply.models import Task
+
+    def missing(hours):
         discover.upsert([], source="lever", scope="demo", complete=False, stale_days=5,
                         listing={**source, "_observed_at": now() + timedelta(hours=hours)})
+
+    missing(2)
+    for _ in range(careers_review.RECHECKS + 1):
+        careers_review.schedule_due()
         with db.session() as s:
-            copy = s.get(Job, copy_id)
-            copy.career_evidence = {**copy.career_evidence, "rechecks": careers_review.RECHECKS}
+            for task in s.query(Task).filter_by(kind="career_recheck", status="queued"):
+                assert task.payload["job_id"] == copy_id
+                assert careers_review.execute(task)["status"] == "failed"
+                task.status = "done"      # (what the worker does after the handler)
+    with db.session() as s:
+        copy = s.get(Job, copy_id)
+        assert copy.online and copy.career_evidence["rechecks"] == careers_review.RECHECKS
+    missing(3)
     with db.session() as s:
         assert not s.get(Job, copy_id).online and not s.get(Job, jid).online
         assert s.get(Job, jid).application.status == "approved"
 
+
+
+def test_a_board_found_closed_on_recheck_closes_the_posting_of_the_old_site(app_env, monkeypatch):
+    """After an upgrade the old site's record stays the main one and is no longer read; the board's record checks the
+    posting. A check that finds it closed closes the main record too."""
+    from autoapply import careers_review, employers
+    from autoapply.models import CareerFollow, Task
+
+    entry = employers.add("Demo", "https://demo.test/careers")
+    with db.session() as s:
+        main = Job(source="page", tenant=entry["id"], source_id="p:1", company="Demo", title="Intern", online=1,
+                   status="scored", score=9.0, apply_url="https://jobs.lever.co/demo/1")
+        s.add(main)
+        s.flush()
+        jid = main.id
+        f = s.get(CareerFollow, entry["id"])
+        url = "https://jobs.lever.co/demo"
+        f.sites = [*f.sites, careers._site(url, "verified", employers.detect(url))]
+    source, = careers.sources()
+    row = {"source_id": "demo:1", "title": "Intern", "company": "Demo", "tenant": "demo", "ats": "lever",
+           "apply_url": "https://jobs.lever.co/demo/1"}
+    discover.upsert([row], source="lever", scope="demo", listing=source)
+    assert discover.link_duplicates() == 1
+    with db.session() as s:
+        copy = s.query(Job).filter_by(source="lever").one()
+        copy.missed_since = now() - timedelta(days=8)
+    discover.upsert([], source="lever", scope="demo", complete=False, stale_days=5,
+                    listing={**source, "_observed_at": now() + timedelta(hours=1)})
+    monkeypatch.setattr(careers_review, "check", lambda url: "closed")
+    careers_review.schedule_due()
+    with db.session() as s:
+        task, = s.query(Task).filter_by(kind="career_recheck", status="queued")
+        assert careers_review.execute(task)["status"] == "succeeded"
+    with db.session() as s:
+        assert not s.query(Job).filter_by(source="lever").one().online
+        assert not s.get(Job, jid).online and s.get(Job, jid).status == "offline"
 
 def test_pd_portal_and_employer_listing_merge_when_only_the_term_wording_differs(app_env):
     with db.session() as s:

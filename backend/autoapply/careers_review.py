@@ -196,8 +196,9 @@ def enqueue(jid, revision, request_id):
 def schedule_due(limit=20):
     with db.session() as s:
         latest = dict(s.query(Task.ref, func.max(Task.id)).filter_by(kind="career_recheck").group_by(Task.ref).all())
-        pending = s.query(Job).filter(Job.career_pending == "unavailable", Job.duplicate_of.is_(None)).order_by(
-            Job.missed_since, Job.id)
+        # (A listing of the posting kept as another one's duplicate - a board found when a site was upgraded - is the
+        # one still read: its absence is checked on it, and what it concludes reaches the posting it belongs to.)
+        pending = s.query(Job).filter(Job.career_pending == "unavailable").order_by(Job.missed_since, Job.id)
         due = []
         for j in sorted(pending, key=lambda x: latest.get(f"review:{x.id}", 0)):
             if len(due) >= limit:
@@ -359,4 +360,15 @@ def execute(task):
             return {"status": "failed"}
         for source, state in observations:
             careers.observe(j, source, state, instant)
+        _closed_with(s, j)
         return {"status": "succeeded"}
+
+
+def _closed_with(s, j):
+    """A duplicate found closed closes the posting it belongs to, unless that one's own site is still read (as the
+    absence rule does, discover._absent)."""
+    from . import discover
+
+    main = s.get(Job, j.duplicate_of) if j.duplicate_of else None
+    if main is not None and not j.online and main.online and not discover._still_read(s, main):
+        discover._take_offline(main)

@@ -539,3 +539,54 @@ def test_a_list_whose_data_request_failed_is_not_an_empty_list(served):
     assert employer["partial"]
     answers["/api/jobs"] = (200, {"content-type": "application/json"}, "[]")
     assert list(watch.scan(employer)) == [] and not employer["partial"]
+
+
+def test_a_learned_rule_does_not_take_a_view_job_button_for_the_title(site, monkeypatch):
+    """The cards' links say "View job"; the title is beside them. The rule learned from the model keeps finding the
+    postings, but a known posting keeps its title, and a new one is asked about - never called "View job"."""
+    pages, employer = site
+    named = {"/jobs/101": "Software Engineer Intern", "/jobs/102": "Data Analyst Co-op"}
+    asked = []
+
+    def model(prompt, schema, **kw):
+        lines = prompt.split("Links:\n", 1)[1].splitlines()
+        asked.append(len(lines))
+        return {"postings": [{"n": n, "title": named[line.rsplit("<", 1)[1].rstrip(">")], "location": ""}
+                             for n, line in enumerate(lines) if line.rsplit("<", 1)[1].rstrip(">") in named]}
+
+    monkeypatch.setattr(watch.llm, "json", model)
+
+    def card(path):
+        return f'<li><h3>{named[path]}</h3><a href="{path}">View job</a></li>'
+
+    pages[employer["url"]] = "<ul>" + card("/jobs/101") + "</ul><a href='/about'>About us</a>"
+    for links, calls in [(["/jobs/101"], 1), (["/jobs/101", "/jobs/102"], 1), (["/jobs/101", "/jobs/102"], 0)]:
+        pages[employer["url"]] = "<ul>" + "".join(card(p) for p in links) + "</ul><a href='/about'>About us</a>"
+        rows = list(watch.scan(employer, lambda *_: False))
+        assert [r["title"] for r in rows] == [named[p] for p in links]
+        assert employer["selection_calls"] == calls
+        with watch.db.session() as s:
+            for row in rows:
+                if not s.query(watch.Job).filter_by(source_id=row["source_id"]).count():
+                    s.add(watch.Job(**row))
+    assert asked[1] == 1        # (only the new link was asked about)
+
+
+@pytest.mark.parametrize("failing", ["data", "page", None])
+def test_an_oracle_board_that_could_not_load_its_list_is_not_an_empty_board(served, failing):
+    """The board's page or its own request for the postings gets an error, and the page shows "No jobs found": a read
+    that failed, never a board without postings. With both answered, the same page is an empty board."""
+    import httpx
+    from autoapply.sources import careers_readers
+
+    root, answers = served
+    path = "/hcmUI/CandidateExperience/en/sites/DEMO/jobs"
+    answers[path] = (503 if failing == "page" else 200, {},
+                     '<main id="list">No jobs found</main><script>fetch("/hcmRestApi/jobs").then(r => r.json())</script>')
+    answers["/hcmRestApi/jobs"] = (503 if failing == "data" else 200, {"content-type": "application/json"}, "{}")
+    e = {"name": "Demo", "url": root + path, "ref": {"host": root.split("//")[1], "site": "DEMO"}}
+    if failing:
+        with pytest.raises((ValueError, httpx.HTTPStatusError)):
+            list(careers_readers.oracle(e, lambda *_: False))
+    else:
+        assert list(careers_readers.oracle(e, lambda *_: False)) == [] and not e.get("partial")
