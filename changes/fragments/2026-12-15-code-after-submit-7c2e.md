@@ -3,7 +3,7 @@ id: 2026-12-15-code-after-submit-7c2e
 type: fixed
 scope: applications
 summary:
-  en: "A code a site mails after Submit is entered by the agent, and pressing Continue after the budget ran out gives the application another round"
+  en: "The agent enters a code a site mails after Submit; Continue after the budget ran out gives another round"
   zh: "网站在点提交后发到邮箱的验证码，Agent 会自己取来填入并完成提交；预算用完后点“继续申请”会再给这份申请一轮预算"
   fr: "Un code envoyé par courriel après l’envoi est saisi par l’agent, et Continuer après un budget épuisé donne un nouveau tour à la candidature"
 ---
