@@ -79,6 +79,7 @@ STRONG = {IDENTIFIER, THREAD, THIRD_PARTY, WAITING_FOR}       # reasons that are
 _WEIGHT = {IDENTIFIER: 8.0, THREAD: 6.0, SENDING: 6.0, ADDRESS: 5.0, WAITING_FOR: 5.0, TITLE: 4.0, THIRD_PARTY: 4.0, DOMAIN: 3.0,
            ORGANISATION: 3.0, "employer": 3.0, "made_to": 3.0}
 EMPLOYERS = {"employer", "made_to", ORGANISATION, DOMAIN, ADDRESS}     # reasons that say "this employer's"
+OWN = {IDENTIFIER, THREAD, THIRD_PARTY, WAITING_FOR, TITLE}           # reasons that are one posting's (an application not yet sent counts by these)
 # A run that sends an application is taken to have been sending for at most SENDING_RUN before it recorded the
 # sending; a confirmation may come MAIL_AFTER after that record (delivery), and MAIL_BEFORE before the run's start
 # (the two clocks).
@@ -437,6 +438,7 @@ class AppInfo:
     other_listing: bool
     stage: str
     sending: tuple[tuple[datetime, datetime | None], ...] = ()    # the program's runs that sent it: (start, sent at; None: going on)
+    in_play: bool = False        # sent, or still being prepared or sent (mail._in_play): a mail can be about it
 
 
 @dataclass
@@ -557,6 +559,7 @@ class CaseIndex:
         self.mails: dict[int, list[MailNote]] = defaultdict(list)
         self.own: set[str] = set()
         self.history: dict[int, list[tuple[datetime, str, str]]] = {}     # each application's status changes (at, old, new)
+        self.numbers: dict[str, set[int]] = defaultdict(set)     # a posting's own number (AppInfo.references) -> its applications
 
     # -- building
     @classmethod
@@ -586,7 +589,9 @@ class CaseIndex:
             idx.apps[a.id] = AppInfo(a.id, j.company or "", j.title or "", j.term or "", j.location or "", a.status, reader._was_sent(a),
                                      reader.began_at(a), tuple(sorted(reader.made_to(a))), tuple(reader._numbers(j)),
                                      a.status == "withdrawn" and j.duplicate_of is not None, _stage(a, rounds.get(a.id, [])),
-                                     _sending(a.created_at, events.get(a.id, [])))
+                                     _sending(a.created_at, events.get(a.id, [])), reader._in_play(a))
+            for r in idx.apps[a.id].references:
+                idx.numbers[identifier_key(r)].add(a.id)
             idx.history[a.id] = [(_utc(ev.at), ev.old or "", ev.new or "") for ev in events.get(a.id, []) if ev.at is not None]
         for o in session.query(Outgoing).filter(Outgoing.status == "sent", Outgoing.application_id.isnot(None), Outgoing.thread_id != ""):
             if idx._known(o.sent_at):
@@ -734,11 +739,17 @@ class CaseIndex:
         said = {identifier_key(i.value) for i in (facts.identifiers if facts else [])}
         for (kind, value), apps in self.holders.items():
             if kind == IDENTIFIER and (value in said or (len(value) >= 5 and re.search(r"\d", value) and _occurs(value, text))):
+                # A posting's number is its posting's: another application holds it only because mail placed there
+                # carried it - placed there by mistake, or about the other posting (2026-12-14: two reminders about a
+                # posting still being prepared, put on the employer's other application, made that one "own" the
+                # number, and the posting's own confirmation then went to the applicant as a conflict).
+                owners = self.numbers.get(value)
                 for a in apps:
-                    out[a].append(IDENTIFIER)
-        for a in self.apps.values():
-            if any(_occurs(r.lower(), text) for r in a.references) and IDENTIFIER not in out[a.id]:
-                out[a.id].append(IDENTIFIER)
+                    if not owners or a in owners:
+                        out[a].append(IDENTIFIER)
+        for a in self.numbered(mail, facts):
+            if IDENTIFIER not in out[a]:
+                out[a].append(IDENTIFIER)
         addr = address_of(mail.sender)
         for kind, value in sender_keys(mail.sender, self.own):
             for a in self.holders_of(kind, value):
@@ -768,7 +779,78 @@ class CaseIndex:
             for a in self.apps.values():
                 if EMPLOYERS & set(out.get(a.id, ())) and self.sending_at(a.id, mail.received_at):
                     out[a.id].append(SENDING)
-        return {a: rs for a, rs in out.items() if rs and (self.eligible(a, mail.received_at) or SENDING in rs)}
+        # An application not yet sent (being prepared, or sent and not yet recorded) is one only for what is that
+        # posting's own - its number, its title, its conversation, a party its file names, the run sending it: the
+        # employer's name or address alone stays with the employer's sent applications, as before.
+        return {a: rs for a, rs in out.items() if rs and (self.eligible(a, mail.received_at) or SENDING in rs
+                                                          or (self.open_for(a, mail.received_at) and OWN & set(rs)))}
+
+    def numbered(self, mail: MailInput, facts: MailFacts | None) -> set[int]:
+        """The applications whose posting's own number (AppInfo.references) the mail gives: in its latest message, or
+        among the identifiers it states."""
+        text = mail.text.lower()
+        said = {identifier_key(i.value) for i in (facts.identifiers if facts else [])}
+        return {a.id for a in self.apps.values()
+                if any(identifier_key(r) in said or _occurs(r.lower(), text) for r in a.references)}
+
+    def stated(self, application_id: int, mail: MailInput, facts: MailFacts | None, whole: bool = False) -> bool:
+        """Does the mail state this posting's title as its own (the classification's title, or one of the titles its facts
+        give) - not only have the words somewhere in its text? Only a title with at least two words of its own."""
+        from .mail_identity import role_title
+
+        a = self.apps.get(application_id)
+        if a is None:
+            return False
+        whole_title, base = _title_words(a.title)
+        if not _specific(base):
+            return False
+        said = [t for t in [mail.job_title, *(facts.job_titles if facts else [])] if t]
+        if whole:      # the title with its qualifier, as written
+            return any(role_title(t) == whole_title or _title_words(t)[0] == whole_title for t in said)
+        return any(role_title(t) in (whole_title, base) or _title_words(t)[1] in (whole_title, base) for t in said)
+
+    def open_for(self, application_id: int, received: datetime | None) -> bool:
+        """Can a mail received then be about this application, sent or not (in play, not another listing, begun by then)?"""
+        a = self.apps.get(application_id)
+        if a is None or not (a.in_play or a.sent) or a.other_listing:
+            return False
+        when = _utc(received)
+        return not (when and a.began and a.began > when + timedelta(hours=1))
+
+    def named(self, mail: MailInput, facts: MailFacts | None, reasons: dict[int, list[str]] | None = None) -> tuple[int, str] | None:
+        """The one application the mail itself names - by its posting's own number, by the posting title it states, or
+        both - as (application, "both" | "number" | "title"). None when it names none, or more than one, or its number
+        and its title point at different applications. What earlier mail taught the files (an identifier, an address,
+        a conversation) has no part in this: it is what the mail says."""
+        reasons = self.reasons(mail, facts) if reasons is None else reasons
+        if not (mail.about or (facts and facts.about_application)):
+            return None       # (a job alert names postings too: only mail about an application of the applicant's)
+        possible = set(reasons)
+        numbered = self.numbered(mail, facts) & possible
+        stated = {a for a in possible if self.stated(a, mail, facts) and (EMPLOYERS & set(reasons[a]) or a in numbered)}
+        if numbered and stated:
+            both = numbered & stated
+            if len(both) != 1 or self.contradicted(next(iter(both)), mail, facts):
+                return None
+            return next(iter(both)), "both"
+        found, how = (numbered, "number") if numbered else (stated, "title")
+        if len(found) > 1:
+            # (two postings of one title: the one the program was sending then, else the one that had been sent - an
+            # outcome not about one that had ended already)
+            if mail.category == "rejection":
+                found = {a for a in found if self.status_at(a, mail.received_at) not in ("rejected", "withdrawn")} or found
+            # (the title as the mail writes it, qualifier and all, before which one was being sent: "Firmware Engineer
+            # (Platform B)" is not the applicant's sent "(Platform A)")
+            for narrower in ({a for a in found if self.stated(a, mail, facts, whole=True)}, {a for a in found if SENDING in reasons[a]},
+                             {a for a in found if self.eligible(a, mail.received_at)}):
+                if len(narrower) == 1:
+                    found = narrower
+                    break
+        if len(found) != 1:
+            return None
+        app_id = next(iter(found))
+        # (a title and a number can both be another employer's posting's: the employer the mail names decides)
+        return None if self.contradicted(app_id, mail, facts) else (app_id, how)
 
     def contradicted(self, application_id: int, mail: MailInput, facts: MailFacts | None) -> bool:
         """Does the mail name an employer that is another application's and not this one's (nor a party in its file)?"""
@@ -964,10 +1046,14 @@ class Association:
     evidence: str = ""                         # the model's quote, as it is in the mail
     reason: str = ""                           # WHY_NOT, when application_id is None
     suggested: int | None = None               # the model's choice when it was not taken by itself
+    # Placed by what the mail itself names (CaseIndex.named) against other evidence: what pointed elsewhere and was
+    # outweighed, as "<key>:<application>" ("identifier:12" - a number earlier mail taught application 12's file).
+    outweighed: list[str] = field(default_factory=list)
 
     def to_json(self) -> dict[str, Any]:
         return {"application_id": self.application_id, "how": self.how, "evidence": self.evidence, "reason": self.reason,
-                "suggested": self.suggested, "candidates": [asdict(c) for c in self.candidates]}
+                "suggested": self.suggested, "candidates": [asdict(c) for c in self.candidates],
+                **({"outweighed": list(self.outweighed)} if self.outweighed else {})}
 
 
 DECIDE_SCHEMA = llm.obj({
@@ -1055,6 +1141,21 @@ def associate(mail: MailInput, facts: MailFacts | None = None, *, index: CaseInd
     key = index.decisive(mail, facts, reasons)
     keys = index.keys(mail, facts, reasons)
     cands = index.candidates(mail, facts, reasons, first=old)
+    named = index.named(mail, facts, reasons)
+    if named is not None:
+        # 0. What the mail itself names - its posting's own number, the posting title it states - outweighs what earlier
+        # mail taught the files (an identifier, an address, a domain) and the old matcher's choice by the employer's
+        # name: those point at the employer's other application only because mail went there before (2026-12-14: one
+        # misplaced reminder made the next, right mail a "conflict" card). A number alone does not outweigh a
+        # conversation of another application (a recruiter's reply naming another requisition: the applicant says);
+        # a stated title does (one site's automatic mails share one conversation whichever posting each is about).
+        app_id, by = named
+        thread = keys.get(THREAD) if keys.get(THREAD) is not None else index.thread_application(mail.thread_id)
+        if by != "number" or thread in (None, app_id):
+            outweighed = sorted({f"{k}:{a}" for k, a in keys.items() if a is not None and a != app_id}
+                                | ({f"legacy:{old}"} if old is not None and old != app_id else set()))
+            ordered = [c for c in cands if c.application_id == app_id] + [c for c in cands if c.application_id != app_id]
+            return Association(app_id, "legacy" if old == app_id else (IDENTIFIER if by == "number" else TITLE), ordered, outweighed=outweighed)
     if old is not None:
         ident = keys.get(IDENTIFIER)
         if ident is not None and ident != old and not index.contradicted(ident, mail, facts):

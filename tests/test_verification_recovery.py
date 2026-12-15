@@ -617,6 +617,21 @@ def test_wrong_posting_cannot_settle(scenario):
     assert state()["phase"] == "unknown"
 
 
+def test_a_receipt_naming_the_number_as_the_site_writes_it_settles(scenario):
+    """A real receipt on the site's own home page named the requisition as the site writes it, without the program's
+    prefix; it was filed as an unknown outcome."""
+    from autoapply.agent import run, work
+    ctx, _ = scenario
+    with db.session() as s:
+        job = s.get(Application, ctx["app_id"]).job
+        job.source_id, jid = "acme:R-0000123456", job.id
+    r.remember("running")
+    result = run.Result(outcome="submitted", record={"confirmation": dict(
+        words="Application Received", url="https://example.invalid/home/completed",
+        ties_to_posting="The list shows Job Req R-0000123456 with status Application Received")})
+    assert work.settle(ctx["app_id"], jid, "", "", "send", result, work.folder_of(ctx["app_id"]))["status"] == "submitted"
+
+
 def test_native_exposure_after_click(scenario, monkeypatch):
     from autoapply.agent import verification, native_handoff, work
     from autoapply import remote
@@ -801,3 +816,18 @@ def test_a_recovery_run_that_fails_on_its_way_is_tried_again(scenario, monkeypat
     with db.session() as s:
         again = s.query(Task).filter_by(kind="apply", status="queued").one()
         assert again.id != tid and again.payload["_recovery"] == state()["generation"] and again.due_at is not None
+
+
+def test_a_receipt_naming_a_longer_number_does_not_settle(scenario):
+    """Another posting on the same site whose number begins with this one's is not this posting."""
+    from autoapply.agent import run, work
+    ctx, _ = scenario
+    with db.session() as s:
+        job = s.get(Application, ctx["app_id"]).job
+        job.source_id, jid = "acme:R-0000123456", job.id
+    r.remember("running")
+    result = run.Result(outcome="submitted", record={"confirmation": dict(
+        words="Application Received", url="https://example.invalid/home/completed",
+        ties_to_posting="The list shows Job Req R-00001234567 with status Application Received")})
+    work.settle(ctx["app_id"], jid, "", "", "send", result, work.folder_of(ctx["app_id"]))
+    assert state()["phase"] == "unknown"

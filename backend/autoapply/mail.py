@@ -194,6 +194,16 @@ def watch_for_confirmation(application_id: int) -> int:
     looks were queued."""
     from . import tasks
 
+    # The mail that came before it was recorded as sent (its confirmation, seconds after the press) is placed again now
+    # - by itself, without reading the mailbox (place_again): a "which application is this?" card for it otherwise
+    # waited for the next mail to arrive. Only when there is such mail: a card open, or a confirmation already on it.
+    from .models import Todo
+
+    with db.session() as s:
+        waiting = s.query(Todo.id).filter_by(kind="mail_unmatched", status="open").first() is not None or \
+            s.query(MailEvent.id).filter_by(application_id=application_id, category="confirmation").first() is not None
+    if waiting:
+        tasks.enqueue("mail", ref="place", payload={"place": True}, priority=40)
     if watches_new_mail():
         return 0
     n = 0
@@ -892,13 +902,13 @@ def _norm(s: str) -> str:
 
 
 def candidates(company: str) -> list[int]:
-    """The applications an e-mail from this employer can be about: those at the employer that were sent (an e-mail about
-    an application is not about one that is still a draft), the latest first. (Who writes for an employer - a parent
-    company's testing centre, a background-check company - is in the applications' case files: mail_cases.)"""
+    """The applications an e-mail from this employer can be about: those at the employer that were sent or are being
+    prepared or sent now (_in_play), the latest first. (Who writes for an employer - a parent company's testing centre,
+    a background-check company - is in the applications' case files: mail_cases.)"""
     company = employer_said(company)
     with db.session() as s:
         rows = [(a.submitted_at or a.created_at, a.id) for a in s.query(Application).join(Job).all()
-                if _was_sent(a) and _same_company(company, a.job.company)]
+                if _in_play(a) and _same_company(company, a.job.company)]
     return [i for _, i in sorted(rows, reverse=True)]
 
 
@@ -944,9 +954,13 @@ def _characterise_stored(s: Any, me: MailEvent, application_id: int) -> bool:
     return False
 
 
-def link(message_id: str, application_ids: list[int], *, by: str = "user") -> int:
+def link(message_id: str, application_ids: list[int], *, by: str = "user", placement: dict[str, Any] | None = None,
+         moving: bool = False) -> int:
     """This e-mail is about these applications (said by the applicant on the card, or found on the employer's site).
-    Each gets what the e-mail says - the same as if the e-mail had named it. Returns how many changed state."""
+    Each gets what the e-mail says - the same as if the e-mail had named it. Returns how many changed state.
+
+    ``placement``: how the program decided it (mail_cases.Association.to_json), recorded with the mail. ``moving``: the
+    program moves a mail it placed itself to the application the mail names (move_misplaced)."""
     changed, tell, effects = 0, [], []
     with db.session() as s:      # the link and what follows from it: together, or not at all
         s.execute(text("BEGIN IMMEDIATE"))
@@ -955,9 +969,11 @@ def link(message_id: str, application_ids: list[int], *, by: str = "user") -> in
             return 0
         if by != "user" and me.linked_by == "user":
             return 0        # the applicant has said which application this is about: nothing the program finds later changes that
-        if by in {"match", "thread"} and me.application_id is not None:
+        if by in {"match", "thread"} and me.application_id is not None and not moving:
             return 0        # another pass has already placed this mail
         primary_id = int(application_ids[0])
+        if moving and me.application_id == primary_id:
+            return 0
         if mail_outcomes.is_result(me):
             prior = me.recruitment_signal or {}
             if prior.get("disposition") == "ignored":
@@ -978,7 +994,10 @@ def link(message_id: str, application_ids: list[int], *, by: str = "user") -> in
             # (moved from another application: what it taught that file is taken back - and, said by the applicant,
             # its address is not that application's)
             mail_cases.forget_mail(s, me, me.application_id, by_user=(by == "user"))
+            _not_evidence_of(s.get(Application, me.application_id), message_id)
         me.application_id, me.linked_by = primary_id, by
+        if placement is not None:
+            me.placement = placement
         # What it is for the application it is now on, read as track reads a mail it places (step 3), before anything
         # follows from it: a third party's "Received!" left unplaced kept the first reading - an application confirmation -
         # and would otherwise confirm the application and leave the step it completes open.
@@ -1029,6 +1048,16 @@ def link(message_id: str, application_ids: list[int], *, by: str = "user") -> in
             if match_stored(entry, thread_application=primary_id) == primary_id:
                 changed += link(entry.message_id, application_ids, by="thread")
     return changed
+
+
+def _not_evidence_of(application: Application | None, message_id: str) -> None:
+    """A mail taken off an application is no longer what shows it was sent (as applications.unlink_mail does)."""
+    ev = dict((application.evidence or {}) if application is not None else {})
+    if application is None or not (message_id in (ev.get("mail_ids") or []) or ev.get("mail_id") == message_id):
+        return
+    ids = [x for x in (ev.get("mail_ids") or []) if x != message_id]
+    ev["mail_ids"], ev["mail_id"] = ids, (ids[-1] if ids else "")
+    application.evidence = ev
 
 
 def pending_recruitment_signals(application_id: int) -> list[dict[str, Any]]:
@@ -1239,8 +1268,10 @@ def _numbers(job: Job) -> list[str]:
 
 
 def rematch_unplaced() -> int:
-    """The mails on a "which application is this?" card, placed again by what they say (at start: a card from before the
-    program could place a mail by its posting's number or title)."""
+    """The mails on a "which application is this?" card, placed again by what they say - model-free, cheap enough for
+    every mail check (place_again). At start: a card from before the program could place a mail by its posting's number
+    or title; after a check or a status change: a mail that came before its application was a candidate (a
+    confirmation read while the run that sent it had not reported yet)."""
     from .models import Todo
 
     with db.session() as s:
@@ -1253,9 +1284,11 @@ def rematch_unplaced() -> int:
         mid, received = entry.message_id, entry.received_at
         # (as a mail is placed when it arrives - the old matcher first, then a key only one file holds - without the model)
         mi, facts = mail_cases.MailInput.from_event(entry), mail_cases.MailFacts.from_json(entry.facts)
-        app_id = mail_cases.associate(mi, facts, index=index, model=None).application_id
+        assoc = mail_cases.associate(mi, facts, index=index, model=None)
+        app_id = assoc.application_id
         if app_id is None:
             continue
+        placement = {**assoc.to_json(), "again": True}       # (how it was placed, recorded as when a mail is placed on arrival)
         with db.session() as s:
             s.execute(text("BEGIN IMMEDIATE"))
             me = s.query(MailEvent).filter_by(message_id=mid).first()
@@ -1265,15 +1298,83 @@ def rematch_unplaced() -> int:
             newer = not me.recruitment_signal and me.event == "cancelled" and received is not None and s.query(MailEvent).filter(
                 MailEvent.application_id == app_id, MailEvent.message_id != mid, MailEvent.received_at > received).count() > 0
             if newer:
-                me.application_id, me.linked_by = app_id, "match"
+                me.application_id, me.linked_by, me.placement = app_id, "match", placement
                 mail_cases.record_placed(s, me, app_id)
         if newer:
             notify.close_todos("mail_unmatched", f"mail:{mid}")
         else:
-            link(mid, [app_id], by="match")
+            link(mid, [app_id], by="match", placement=placement)
         index.add_mail(app_id, mi, facts)
         placed += 1
     return placed
+
+
+MOVE_DAYS = 60      # how far back move_misplaced looks: the mails of the applications still in play
+
+
+def move_misplaced(days: int = MOVE_DAYS) -> int:
+    """Mails the program placed (never one the applicant or the employer's site placed) whose own posting title or
+    posting number names another application, and not the one they are on: moved to that one, with how it was decided
+    recorded (placement.moved_from). A mail placed wrong teaches the wrong file its identifiers and its conversation,
+    and every later mail of that posting is then read against them (2026-12-14: two "complete your application"
+    reminders about a posting still being prepared went on the employer's other application; the posting's own
+    confirmation then became a conflict card). Not a mail whose recruitment signal already made a round of its
+    application (that is the applicant's to move: the round would stay behind). Returns how many were moved."""
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).replace(tzinfo=None)
+    with db.session() as s:
+        rows = [(m.message_id, m.application_id, mail_cases.MailInput.from_event(m), mail_cases.MailFacts.from_json(m.facts), dict(m.placement or {}))
+                for m in s.query(MailEvent).filter(MailEvent.application_id.isnot(None), MailEvent.linked_by.notin_(("user", "site")),
+                                                   MailEvent.received_at >= since).order_by(MailEvent.received_at, MailEvent.id)
+                if m.round_id is None and (m.recruitment_signal or {}).get("disposition") != "applied"]
+    rows = [r for r in rows if r[2].job_title or (r[3] is not None and (r[3].job_titles or r[3].identifiers))]
+    if not rows:
+        return 0
+    index = mail_cases.CaseIndex.load()
+    moved = 0
+    for mid, on, mi, facts, placement in rows:
+        named = index.named(mi, facts)
+        if named is None or named[0] == on:
+            continue
+        to, by = named
+        # (a number alone does not outweigh the conversation of the application the mail is on - as on arrival)
+        if by == "number" and index.thread_application(mi.thread_id) not in (None, to):
+            continue
+        placement = {**placement, "application_id": to, "how": mail_cases.IDENTIFIER if by == "number" else mail_cases.TITLE,
+                     "reason": "", "moved_from": on, "outweighed": sorted(set(placement.get("outweighed") or []) | {f"placed:{on}"})}
+        link(mid, [to], by="match", placement=placement, moving=True)
+        with db.session() as s:
+            if (s.query(MailEvent.application_id).filter_by(message_id=mid).scalar()) == to:
+                moved += 1
+                index.add_mail(to, mi, facts)
+                _drop_followups(on, mid)
+                log.info("a mail placed on application %s names application %s: moved", on, to)
+    return moved
+
+
+def _drop_followups(application_id: int, message_id: str) -> None:
+    """A mail moved off an application takes with it what it asked for there: its follow-up on the application it
+    left is closed (the one it names gets its own when the mail is read there), not left to remind about the wrong file."""
+    from . import reminders
+    from .models import Todo
+
+    with db.session() as s:
+        for t in s.query(Todo).filter(Todo.kind == reminders.KIND, Todo.status == "open", Todo.ref.like(f"followup:{application_id}:%")):
+            if (t.payload or {}).get("message_id") == message_id:
+                reminders._close_item(t, cancelled=True)
+
+
+def place_again() -> dict[str, int]:
+    """After each mail check, and when an application goes out (watch_for_confirmation): the mails still waiting on a
+    "which application is this?" card placed again, mails placed wrong moved to the application they name, and
+    confirmations on applications since recorded as sent counted (reconcile) - the situation changed, the mail did not.
+    No model, no mailbox: cheap. A failure here is logged and stops nothing."""
+    out = {"placed_again": 0, "moved": 0, "settled": 0}
+    for key, step in (("placed_again", rematch_unplaced), ("moved", move_misplaced), ("settled", reconcile)):
+        try:
+            out[key] = step()
+        except Exception:  # noqa: BLE001 - the mail check that called this has done its own work
+            log.exception("could not place the mail again (%s)", key)
+    return out
 
 
 def ask_which(message_id: str, subject: str, category: str, event: str, summary: str, *, push: bool = True) -> None:
@@ -1311,6 +1412,15 @@ _MAIL_WORDS = {"application", "applications", "assessment", "candidate", "career
 
 def _was_sent(application: Application) -> bool:
     return application.submitted_at is not None or RANK.get(application.status, 0) >= 1 or application.status == UNKNOWN
+
+
+def _in_play(application: Application) -> bool:
+    """Can a mail be about this application at all: sent, or still being prepared or sent (not withdrawn, not put away).
+    A mail about one can come before the program records it as sent - the employer's confirmation seconds after the
+    press, while the run has not reported yet; a "complete your application" reminder while it is being prepared
+    (2026-12-14: both were put on, or offered as, the employer's other, older application, the right one not even
+    among the choices)."""
+    return _was_sent(application) or (application.status in PREPARING and application.archived_at is None)
 
 
 def began_at(application: Application) -> datetime | None:
