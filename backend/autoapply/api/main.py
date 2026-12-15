@@ -1354,11 +1354,15 @@ def not_submitted(application_id: int, body: dict[str, Any] = Body(default={})) 
         delivery_review.writer(s)
         a = _404(s.get(Application, application_id))
         from .. import verification_recovery
-        if verification_recovery.view(s, a):
+        shown = verification_recovery.view(s, a)
+        if shown and shown["phase"] != "unknown":
             raise HTTPException(409, T("server.recovery.stale"))
         if a.status != UNKNOWN:
             raise _already_sent(a) if a.status in SENT else HTTPException(409, T("server.api.main.thisApplicationIsNot"))
         deadline = a.job.deadline
+        if shown:      # (a recovery that only looked for a receipt: the applicant's word settles what it was looking for -
+            verification_recovery.clear(s, a)      # before, it refused it, and "it was not sent" could not be said)
+            s.flush()
         delivery_review.resolve_unknown(s, application_id, seen=body or {})
         lifecycle.move(a, "approved" if any(d.review_status == "approved" for d in a.drafts) else "recon", source="user", not_sent=True, note=T("server.api.main.youConfirmedThatThe"))
         from ..agent import work

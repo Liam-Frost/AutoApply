@@ -1477,3 +1477,27 @@ def test_a_code_the_site_mails_after_the_press_is_typed_in_and_confirmed_once(ap
     with pytest.raises((RuntimeError, ValueError)):
         tools["type"]()
     assert done == ["click", "mail", "type", "type", "click"]
+
+
+def test_the_applicant_can_say_it_was_not_sent_while_only_a_receipt_is_looked_for(app_env):
+    """An outcome not known is watched for a receipt ("only checks the receipt, never sends again"); the applicant,
+    who knows it did not go out, said so and was refused (the page was "out of date"). Their word settles it."""
+    from fastapi.testclient import TestClient
+    from autoapply import verification_recovery
+    from autoapply.api.main import app
+    from autoapply.models import VerificationRecovery
+
+    aid = _app()
+    review.start_web(aid, _record(aid))
+    review.recover_attempts()
+    with db.session() as s:
+        s.add(VerificationRecovery(application_id=aid, generation=1, phase="unknown", state={"snapshot": {}}))
+    client = TestClient(app)
+    url = f"/api/applications/{aid}"
+    shown = client.get(url).json()
+    assert shown["recovery"]["phase"] == "unknown"
+    response = client.post(url + "/not-submitted", json={**shown["seen"], "request_id": "said-not-sent", "not_submitted": True})
+    assert response.status_code == 200 and response.json()["task_id"], response.text
+    with db.session() as s:
+        assert s.get(Application, aid).status == "approved" and s.get(VerificationRecovery, aid) is None
+        assert verification_recovery.view(s, s.get(Application, aid)) is None
