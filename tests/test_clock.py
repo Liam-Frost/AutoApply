@@ -169,7 +169,8 @@ def test_an_update_already_running_is_not_offered_again(app_env, monkeypatch):
     updates.after_start()
     assert updates.state().get("staged") == "" and updates.state().get("status") == "idle"
     # a newer one that is prepared is still offered
-    newer = ".".join(str(int(p) + (1 if i == 0 else 0)) for i, p in enumerate(cur.split(".")[:3]))
+    major = int(cur.split(".")[0])      # (a pre-release, 2.2.1-rc.1, has more than numbers after its first dot)
+    newer = f"{major + 1}.0.0"
     (config.DATA / "releases" / newer / "frontend" / "dist").mkdir(parents=True)
     db.set_setting(updates.STATE, {"latest": newer, "staged": newer, "status": "ready"})
     assert updates.status()["staged"] == newer and updates.status()["status"] == "ready"
