@@ -5434,5 +5434,6 @@
   "application.do.follow": "Action in an application's menu: adds the posting's employer to the followed employers, so its new postings are looked for.",
   "application.followed": "Confirmation after following; {p0} is the employer's name.",
   "postings.do.follow": "Action in a posting's menu: adds its employer to the followed employers.",
-  "postings.addFollow": "Checkbox in the form that adds a posting by its link: follow the posting's employer as well."
+  "postings.addFollow": "Checkbox in the form that adds a posting by its link: follow the posting's employer as well.",
+  "application.followedAlready": "Greyed-out menu entry in place of \"Follow this employer\" when the employer is already followed; {p0} is the employer's name."
 }

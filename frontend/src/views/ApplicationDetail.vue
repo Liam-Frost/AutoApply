@@ -153,7 +153,9 @@ const ACTIONS = {
     run: () => act(() => api.post('/applications/bulk', { action: a.value.archived ? 'unarchive' : 'archive', ids: [a.value.id] }), a.value.archived ? T('application.unarchived') : T('application.archivedOk')) },
   open_job: { label: () => T('application.do.openJob'), when: () => true, run: () => router.push({ path: '/jobs', query: { open: a.value.job_id } }) },
   // (an employer met through this posting: its other postings are looked for from now on)
-  follow: { label: () => T('application.do.follow'), when: () => !a.value.employer_followed, run: () => act(() => api.post(`/jobs/${a.value.job_id}/follow-employer`), T('application.followed', { p0: a.value.company })) },
+  // (already followed: said in its place, grey, so that a missing button is not taken for a missing feature)
+  follow: { label: () => (a.value.employer_followed ? T('application.followedAlready', { p0: a.value.company }) : T('application.do.follow')),
+    when: () => true, disabled: () => !!a.value.employer_followed, run: () => act(() => api.post(`/jobs/${a.value.job_id}/follow-employer`), T('application.followed', { p0: a.value.company })) },
 }
 // what matters now, by where it stands: at most three, the first one the main one
 const mainKeys = computed(() => {

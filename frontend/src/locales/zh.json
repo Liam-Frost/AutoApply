@@ -3210,7 +3210,8 @@
     },
     "materialsDraft": "申请记录中的材料",
     "openTimeline": "查看完整时间线",
-    "followed": "已关注 {p0}，之后会留意它的新岗位"
+    "followed": "已关注 {p0}，之后会留意它的新岗位",
+    "followedAlready": "已关注 {p0}"
   },
   "applications": {
     "title": "申请",

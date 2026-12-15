@@ -309,7 +309,8 @@ function menuOf(j, inDrawer = false) {
     j.status !== 'skipped' ? { id: 'skip', label: T('postings.do.skip'), icon: 'x', disabled: isSent(j) } : { id: 'restore', label: T('postings.do.restore'), icon: 'back' },
     { id: 'score', label: T('postings.do.score'), icon: 'refresh', disabled: !j.has_jd, hint: j.has_jd ? '' : T('postings.noJdToScore') },
     { id: 'edit', label: T('postings.do.edit'), icon: 'edit' },
-    ...(j.followed === false ? [{ id: 'follow', label: T('postings.do.follow'), icon: 'plus' }] : []),      // (known only in the drawer)
+    // (known only in the drawer; already followed: said in its place, grey)
+    ...(typeof j.followed === 'boolean' ? [{ id: 'follow', label: j.followed ? T('application.followedAlready', { p0: j.company }) : T('postings.do.follow'), icon: j.followed ? 'check' : 'plus', disabled: j.followed }] : []),
     j.archived ? { id: 'unarchive', label: T('postings.do.unarchive'), icon: 'inbox' } : { id: 'archive', label: T('postings.do.archive'), icon: 'inbox', hint: T('postings.archiveHow') },
     ...(deletable ? [{ divider: true }, { id: 'delete', label: T('postings.do.delete'), icon: 'trash', danger: true }] : []),
   ]

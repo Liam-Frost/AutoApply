@@ -3210,7 +3210,8 @@
     },
     "materialsDraft": "Documents du dossier de candidature",
     "openTimeline": "Voir toute la chronologie",
-    "followed": "{p0} est suivi : ses nouvelles offres seront recherchées"
+    "followed": "{p0} est suivi : ses nouvelles offres seront recherchées",
+    "followedAlready": "{p0} est suivi"
   },
   "applications": {
     "title": "Candidatures",

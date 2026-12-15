@@ -3210,7 +3210,8 @@
     },
     "materialsDraft": "Materials from the application record",
     "openTimeline": "View full timeline",
-    "followed": "Following {p0}: its new postings will be looked for"
+    "followed": "Following {p0}: its new postings will be looked for",
+    "followedAlready": "Following {p0}"
   },
   "applications": {
     "title": "Applications",
