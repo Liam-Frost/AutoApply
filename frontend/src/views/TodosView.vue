@@ -245,6 +245,12 @@ const resumeNow = (t) => act(() => api.post(`/todos/${t.id}/done`, {}), T('todos
 // (a card that work is waiting for is not closed by "not now": the server puts it off until tomorrow, and says so)
 const dismiss = (t) => act(async () => { const r = await api.post(`/todos/${t.id}/done`, { status: 'dismissed', resume: false }); if (r && r.snoozed_until) toast(T('todos.anApplicationIsWaiting')) }, T('todos.allRight'))
 // "not applying after all" on a card about an application that did not get done: the posting is marked so, and the application put away
+// Not applying after all, from a card about an application that has not gone out: the application is withdrawn and its
+// posting marked "not applying" (as on the application's page). Before, a card asking for a file offered only "dismiss",
+// which hid the card and left the application waiting.
+const OUT = ['submitted', 'confirmed', 'assessment', 'interview', 'offer', 'rejected', 'submit_unknown', 'withdrawn']
+const notOut = (t) => !!(t.application && !OUT.includes(t.application.status))
+const withdrawApp = (t) => act(async () => { await api.post(`/applications/${t.application.id}/withdraw`); await api.post(`/todos/${t.id}/done`, { status: 'dismissed', resume: false }).catch(() => {}) }, T('todos.markedAsNotApplying'))
 const notApplying = (t) => act(async () => { await api.patch(`/jobs/${t.job.id}`, { status: 'skipped' }); await api.post(`/todos/${t.id}/done`, { status: 'dismissed', resume: false }).catch(() => {}) }, T('todos.markedAsNotApplying'))
 // What a card about an application offers follows from where the application stands, not from the card.
 // Submit was pressed and the outcome is not known: filling it in again would be a second application if the first went through.
@@ -393,6 +399,7 @@ function acts(t) {
   } else {
     main = goOn(() => done(t)); beside = page; menu = [...draft, away]
   }
+  if (notOut(t) && !menu.some((a) => a.label === T('todos.skipThisOne'))) menu = [...menu, A(T('todos.skipThisOne'), 'x', { go: () => withdrawApp(t) })]
   return { shown: [...(main ? [{ ...main, primary: true }] : []), ...beside], menu, ...more }
 }
 // (data.js: what is shown is being read, could not be read, or was read earlier - the page says which)

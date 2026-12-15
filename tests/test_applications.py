@@ -473,3 +473,36 @@ def test_what_is_still_to_come_is_next_before_what_was_earlier_today(world):
         s.add(Todo(kind="followup", ref=f"followup:{world['talks']}:oa", title="Hooli - assessment", due_at=tomorrow, payload={"application_id": world["talks"], "category": "assessment"}))
     row = next(r for r in applications.listing() if r["id"] == world["talks"])
     assert (row["next_date"]["kind"], row["next_date"]["start"]) == ("assessment", tomorrow.isoformat(timespec="minutes"))
+
+
+def test_a_posting_gone_from_its_listing_takes_the_cards_of_its_unsent_application(app_env):
+    """A card asked for a file for a posting the portal no longer listed. The posting going offline puts it away; an
+    application whose outcome is not known keeps its card."""
+    from autoapply import db, discover, notify
+    from autoapply.models import UNKNOWN, Application, Job, Todo
+
+    rows = [{"source_id": n, "company": c, "title": "Developer", "deadline": "2027-01-10", "apply_url": f"https://x.test/{n}"}
+            for n, c in (("1", "Acme"), ("2", "Initech"), ("3", "Hooli"))]
+    discover.upsert(rows, source="pdportal")
+    with db.session() as s:
+        ids = {}
+        for j in s.query(Job):
+            a = Application(job_id=j.id, status=UNKNOWN if j.company == "Initech" else "needs_input")
+            s.add(a)
+            s.flush()
+            ids[j.company] = a.id
+    for aid in ids.values():
+        notify.add_todo("answer", "A file is needed", ref=f"application:{aid}", payload={"application_id": aid})
+    notify.add_todo("login", "Go on with it", ref=f"application:{ids['Acme']}:resume", payload={"application_id": ids["Acme"]})
+    notify.add_todo("mail_out", "A mail to send", ref="mail:99", payload={"application_id": ids["Acme"], "outgoing_id": 99})
+    discover.upsert(rows[2:], source="pdportal")      # Acme and Initech are no longer listed
+    with db.session() as s:
+        open_ = {t.ref for t in s.query(Todo).filter_by(status="open")}
+    assert open_ == {f"application:{ids['Initech']}", f"application:{ids['Hooli']}"}
+    from datetime import timedelta
+
+    from autoapply import chain
+    from autoapply.models import now
+    with db.session() as s:      # (not "in the middle of being changed": the upkeep looks at it)
+        s.get(Application, ids["Acme"]).updated_at = now() - timedelta(hours=1)
+    assert not [x for x in chain.look() if x["application_id"] == ids["Acme"]]      # ... and the upkeep does not bring them back
