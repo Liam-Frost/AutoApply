@@ -682,7 +682,7 @@ def test_card_and_detail_share_recovery(scenario):
     from autoapply.api.main import list_todos, get_application, recovery_action
     from fastapi import HTTPException
     ctx, _ = scenario
-    r.remember("network")
+    r.remember("cooldown", 3600)
     card = next(t for t in list_todos() if t.get("recovery"))
     data = get_application(ctx["app_id"])["recovery"]
     assert data == card["recovery"]
@@ -953,6 +953,7 @@ def test_maintenance_after_verification_resumes_without_contact_or_failed_card(s
 
 
 def test_scheduled_outage_respects_retry_after_and_explicit_pause(scenario):
+    from autoapply.models import Todo
     from types import SimpleNamespace
 
     ctx, clock = scenario
@@ -960,7 +961,10 @@ def test_scheduled_outage_respects_retry_after_and_explicit_pause(scenario):
     assert r.navigation(ctx, SimpleNamespace(status=503, headers={"Retry-After": "7200"}),
                         SimpleNamespace(evaluate=lambda *_: "Service unavailable"))
     assert r.finish()["status"] == "network"
+    assert not ctx.get("alert")
     with db.session() as s:
+        assert s.get(r.Application, ctx["app_id"]).status == "recon"
+        assert not s.query(Todo).filter_by(ref=f"recovery:{ctx['app_id']}", status="open").count()
         tid = s.query(Task).filter_by(kind="apply", status="queued").one().id
     tasks.first(tid)
     assert state()["due"] == (clock[0] + timedelta(hours=2)).isoformat()

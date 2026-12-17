@@ -205,7 +205,7 @@ def transition(s, app, row, phase, delay=0, *, approved_draft=None, **fields):
             if approved_draft is not None:
                 payload["approved_draft"] = approved_draft
         s.add(Task(kind="apply", ref=ref, payload=payload, due_at=due, priority=30))
-    if phase == "network" and row.state.get("maintenance"):
+    if phase == "network":
         # No user action is needed. The application detail shows the scheduled check.
         lifecycle.move(app, "recon", source="resume")
         return
@@ -433,7 +433,7 @@ def remember(phase, delay=0, *, attempt_id=None, **fields):
                    pinned=ctx.get("pinned", False), backend=ctx.get("backend"), **fields)
         ctx["generation"] = row.generation
         ctx["phase"] = row.phase
-        if row.phase not in ("idle", "running", "handoff") and not (row.phase == "network" and row.state.get("maintenance")):
+        if row.phase not in ("idle", "running", "handoff", "network"):
             ctx["alert"] = row.phase
             ctx["alert_message"] = message(row)
     return True
