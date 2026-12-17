@@ -986,6 +986,7 @@ def test_previous_handoff_allows_an_ordinary_browser_change(scenario, tmp_path, 
     assert not ctx.get("handoff")
 
 
+@isolated_verification_page
 def test_maintenance_page_excludes_working_forms_and_job_descriptions(app_env):
     from autoapply import browser
     from autoapply.agent import verification
