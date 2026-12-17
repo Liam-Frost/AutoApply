@@ -4,7 +4,7 @@ title: 网页投递自主判断
 phase: reviewing
 updated: 2026-12-18
 executor: Codex
-prs: []
+prs: [219]
 touchpoints_added: 0
 touchpoints_removed: 1
 ---
@@ -24,3 +24,5 @@ touchpoints_removed: 1
 最终版已在本机激活并核对调度器返回 200。隔离全量 uv run pytest -q --tb=short 通过 2049 项、跳过 3 项，片段校验 212 项零错误零警告，git diff --check 通过。十笔授权申请均已实际恢复，其中七笔有提交凭证，另三笔在真人验证超时或网站限访后等待自动恢复。后续核对雇主站点恢复情况。没有将等待中的任务记为已投递。仅限本机，未推送。
 
 负责人要求先提交并开 PR，已确认将招聘来源迭代的十五条历史决策标为已审阅。本轮初审由同一模型家族的两个独立会话完成，意见见 preliminary-review.md。尚未完成跨模型正式审查，保留 reviewing 阶段，草稿 PR 不可合并。合同触点和验收格式已经负责人批准修正。宪章条款与本轮合同分别获得负责人批准。
+
+已从远端 master 独立开出草稿 [PR #219](https://github.com/Liam-Frost/AutoApply/pull/219)。代码、测试、宪章、ADR、初审全文和历史审阅标记均已提交。合并前仍需处理初审问题并完成跨模型审查。
