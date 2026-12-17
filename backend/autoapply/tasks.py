@@ -21,7 +21,7 @@ from typing import Any, Callable
 from apscheduler.schedulers.background import BackgroundScheduler
 from sqlalchemy import text
 
-from . import db, llm, metering, notify
+from . import config, db, llm, metering, notify
 from .errors import NeedsHuman, unreachable
 from .models import Run, Setting, Task, TaskExecution, now
 
@@ -194,6 +194,8 @@ KEPT: dict[int, threading.Event] = {}
 def _claim(lane: str = "", *, only_by_hand: bool = False) -> Task | None:
     with _claiming, db.session() as s:
         s.execute(text("BEGIN IMMEDIATE"))
+        if (config.DATA / "run/update-drain").is_file():
+            return None
         draining = s.get(Setting, "schedule.draining")
         if draining and draining.value == "true":
             return None
@@ -846,6 +848,9 @@ def _schedule_jobs() -> None:
             log.exception("reminders failed")
 
     _sched.add_job(upkeep, "interval", minutes=10, id="upkeep", replace_existing=True, next_run_time=datetime.now() + timedelta(seconds=90))
+    from . import updates
+
+    _sched.add_job(updates.switch_ready, "cron", second="0,30", id="update-window", replace_existing=True)
 
     def alarm_tick() -> None:      # the calendar's reminders: "30 minutes before" has to be on time (alarms.py)
         try:

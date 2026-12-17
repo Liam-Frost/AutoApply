@@ -233,7 +233,7 @@ class Server:
             onboarding_runtime.check_home(release, selected)
         if release == config.ROOT and not selected:
             return Path(sys.executable)
-        runtime = release / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        runtime = onboarding_runtime.environment_dir(release) / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         if not runtime.is_file():
             raise FileNotFoundError(f"Release runtime missing: {runtime}")
         return runtime
@@ -241,7 +241,8 @@ class Server:
     @staticmethod
     def _environment(release: Path) -> dict[str, str]:
         return {**os.environ, "AUTOAPPLY_ROOT": str(release), "AUTOAPPLY_DATA": str(config.DATA.resolve()),
-                "AUTOAPPLY_KNOWLEDGE": str(config.KNOWLEDGE.resolve()), "PYTHONPATH": str(release / "backend")}
+                "AUTOAPPLY_KNOWLEDGE": str(config.KNOWLEDGE.resolve()), "PYTHONPATH": str(release / "backend"),
+                "AUTOAPPLY_LAUNCHER_PROTOCOL": "2"}
 
     def staged_release(self, marker_name: str = "next-release") -> Path | None:
         marker = config.DATA / "run" / marker_name
@@ -462,10 +463,16 @@ class Launcher:
         changed_drain = False
         replaced = False
         candidate = None
+        requested = ""
         try:
+            marker = config.DATA / "run/next-release"
+            if marker.is_file():
+                requested = marker.read_text(encoding="utf-8").strip()
             candidate = self.server.staged_release()
             if candidate is not None:
                 self.server.preflight(candidate)
+                (config.DATA / "run").mkdir(exist_ok=True)
+                (config.DATA / "run/update-drain").touch()
             if (candidate is not None and self.server.owned and getattr(self.server, "worker", "")
                     and self.server.get("/api/queue").get("release", {}).get("rolling_protocol") == 1):
                 self._rolling_restart(candidate)
@@ -506,7 +513,12 @@ class Launcher:
             if replaced and candidate is not None and candidate != self.release:
                 self.server.stop()
                 self.server.start(self.release, standby=previous_drain)
+            if requested:
+                from . import updates
+
+                updates.failed_switch(requested)
         finally:
+            (config.DATA / "run/update-drain").unlink(missing_ok=True)
             db.set_setting("runtime.upgrade_requested", False)
             if changed_drain and not replaced:
                 tasks.set_draining(False)
@@ -667,6 +679,7 @@ class Launcher:
         if not self._restart_lock.acquire(blocking=False):      # (a restart from the menu is already on it)
             return self.release
         try:
+            (config.DATA / "run/update-drain").unlink(missing_ok=True)
             try:
                 candidate = self.server.staged_release()
             except (OSError, ValueError):

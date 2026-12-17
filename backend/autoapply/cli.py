@@ -44,6 +44,11 @@ def main() -> None:
     sv.add_argument("action", choices=["install", "uninstall", "status", "start", "stop", "restart"])
     sv.add_argument("--now", action="store_true", help="stop: do not wait for the task that is running")
     a = ap.parse_args()
+    if a.cmd == "serve":
+        from . import update_handoff
+
+        if update_handoff.bootstrap(a.port):
+            return
     if a.cmd == "tray":
         from . import launcher
 

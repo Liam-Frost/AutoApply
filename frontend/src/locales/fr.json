@@ -2853,7 +2853,8 @@
       "prepareFailed": "Échec de la préparation",
       "switchFailed": "Échec du changement"
     },
-    "preparingHow": "Installation de ce dont elle a besoin ; cela peut prendre quelques minutes. La version en marche n’est pas touchée.",
+    "preparingHow": "Préparation et vérification de la mise à jour en arrière-plan. Vous pouvez continuer à travailler.",
+    "readyWindow": "AutoApply redémarrera entre {from} et {to} quand aucune tâche ne sera en cours.",
     "switchingHow": "L’application de la barre des tâches redémarre AutoApply une fois terminé ce qui est en cours. Cette page se reconnecte quand la nouvelle version est prête.",
     "fact": {
       "running": "Version actuelle",
@@ -5519,7 +5520,7 @@
     "aiFailed": "Échec de l’analyse. Aucun service de secours utilisé. Vérifier la sélection et réessayer.",
     "previewFailed": "Version illisible. Vérifier le fichier ou choisir une autre source.",
     "localOnly": "Mode local. Les suggestions par IA nécessitent une connexion directe à une API.",
-    "installerRequired": "Cette version nécessite un nouvel environnement Windows. Conservez le dossier, quittez l’application et utilisez le programme d’installation officiel de cette version."
+    "installerRequired": "Impossible de vérifier l’environnement Windows. La version actuelle reste active. Recherchez les mises à jour et réessayez."
   },
   "onboardingFields": {
     "choose": "Domaines recherchés (plusieurs choix possibles)",

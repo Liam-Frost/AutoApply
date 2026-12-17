@@ -65,6 +65,9 @@ const line = computed(() => {
   const s = m.value
   if (s.id === 'failed') return T(s.error.key, s.error.params)
   if (s.id === 'preparing') return T('about.preparingHow')
+  if (s.id === 'ready' && s.kind === 'managed' && s.policy.mode === 'auto') {
+    return T('about.readyWindow', s.policy.window)
+  }
   if (s.id === 'switching') return T('about.switchingHow')
   return ''
 })

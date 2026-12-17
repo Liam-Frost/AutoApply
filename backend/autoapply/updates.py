@@ -154,7 +154,7 @@ def not_newer(name: str) -> bool:
 def _in_flight() -> set[str]:
     """The releases a switch has asked the tray for and the tray has not taken yet (its two markers)."""
     out = set()
-    for f in ("next-release", "restart-request"):
+    for f in ("next-release", "restart-request", "controller-restart"):
         p = config.DATA / "run" / f
         try:
             if p.is_file():
@@ -270,6 +270,8 @@ def prepare(target: str | None = None) -> dict[str, Any]:
     try:
         s = state()
         ver = target or str(s.get("latest") or "")
+        if not _name_ok(ver) or ver != s.get("latest") or ":" in ver:
+            return status()
         if not ver or _key(ver) <= _key(version()):
             return status()
         if kind() in ("source", "container"):
@@ -297,6 +299,10 @@ def prepare(target: str | None = None) -> dict[str, Any]:
             _save(status="failed", error="checksum")
             return status()
         _save(status="preparing", progress=100)
+        if rel.is_symlink() or rel.is_junction() or rel.resolve() != (config.DATA / "releases").resolve() / ver:
+            raise ValueError("unsafe-release")
+        if ver in (running(), os.environ.get("AUTOAPPLY_UPDATE_CONTROLLER")) or ver in _in_flight():
+            raise ValueError("release-in-use")
         if rel.exists():
             shutil.rmtree(rel)
         _unpack(work / pkg, rel)
@@ -306,8 +312,8 @@ def prepare(target: str | None = None) -> dict[str, Any]:
             return status()
         try:
             runtime = onboarding_runtime.runtime(rel)
-        except FileNotFoundError:
-            _save(status="failed", error="windows-installer-required")
+        except (FileNotFoundError, ValueError):
+            _save(status="failed", error="runtime-invalid")
             return status()
         env = {**os.environ, "UV_PROJECT_ENVIRONMENT": str(rel / ".venv"), "PLAYWRIGHT_SKIP_BROWSER_GC": "1"}
         sync = [uv, "sync", "--locked", "--no-dev", "--all-extras", "--inexact"]
@@ -380,7 +386,7 @@ def switch(target: str | None = None, *, back: bool = False) -> dict[str, Any]:
     for what is in hand to be done; a version that does not start is left and the running one goes on. Only forwards:
     a version that is the one running or older is gone back to only when the applicant asks for that (``back``)."""
     ver = target or str(state().get("staged") or "")
-    if not ver or not (config.DATA / "releases" / ver / "frontend" / "dist" / "index.html").is_file():
+    if not _name_ok(ver) or not (config.DATA / "releases" / ver / "frontend" / "dist" / "index.html").is_file():
         raise ValueError("nothing prepared")
     if kind() != "managed":
         raise ValueError("not-managed")
@@ -406,9 +412,23 @@ def switch(target: str | None = None, *, back: bool = False) -> dict[str, Any]:
     hist = list(state().get("history") or []) + [{"from": version(), "to": ver, "at": datetime.now().isoformat(timespec="minutes")}]
     here = config.ROOT.resolve()
     previous = here.name if here.parent == (config.DATA / "releases").resolve() else (active.read_text(encoding="utf-8").strip() if active.is_file() else "")
-    _save(switching_to=ver, switching_back=bool(back), previous=previous, failed_switch="", history=hist[-20:])
-    (run / "restart-request").write_text(ver, encoding="utf-8")
+    _save(switching_to=ver, switching_back=bool(back), previous=previous, previous_before_switch=state().get("previous", ""),
+          rollback_from=version() if back else "",
+          failed_switch="", history=hist[-20:])
+    request = "controller-restart" if os.environ.get("AUTOAPPLY_UPDATE_CONTROLLER") else "restart-request"
+    (run / request).write_text(ver, encoding="utf-8")
     return status()
+
+
+def failed_switch(name: str) -> None:
+    s = state()
+    if s.get("switching_to") == name:
+        marker = config.DATA / "run/next-release"
+        if marker.is_file() and marker.read_text(encoding="utf-8").strip() != name:
+            return
+        marker.unlink(missing_ok=True)
+        _save(status="failed", switching_to="", switching_back=False, failed_switch=name, error="did-not-start",
+              previous=s.get("previous_before_switch", ""))
 
 
 def rollback() -> dict[str, Any]:
@@ -434,7 +454,13 @@ def after_start() -> None:
         s, to = state(), ""
     if to:
         ok = to in (version(), config.ROOT.name)
+        if ok:
+            for request in ("restart-request", "controller-restart"):
+                path = config.DATA / "run" / request
+                if path.is_file() and path.read_text(encoding="utf-8").strip() == to:
+                    path.unlink(missing_ok=True)
         _save(switching_to="", switching_back=False, status="idle" if ok else "failed", error="" if ok else "did-not-start",
+              held_version=s.get("rollback_from", "") if ok and s.get("switching_back") else "",
               staged="" if ok else s.get("staged", ""), failed_switch="" if ok else to)
         if not ok:
             (config.DATA / "run" / "next-release").unlink(missing_ok=True)      # (not tried again at the next restart)
@@ -464,7 +490,8 @@ def _in_use() -> set[str] | None:
     prepared, a switch under way, and the tray's markers. None when a marker is there and cannot be read: what it
     names is not known, so nothing is cleared at this start."""
     s = state()
-    names = {running(), version(), *(str(s.get(k) or "") for k in ("previous", "staged", "switching_to"))}
+    names = {running(), version(), os.environ.get("AUTOAPPLY_UPDATE_CONTROLLER", ""),
+             *(str(s.get(k) or "") for k in ("previous", "staged", "switching_to"))}
     for f in ("active-release", "next-release", "restart-request"):
         p = config.DATA / "run" / f
         try:
@@ -544,6 +571,23 @@ def when_idle(ver: str) -> Any:
     return say("server.updates.whenIdle", v=ver)
 
 
+def _channel_allows(s: dict) -> bool:
+    return not s.get("prerelease") or db.get_setting("update.channel") == "beta"
+
+
+def switch_ready(at: datetime | None = None) -> str:
+    """Recheck short windows independently of network checks and long upkeep jobs."""
+    s = state()
+    latest = s.get("latest")
+    if (latest and _channel_allows(s) and latest != s.get("held_version") and s.get("staged") == latest
+            and not s.get("switching_to") and not _in_flight()
+            and s.get("failed_switch") != latest and db.get_setting("update.mode") == "auto"
+            and kind() == "managed" and not not_newer(latest) and in_window(at) and idle()):
+        switch(latest)
+        return "switching"
+    return ""
+
+
 def tick(at: datetime | None = None) -> str:
     """Every few minutes: look once a day; say what is new once; fetch and prepare when that is the mode; switch when
     it is "auto", idle and inside the window - or when "update when idle" was pressed, and idle. Returns what it did."""
@@ -552,7 +596,7 @@ def tick(at: datetime | None = None) -> str:
     if wanted and not_newer(wanted):
         _save(when_idle="")      # (not forwards any more: a later version runs)
         wanted = ""
-    if wanted and wanted == s.get("staged") and s.get("failed_switch") != wanted and kind() == "managed" and idle():
+    if wanted and wanted == s.get("staged") and _channel_allows(s) and s.get("failed_switch") != wanted and kind() == "managed" and idle():
         _save(when_idle="")
         switch(wanted)
         return "switching"
@@ -561,21 +605,22 @@ def tick(at: datetime | None = None) -> str:
         return ""
     at = at or datetime.now()
     last = str(s.get("checked_at") or "")
-    if not last or last < (at - timedelta(hours=20)).isoformat():
+    if not _channel_allows(s) or not last or last < (at - timedelta(hours=20)).isoformat():
         s = check()
+    if not _channel_allows(s):
+        return ""
     latest = str(s.get("latest") or "")
     if not latest or _key(latest) <= _key(version()):
         return ""
     if s.get("notified") != latest:
         _save(notified=latest)
         _tell("available", latest)
+    if latest == s.get("held_version"):
+        return ""  # Respect a rollback until a newer release or an explicit action.
     if mode in ("download", "auto") and kind() not in ("source", "container") and s.get("staged") != latest and s.get("status") not in ("downloading", "preparing"):
         if s.get("status") == "failed" and s.get("failed_for") == latest:
             return ""          # (one try per version by itself: the page has the button for another)
         _save(failed_for=latest)
         prepare_later(latest)
         return "preparing"
-    if mode == "auto" and s.get("staged") == latest and s.get("failed_switch") != latest and kind() == "managed" and idle() and in_window(at):
-        switch(latest)
-        return "switching"
-    return ""
+    return switch_ready(at)
