@@ -24,6 +24,10 @@ def runtime(release: Path) -> Path | None:
         return None
     if release == config.ROOT and not (release / ".runtime-python").exists() and release.parent != config.DATA / "releases":
         return None  # The portable launcher prepares a local environment without the managed runtime.
+    from . import update_runtime
+
+    if (release / update_runtime.BUNDLE).is_file():
+        return update_runtime.provision(release)
     return installed(release, config.ROOT, config.DATA.parent)
 
 
@@ -50,8 +54,12 @@ def environment(executable: Path, release: Path) -> dict[str, str]:
             "UV_PROJECT_ENVIRONMENT": str(release / ".venv"), "PLAYWRIGHT_SKIP_BROWSER_GC": "1"}
 
 
+def environment_dir(release: Path) -> Path:
+    return release / (".managed" if (release / ".managed/.ready").is_file() else ".venv")
+
+
 def check_home(release: Path, executable: Path) -> None:
-    cfg = release / ".venv" / "pyvenv.cfg"
+    cfg = environment_dir(release) / "pyvenv.cfg"
     home = next((line.partition("=")[2].strip() for line in cfg.read_text(encoding="utf-8").splitlines()
                  if line.partition("=")[0].strip() == "home"), "")
     if not home or not (Path(home) / "python.exe").samefile(executable):

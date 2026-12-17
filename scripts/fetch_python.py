@@ -9,6 +9,7 @@ import hashlib
 import json
 import shutil
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -72,7 +73,8 @@ def prepare(stage: Path, cache: Path, get=fetch_uv.download) -> Path:
         raise ValueError("The build needs tar with zstd support to retain Python notices")
     # bsdtar may narrow arguments through the active Windows code page. Keep all user paths in Python.
     with metadata.open("rb") as archive:
-        subprocess.run([tar, "-xf", "-", "python/PYTHON.json", "python/licenses"], stdin=archive, cwd=stage, check=True)
+        options = ["--zstd"] if sys.platform.startswith("linux") else []
+        subprocess.run([tar, *options, "-xf", "-", "python/PYTHON.json", "python/licenses"], stdin=archive, cwd=stage, check=True)
     notices(root)
     manifest = stage / "runtime.sha256"
     with manifest.open("w", encoding="utf-8", newline="\n") as out:

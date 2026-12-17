@@ -106,6 +106,9 @@ def main() -> None:
         with zipfile.ZipFile(zip_path) as z:
             z.extractall(stage / "unzipped")
         (stage / "unzipped" / f"AutoApply-{ver}").rename(stage / "app")
+        # The installer already carries the verified runtime and its notices.
+        (stage / "app/scripts/windows-bootstrap").unlink(missing_ok=True)
+        (stage / "app/scripts/windows-runtime").write_text(fetch_python.FOLDER, encoding="ascii")
         for needed in ("pyproject.toml", "uv.lock", "scripts/prepare.py", "frontend/dist/index.html"):
             if not (stage / "app" / needed).exists():
                 sys.exit(f"The release zip has no {needed}: the installer would not work.")

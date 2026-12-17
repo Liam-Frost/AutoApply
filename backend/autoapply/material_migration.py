@@ -233,6 +233,16 @@ def check_restore(candidate: Path):
                     raise ValueError(f"restore_would_lose:{table}")
 
 
+def check_capacity(db):
+    """Check space before a legacy tray lets go, and again under the migration lock."""
+    from . import backup
+
+    needed = (db.execute("PRAGMA page_count").fetchone()[0] * db.execute("PRAGMA page_size").fetchone()[0]
+              + sum(path.stat().st_size for path, _ in backup.contents()))
+    if shutil.disk_usage(config.DATA).free < needed * 3:
+        raise ValueError("insufficient_backup_space")
+
+
 def preflight(c):
     """Return None on restart. Never apply the legacy writer check to normal worker recovery."""
     db = c.connection.driver_connection
@@ -246,10 +256,7 @@ def preflight(c):
     _active(db, tables)
     directory = config.DATA / "upgrade-backups"
     directory.mkdir(exist_ok=True)
-    needed = (db.execute("PRAGMA page_count").fetchone()[0] * db.execute("PRAGMA page_size").fetchone()[0]
-              + sum(path.stat().st_size for path, _ in backup.contents()))
-    if shutil.disk_usage(directory).free < needed * 3:
-        raise ValueError("insufficient_backup_space")
+    check_capacity(db)
     path = directory / f"before-materials-{datetime.now():%Y%m%d-%H%M%S-%f}.zip"
     count = backup.archive(path, migration=True)
     with path.open("rb") as f:

@@ -2853,7 +2853,8 @@
       "prepareFailed": "Preparing failed",
       "switchFailed": "Switch failed"
     },
-    "preparingHow": "Installing what it needs; this can take a few minutes. The running version is not touched.",
+    "preparingHow": "Preparing and checking the update in the background. You can keep working.",
+    "readyWindow": "AutoApply will restart when idle between {from} and {to}.",
     "switchingHow": "The tray app restarts AutoApply once what is in progress is done. This page reconnects when the new version is up.",
     "fact": {
       "running": "Current version",
@@ -5519,7 +5520,7 @@
     "aiFailed": "Analysis failed. No backup service was used. Check the selection and retry.",
     "previewFailed": "Cannot read this version. Check the file or choose another source.",
     "localOnly": "Local mode. AI enhancements require a configured direct API connection.",
-    "installerRequired": "This release needs a Windows runtime update. Keep this folder, quit the app and upgrade with the official installer for this release."
+    "installerRequired": "The Windows runtime could not be verified. The current version is still running. Check for updates and retry."
   },
   "onboardingFields": {
     "choose": "Fields of work (select all that apply)",

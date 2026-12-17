@@ -14,6 +14,20 @@ import os
 from pathlib import Path
 
 
+def own_children():
+    """Keep the legacy tray's stop semantics when a bootstrap owns the service."""
+    import win32api
+    import win32job
+
+    job = win32job.CreateJobObject(None, "")
+    kind = win32job.JobObjectExtendedLimitInformation
+    limits = win32job.QueryInformationJobObject(job, kind)
+    limits["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    win32job.SetInformationJobObject(job, kind, limits)
+    win32job.AssignProcessToJobObject(job, win32api.GetCurrentProcess())
+    return job
+
+
 def mark(role: str) -> Path | None:
     """Leave the mark for this process; it is removed when the process ends in order. A mark that outlives its
     process (a crash, a kill) is recognised as stale by whoever reads it."""

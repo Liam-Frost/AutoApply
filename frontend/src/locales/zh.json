@@ -2853,7 +2853,8 @@
       "prepareFailed": "准备失败",
       "switchFailed": "切换失败"
     },
-    "preparingHow": "正在安装它需要的依赖和浏览器，可能需要几分钟。正在运行的版本不受影响。",
+    "preparingHow": "正在后台准备并检查更新，你可以继续使用当前版本。",
+    "readyWindow": "更新已就绪。AutoApply 会在 {from} 至 {to} 之间空闲时自动重启。",
     "switchingHow": "托盘程序会在手上的事情做完后重启 AutoApply，新版本起来后这个页面会重新连上。",
     "fact": {
       "running": "当前版本",
@@ -5519,7 +5520,7 @@
     "aiFailed": "本次分析失败。未切换到备用服务，可重新选择后重试。",
     "previewFailed": "无法读取所选版本。请检查文件或重新选择资料。",
     "localOnly": "当前仅支持本机操作。AI 增强需要配置可直接请求的 API 服务。",
-    "installerRequired": "此版本需要新的 Windows 运行时。保留原目录，退出程序后使用同版官方安装器升级。"
+    "installerRequired": "Windows 运行环境校验未通过，当前版本仍在运行。请检查更新后重试。"
   },
   "onboardingFields": {
     "choose": "求职方向（可多选）",
