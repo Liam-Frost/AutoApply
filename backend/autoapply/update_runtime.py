@@ -47,6 +47,10 @@ def provision(release: Path) -> Path:
         home.mkdir(exist_ok=True)
         target = home / FOLDER
         if not target.exists():
+            notices = release / "scripts/windows-notices"
+            license_file = notices / "LICENSE.cpython.txt"
+            if not license_file.is_file():
+                raise FileNotFoundError(license_file)
             with tempfile.TemporaryDirectory(dir=home) as tmp:
                 stage = Path(tmp) / "python"
                 stream.seek(0)
@@ -59,9 +63,6 @@ def provision(release: Path) -> Path:
                 else:
                     with tarfile.open(fileobj=stream, mode="r:gz") as bundle:
                         bundle.extractall(tmp, filter="data")
-                notices = release / "scripts/windows-notices"
-                if not (notices / "LICENSE.cpython.txt").is_file():
-                    raise ValueError("incomplete")
                 shutil.copytree(notices, stage / "licenses", dirs_exist_ok=True)
                 (stage / ".verified").write_text(DIGEST, encoding="ascii")
                 try:

@@ -45,6 +45,20 @@ def test_corrupt_runtime_never_published(app_env):
     assert not (config.DATA / "runtimes").exists()
 
 
+def test_missing_runtime_notice_stops_before_extraction(app_env, monkeypatch):
+    import hashlib
+    from autoapply import config, update_runtime
+
+    release = config.DATA / "releases/candidate"
+    archive = release / update_runtime.BUNDLE
+    archive.parent.mkdir(parents=True)
+    archive.write_bytes(b"synthetic archive")
+    monkeypatch.setattr(update_runtime, "DIGEST", hashlib.sha256(archive.read_bytes()).hexdigest())
+    with pytest.raises(FileNotFoundError, match="LICENSE.cpython.txt"):
+        update_runtime.provision(release)
+    assert not (config.DATA / "runtimes" / update_runtime.FOLDER).exists()
+
+
 @pytest.mark.parametrize("installed", [True, False])
 def test_matching_interpreter_is_reused_without_unpacking(app_env, monkeypatch, installed):
     import hashlib
