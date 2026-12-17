@@ -98,7 +98,6 @@
     "backend": "Navigateur · {name}",
     "later": "Prochain navigateur · {name}",
     "unknown": "Échéance ou fuseau inconnu",
-    "help": "Consulter l’offre pour obtenir de l’aide",
     "updated": "Reprise mise à jour",
     "detail": "Voir la reprise"
   },

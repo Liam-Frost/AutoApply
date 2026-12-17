@@ -98,7 +98,6 @@
     "backend": "Browser · {name}",
     "later": "Next browser · {name}",
     "unknown": "Deadline or time zone unknown",
-    "help": "Open posting for help",
     "updated": "Recovery updated",
     "detail": "View recovery"
   },

@@ -145,6 +145,7 @@ def test_server_code_writes_no_text_for_people_but_by_key():
 
     data = {
         "actions.py": "a field name of cards from before keys, compared",
+        "agent/verification.py": "codes and temporary access restrictions on employer sites",
         "agent/signin.py": "labels read from employers' login forms",
         "agent/work.py": "a word looked for in the agent's own summary",
         "analytics.py": "patterns of error text",

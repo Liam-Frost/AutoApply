@@ -98,7 +98,6 @@
     "backend": "浏览器 · {name}",
     "later": "下次使用 · {name}",
     "unknown": "截止时间或时区未知",
-    "help": "打开岗位页寻求帮助",
     "updated": "恢复安排已更新",
     "detail": "查看恢复安排"
   },

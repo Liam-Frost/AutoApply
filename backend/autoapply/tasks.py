@@ -562,7 +562,7 @@ def first(task_id: int) -> None:
             # "do it now" is the applicant's word: a recovery's own waiting time gives way to it as well
             from . import verification_recovery
 
-            verification_recovery.now_due(s, application_of(s, t.ref), t.payload["_recovery"])
+            t.due_at = verification_recovery.now_due(s, application_of(s, t.ref), t.payload["_recovery"])
         t.payload = {**(t.payload or {}), "_by_hand": True}
     _wake.set()
 

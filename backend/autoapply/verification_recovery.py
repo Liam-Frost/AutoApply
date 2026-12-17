@@ -14,7 +14,7 @@ from .say import say as T
 
 current = ContextVar("verification_run", default=None)
 WAIT = ("network", "cooldown", "rejected", "reminder", "resume")
-REVIEWABLE = ("network", "cooldown", "resume", "ready", "paused", "unavailable")
+REVIEWABLE = ("blocked", "network", "cooldown", "resume", "ready", "paused", "unavailable")
 MESSAGES = {
     "network": T("server.recovery.network"),
     "cooldown": T("server.recovery.cooldown"),
@@ -42,6 +42,20 @@ def retry_seconds(headers):
         return 0
 
 
+def navigation(ctx, response, page):
+    """Observe the initial posting and later navigations through the same path."""
+    from .agent import verification
+
+    maintenance = verification.maintenance_page(page)
+    failed = maintenance or getattr(response, "status", None) in (408, 429, 500, 502, 503, 504)
+    if failed:
+        delay = retry_seconds(getattr(response, "headers", {}))
+        ctx.update(network=True, maintenance=maintenance, retry_after=max(ctx.get("retry_after", 0), delay))
+    elif ctx.get("network") and not ctx.get("retry_after"):
+        ctx.update(network=False, maintenance=False)
+    return failed
+
+
 def deadline(job):
     try:
         date = datetime.fromisoformat(job.deadline)
@@ -60,7 +74,7 @@ def deadline(job):
 
 def unsafe(job, at):
     end = deadline(job)
-    return not job.online or job.status == "closed" or job.archived_at or (end and end < at + timedelta(minutes=30))
+    return not job.online or job.status == "closed" or job.archived_at or (end and end <= at)
 
 
 def signature(app):
@@ -142,6 +156,14 @@ def clear(s, app):
         s.delete(row)
 
 
+def message(row):
+    if row.phase == "network" and row.state.get("maintenance"):
+        return T("server.recovery.maintenance")
+    if row.phase == "cooldown" and row.state.get("restricted"):
+        return T("server.recovery.restricted")
+    return MESSAGES[row.phase]
+
+
 def transition(s, app, row, phase, delay=0, *, approved_draft=None, **fields):
     due = None
     if phase in WAIT:
@@ -149,6 +171,14 @@ def transition(s, app, row, phase, delay=0, *, approved_draft=None, **fields):
             due = now() + timedelta(seconds=delay)
         except OverflowError:
             phase = "blocked"
+        end = deadline(app.job)
+        if due and end and due >= end and not unsafe(app.job, now()):
+            # Shorten our own backoff near closing, never the employer's requested wait.
+            server_due = fields.get("server_due", (row.state or {}).get("server_due"))
+            earliest = datetime.fromisoformat(server_due) if server_due else now()
+            if earliest < end and phase in ("network", "cooldown") and not fields.get("restricted"):
+                due = max(earliest, now() + max(timedelta(minutes=1), (end - now()) / 2))
+                fields["earliest"] = due.isoformat()
         if due and unsafe(app.job, due):
             phase, due = "deadline", None
     row.phase = phase
@@ -175,6 +205,10 @@ def transition(s, app, row, phase, delay=0, *, approved_draft=None, **fields):
             if approved_draft is not None:
                 payload["approved_draft"] = approved_draft
         s.add(Task(kind="apply", ref=ref, payload=payload, due_at=due, priority=30))
+    if phase == "network":
+        # No user action is needed. The application detail shows the scheduled check.
+        lifecycle.move(app, "recon", source="resume")
+        return
     if phase in ("running", "handoff", "idle"):
         return
     if phase == "unknown":
@@ -185,7 +219,7 @@ def transition(s, app, row, phase, delay=0, *, approved_draft=None, **fields):
         s.add(Task(kind="mail", ref=f"confirm:{app.id}", payload={}, priority=10))
     if phase != "resume":
         s.add(Todo(kind="failed", ref=f"recovery:{app.id}", title=T("server.recovery.title", p0=app.job.company),
-                   body=MESSAGES[phase], payload=dict(application_id=app.id, job_id=app.job_id,
+                   body=message(row), payload=dict(application_id=app.id, job_id=app.job_id,
                        recovery=phase, due=row.state["due"], generation=row.generation)))
 
 
@@ -226,8 +260,8 @@ def view(s, app):
     data = row.state
     snapshot = signature(app)
     return dict(phase=row.phase, generation=row.generation, due=data.get("due"),
-                message=MESSAGES[row.phase], reminder_minutes=db.get_setting("recovery.reminder_minutes"),
-                can_continue=row.phase in ("ready", "paused", "unavailable") and app.status != UNKNOWN
+                message=message(row), reminder_minutes=db.get_setting("recovery.reminder_minutes"),
+                can_continue=row.phase in ("ready", "paused", "unavailable", "blocked") and app.status != UNKNOWN
                 and snapshot["review"] != "pending"
                 and not unsafe(app.job, now()) and snapshot == data["snapshot"]
                 and (not data.get("earliest") or datetime.fromisoformat(data["earliest"]) <= now()),
@@ -247,7 +281,7 @@ def action(app_id, generation, command):
             transition(s, app, row, row.state["previous"] if row.phase == "reminder" else "paused")
         elif command == "remind" and row.phase in ("paused", "blocked", "unavailable", "ready"):
             transition(s, app, row, "reminder", state["reminder_minutes"] * 60, previous=row.phase)
-        elif command == "continue" and row.phase in ("ready", "paused", "unavailable"):
+        elif command == "continue" and row.phase in ("ready", "paused", "unavailable", "blocked"):
             snapshot = signature(app)
             if snapshot["review"] == "pending" or snapshot != row.state["snapshot"] or unsafe(app.job, now()):
                 return False
@@ -273,6 +307,11 @@ def now_due(s, app, generation):
     """The applicant said "do it now" for a scheduled recovery: its waiting time is over."""
     row = s.get(Recovery, app.id) if app else None
     if row and row.generation == generation and row.phase in WAIT:
+        server_due = row.state.get("server_due")
+        earliest = datetime.fromisoformat(server_due) if server_due else None
+        if earliest and earliest > now():
+            row.state = dict(row.state, due=server_due, earliest=server_due)
+            return earliest
         row.state = dict(row.state or {}, due=now().isoformat(), earliest=None)
 
 
@@ -285,7 +324,7 @@ def claim(s, app, task, mode):
     if not row:
         return generation is None
     data = row.state
-    ctx["pinned"] = data.get("pinned")
+    ctx["pinned"] = data.get("pinned") and row.phase != "idle"
     ctx["prior_handoff"] = data.get("handed")
     ctx["settled"] = data.get("settled")
     if row.phase == "idle":
@@ -364,15 +403,10 @@ def remember(phase, delay=0, *, attempt_id=None, **fields):
             fields["settled"] = dict(size=len(raw), hash=hashlib.sha256(raw).hexdigest())
         if phase == "network":
             count = row.state.get("net", 0)
-            if count >= 2:
-                phase = "paused"
-            else:
-                delay = max(delay, (900, 3600)[count])
-                fields["net"] = count + 1
-        if phase == "cooldown" and row.state.get("checked"):
-            phase = "blocked"
+            delay = max(delay, 900 if not count else 3600)
+            fields.update(net=count + 1, maintenance=bool(ctx.get("maintenance")))
         if phase == "cooldown":
-            fields["checked"] = True
+            fields.update(checked=True, restricted=ctx.get("handoff") == "restricted")
         if phase in ("network", "cooldown", "rejected"):
             try:
                 fields["earliest"] = (now() + timedelta(seconds=delay)).isoformat()
@@ -399,8 +433,9 @@ def remember(phase, delay=0, *, attempt_id=None, **fields):
                    pinned=ctx.get("pinned", False), backend=ctx.get("backend"), **fields)
         ctx["generation"] = row.generation
         ctx["phase"] = row.phase
-        if row.phase not in ("idle", "running", "handoff"):
+        if row.phase not in ("idle", "running", "handoff", "network"):
             ctx["alert"] = row.phase
+            ctx["alert_message"] = message(row)
     return True
 
 
@@ -409,7 +444,7 @@ def handoff(pressed, stalled):
     if not ctx:
         return True
     ctx["pinned"] = True
-    if ctx.get("check") or ctx.get("handoff") or ctx.get("prior_handoff"):
+    if ctx.get("handoff") == "waiting":
         ctx["handoff"] = "repeat"
         return False
     ctx["handoff"] = "waiting"
@@ -432,7 +467,7 @@ def guard(s, app, clicking):
             or unsafe(app.job, now()) or row.state["snapshot"] != signature(app)):
         raise ValueError("Recovery is paused or approval changed.")
     if ctx and not clicking:
-        if ctx.get("intent") or ctx.get("exposed") or (ctx.get("pinned") and ctx.get("prior")):
+        if ctx.get("intent"):
             raise ValueError("A previous send needs verification.")
         ctx["intent"] = True
         row.state = dict(row.state, intent=True)
@@ -444,6 +479,10 @@ def finish(*, attempt_id=None):
         return None
     diagnostic = ctx.get("diagnostic", {})
     blocked, rejected, delay = evidence(diagnostic)
+    # A reserved web attempt without a receipt goes back to the agent. Only an explicit
+    # rejection needs the verification-specific cooldown. The caller closes the attempt.
+    if attempt_id and not rejected:
+        return None
     if diagnostic.get("handoff_decision") == "awaiting_receipt":
         if remember("unknown", attempt_id=attempt_id):
             return {"status": ctx["phase"]}
@@ -452,27 +491,33 @@ def finish(*, attempt_id=None):
         ctx["pinned"] = True
     result = ctx.get("handoff")
     if blocked or result or ctx.get("network") or ctx.get("unavailable") or (ctx.get("intent") and ctx.get("pinned")):
-        if (ctx.get("prior") and ctx.get("pinned")) or ctx.get("exposed") or ctx.get("missing"):
+        if ctx.get("network") and not ctx.get("intent") and not blocked:
+            phase = "network"
+        elif result in ("timeout", "restricted", "repeat") and not ctx.get("intent"):
+            phase = "cooldown"
+        elif rejected and attempt_id:
+            phase = "rejected"
+        elif ctx.get("missing") or ctx.get("exposed"):
             phase = "unknown"
-        elif rejected and ctx.get("intent") and ctx.get("settled"):
-            phase = "blocked"
         elif rejected and ctx.get("intent"):
             phase = "rejected"
         elif ctx.get("intent") or blocked:
             phase = "unknown"
         elif ctx.get("unavailable"):
             phase = "unavailable"
-        elif ctx.get("network"):
-            phase = "blocked" if ctx.get("check") else "network"
         elif result == "recheck":
             return None
-        elif result == "timeout":
-            phase = "cooldown"
         else:
             phase = "blocked"
-        if phase in ("rejected", "cooldown"):
-            delay = max(3600, delay)
-        if remember(phase, max(ctx.get("retry_after", 0), delay), attempt_id=attempt_id, all_rejected=phase == "rejected"):
+        server_delay = max(ctx.get("retry_after", 0), delay)
+        delay = max(3600, server_delay) if phase in ("rejected", "cooldown") else server_delay
+        server_due = None
+        if server_delay:
+            try:
+                server_due = (now() + timedelta(seconds=server_delay)).isoformat()
+            except OverflowError:
+                phase = "blocked"
+        if remember(phase, delay, attempt_id=attempt_id, server_due=server_due, all_rejected=phase == "rejected"):
             return {"status": ctx["phase"]}
         return {"skipped": "recovery superseded"}
     return None
@@ -481,7 +526,7 @@ def finish(*, attempt_id=None):
 def notify_result(ctx):
     from . import notify
     if ctx.get("alert") and ctx["alert"] != "idle":
-        notify.send("todo", MESSAGES[ctx["alert"]], ref=f"application:{ctx['app_id']}",
+        notify.send("todo", ctx.get("alert_message") or MESSAGES[ctx["alert"]], ref=f"application:{ctx['app_id']}",
                     path="/applications/" + str(ctx["app_id"]))
 
 

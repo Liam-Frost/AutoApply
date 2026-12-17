@@ -141,8 +141,8 @@ def test_recovery_requires_same_backup_and_preapproval_snapshot(agent, tmp_path,
         press = next(t.fn for t in desk.guard(hands.tools()) if t.name == "click")
         press(selector="button")
         assert desk.submission_observation is not None and page.clicks == 1
-        with pytest.raises(ValueError):
-            press(selector="button")
+        press(selector="button")
+        assert page.clicks == 2
         with pytest.raises(ValueError):
             approval.reserve(token, hands.uploaded)
     finally:

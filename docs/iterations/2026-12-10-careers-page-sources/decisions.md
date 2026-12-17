@@ -62,7 +62,7 @@
 ### D-20261212-careers-probe 静态探测先于动态页面读取
 - tier: B
 - decided_by: agent
-- reviewed: false
+- reviewed: true
 - status: active
 - why: 先以无登录状态的 HTTP 请求逐跳检查，避免页面渲染时提前访问第三方。单次静态探测最多请求 24 个地址，每次超时参数为 15 秒，超出预算标记不完整。仅在目标站点明确标注相同雇主时自动核实，不能凭名称相似猜测。
 - rejected: 无条件跟随跳转会越过目标检查。
@@ -83,7 +83,7 @@
 ### D-20261212-careers-batches 关注批次和任务同事务登记
 - tier: B
 - decided_by: agent
-- reviewed: false
+- reviewed: true
 - status: active
 - why: 旧雇主 ID 由名字和地址生成，重新关注会复用。独立关注批次与不复用的试读批次 ID 防止迟到写回。使用已有后台队列和 SQLite 写事务保证请求去重与入队一致，读取网站时释放写锁。
 - rejected: 只按雇主 ID 查询无法区分重新关注。
@@ -104,7 +104,7 @@
 ### D-20261212-careers-read-budget 公开页面访问与试读预算
 - tier: B
 - decided_by: agent
-- reviewed: false
+- reviewed: true
 - status: active
 - why: 跨站资源和页面循环会触发未经确认的访问及重复请求。动态页面仅允许同源只读请求，普通页每个框架最多 20 页，每次最多 350 条链接、25 个新详情和 6 个筛选词，达到上限报告部分结果。所有站点共享每次 20 条样例，先分配匹配项，公开链接保留已知岗位定位参数。
 - rejected: 按站点分别保留 20 条会突破单次试读上限。
@@ -113,7 +113,7 @@
 ### D-20261213-careers-oracle-assets Oracle 公开页面静态资源
 - tier: B
 - decided_by: agent
-- reviewed: false
+- reviewed: true
 - status: active
 - why: 负责人授权“允许仅加载这些 Oracle 静态资源”。Honeywell 招聘页必须加载 Oracle 前端才能呈现列表。仅在 Oracle 读取器中允许来自 static.oracle.com 的 /cdn/fa/ 静态文件，独立 GET，不转发凭据，不跟随重定向，不接受查询参数。只从渲染后的页面提取岗位。Oracle 页面自身会向同源服务读取数据，程序不直接调用其内部招聘接口。
 - rejected: 禁止全部外站资源会留下空白页，允许任意 Oracle 子域则超出授权。
@@ -122,7 +122,7 @@
 ### D-20261213-careers-owner 平台归属与列表补充证据
 - tier: B
 - decided_by: agent
-- reviewed: false
+- reviewed: true
 - status: active
 - why: 有些官网只有明确的查看岗位按钮，部分招聘系统仅在固定格式标题中列明雇主。仅匹配已知格式并要求雇主全名一致，其他归属证据矛盾时仍需确认。Oracle 页面首屏仅显示部分岗位，有总数时继续滚动，最多 80 轮，无法加载后续条目报告部分结果。
 - rejected: 模糊名称、登录与人才库链接均不能证明岗位归属。
@@ -141,7 +141,7 @@
 ### D-20261213-careers-snapshot 扫描、复核和申请时的身份检查
 - tier: B
 - decided_by: agent
-- reviewed: false
+- reviewed: true
 - status: active
 - why: 来源证据保存关注轮次、站点和原编号，写入前复查版本和时间。自动复核按上次任务顺序轮换，避免某些站点耗尽额度。备用入口开放时保留在线状态，原申请目标未经验证则阻止发送。先在同一事务认领申请和标记疑似项，再在批量操作每步与发送前核对目标。结果不明的原提交仍允许核验。
 - rejected: 只在任务排队时检查无法发现之后的目标变化。
@@ -150,7 +150,7 @@
 ### D-20261213-careers-notify 试读资格和通知认领
 - tier: B
 - decided_by: agent
-- reviewed: false
+- reviewed: true
 - status: active
 - why: 以关注轮次、版本、任务尝试和站点范围检查冲突，写入前重核筛选快照，静默发送前比对摘要。发送前认领并逐渠道再核对，崩溃可能漏发，结果仍可本地查看。保留期从完成起算。上次完整读取作为基线，少于一半时提示下降。
 - rejected: 投递后才认领可能重发。部分结果不能刷新完整读取基线。
@@ -159,7 +159,7 @@
 ### D-20261213-careers-learn 普通网页规则及自有域名
 - tier: B
 - decided_by: agent
-- reviewed: false
+- reviewed: true
 - status: active
 - why: 试读只读缓存，只缓存链接结构摘要且正反例不重叠，单独统计扩词和链接选择。普通页每轮最多 40 页、20 次展开和 6 组筛选，防止循环。自有域名的 Eightfold 模板需确认唯一租户及雇主名称，读取限制在该域。每次跳转逐跳检查同源。
 - rejected: 仅依据页面脚本或域名相似容易认错租户。
@@ -168,7 +168,7 @@
 ### D-20261213-careers-routing 读取入口与最后一次完整结果
 - tier: B
 - decided_by: agent
-- reviewed: false
+- reviewed: true
 - found_by: review
 - status: active
 - why: 原网页仅在尚无核实或确认的子站时兜底。后续探测缺少旧站时保留原站和启停选择，全部停用时不自行回退。读取地址保留安全的筛选参数和前端路由，展示的样例另行缩减。子站历史附平台和站点短号，同名时加关注编号，仅完整结果刷新成功时间和下降基线。内置读取保持原入口，匿名访问受限于相应公开站点及必要资源，逐跳校验。
@@ -178,7 +178,7 @@
 ### D-20261213-careers-retention 试读翻页与请求重放
 - tier: B
 - decided_by: agent
-- reviewed: false
+- reviewed: true
 - found_by: review
 - status: active
 - why: 历史按批次倒序每页 20 批。任务完成起 30 天删除样例，90 天删除批次与相关通知，缺完成时间的已结束任务以创建时间为准。请求号只在对应批次留存期间防重，重新关注以新轮次处理。
@@ -188,7 +188,7 @@
 ### D-20261213-careers-evidence 复核边界与重复申请保护
 - tier: B
 - decided_by: agent
-- reviewed: false
+- reviewed: true
 - found_by: review
 - status: active
 - why: 只比较相关站点配置，每轮最多安排 20 条复核，详情请求限时 12 秒。网页可见性不确定时保留待核实，明确关闭需无相反证据。疑似重复涵盖窗口内已归档的公开申请。双边已有申请或同岗证据不足时保留两边并阻止发送，单次开放结果不能解除冲突。公开岗位首次发送结果不明即转入核实，目标改变时不允许据新页面判定旧申请未送达。
@@ -199,7 +199,7 @@
 ### D-20261213-careers-board-proof 招聘站归属复查与共享冷却
 - tier: B
 - decided_by: agent
-- reviewed: false
+- reviewed: true
 - status: active
 - why: 同一服务多个站点共用请求额度。重启后即使剩余冷却不足 90 秒也应等待，入口探测至少间隔 20 秒。具体招聘动作只允许核实候选站点，自动接入还需要独立的目标归属证据。只含租户名的 Oracle 门户须从同站搜索结果核对真实岗位链接、雇主声明和版权署名。
 - rejected: 冷却期跳过的站点无法推断识别结果。仅看标题缩写、品牌相似或错误页面的署名都可能误接。
@@ -208,7 +208,7 @@
 ### D-20261213-careers-resume 中断批次的活动页重试
 - tier: B
 - decided_by: agent
-- reviewed: false
+- reviewed: true
 - status: active
 - why: 活动页重试要让同一任务和未写入结果的失败批次在一个事务中重新入队。原关注和版本需有效，已有较新的重叠批次、已写入结果或已到保留期限时应拒绝。自动复核与岗位列表使用同一待核实条件。
 - rejected: 只更新队列状态会导致没有执行读取就报完成。重试旧批次覆盖最新结果会使用户看到过期的站点状态。
@@ -217,7 +217,7 @@
 ### D-20261213-careers-cooldown 站点限流后的识别任务与公开页面读取
 - tier: B
 - decided_by: agent
-- reviewed: false
+- reviewed: true
 - status: active
 - why: 站点入口本身受限时继续在同一轮请求会占用其他雇主共用的额度。记录页面拒绝与服务给出的等待时间，阻止在冷却期再次导航，保留只有接口受限时原有的页面读取。没有核实成功站点的识别批次可以在原任务上延后两次，保留版本、取消、暂停和新请求取代旧请求的语义。已核实的站点及时交付，不让另一站的限流拖住整批。
 - rejected: 切换浏览器无法保证站点接受请求。延时期间占用后台工作线程会挡住其他平台。安全检查和普通拒绝不得触发同样的自动重试。
@@ -226,7 +226,7 @@
 ### D-20261213-careers-scroll Oracle 列表加载与读取预算
 - tier: B
 - decided_by: agent
-- reviewed: false
+- reviewed: true
 - status: active
 - why: 大型公开招聘页的总数可能超过 80 轮能显示的数量。取代 D-20261213-careers-owner 中的滚动上限，保留归属条件。按首屏总数停止，最多 320 轮，只提取新增链接的卡片。跳过字体、图像和音视频，仅在已授权静态资源传输中断时补试一次。可见空结果和列表总数矛盾时不得当作空列表。
 - rejected: 不限制循环会在滚动异常时持续占用浏览器。对拒绝响应反复加载或直接访问内部接口会超出访问约定。
