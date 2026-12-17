@@ -56,6 +56,11 @@ TEXT = {
 def launch_command() -> list[str]:
     """How to start this launcher again, without a console window where the platform has that notion."""
     exe = Path(sys.executable)
+    if os.environ.get("AUTOAPPLY_UPDATE_CONTROLLER"):
+        # Shortcuts must survive cleanup of individual managed release folders.
+        root_exe = config.DATA.parent / ".venv/Scripts/python.exe"
+        if root_exe.is_file():
+            exe = root_exe
     if sys.platform == "win32" and exe.name.lower() == "python.exe" and (exe.parent / "pythonw.exe").exists():
         exe = exe.parent / "pythonw.exe"
     return [str(exe), "-m", "autoapply.launcher"]
@@ -391,6 +396,8 @@ class Launcher:
         """A restart asked for from outside the menu (``scripts/stage_local_release.py --restart``, a script on this
         computer): the same restart as the menu's, begun by a file in the data folder."""
         asked = config.DATA / "run" / "restart-request"
+        if os.environ.get("AUTOAPPLY_UPDATE_CONTROLLER") and (asked.parent / "controller-restart").is_file():
+            asked = asked.parent / "controller-restart"
         if not asked.is_file():
             return False
         asked.unlink(missing_ok=True)
@@ -710,10 +717,10 @@ class Launcher:
         finally:
             self._restart_lock.release()
 
-    def run(self, *, open_page: bool = True) -> None:
+    def run(self, *, open_page: bool = True, setup=None) -> None:
         import pystray
 
-        if not self.attached:     # (in the background: the icon shows "starting" meanwhile)
+        if not self.attached and not self.server.owned:     # (in the background: the icon shows "starting" meanwhile)
             threading.Thread(target=self.start_fresh, name="autoapply-start", daemon=True).start()
         self.icon = self._icon_class()(NAME, make_icon("starting"), f"{NAME} - {self.t['starting']}", self.menu())
         threading.Thread(target=self._loop, daemon=True, name="launcher-status").start()
@@ -726,7 +733,7 @@ class Launcher:
                     time.sleep(1)
 
             threading.Thread(target=when_up, daemon=True).start()
-        self.icon.run()
+        self.icon.run(setup=setup)
 
 
 def main(argv: list[str] | None = None) -> None:

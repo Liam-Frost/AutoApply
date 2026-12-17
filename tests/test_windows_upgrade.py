@@ -191,3 +191,43 @@ def test_slow_live_primary_keeps_ownership_past_health_deadline(app_env, monkeyp
     update_handoff._start_service(SimpleNamespace(server=server, _wait_healthy=check), config.DATA.parent)
     assert starts == [config.ROOT]
     assert probes == [server, server]
+
+
+def test_windows_tray_handoff_retires_only_the_launching_icon(app_env):
+    import os
+    import subprocess
+    import sys
+    import threading
+
+    if os.name != "nt":
+        return
+    import pystray
+    from autoapply import launcher, runstate
+
+    ready = threading.Event()
+    old = pystray.Icon(launcher.NAME)
+    thread = threading.Thread(target=old.run, kwargs={"setup": lambda _: ready.set()}, daemon=True)
+    marker = runstate.mark("launcher")
+    thread.start()
+    try:
+        assert ready.wait(10)
+        # The real pystray windows stay hidden. Exercise the Windows venv redirector
+        # and the native message loop without opening a menu on the user's desktop.
+        subprocess.run([sys.executable, "-c", """
+from types import SimpleNamespace
+from autoapply import update_handoff
+windows = update_handoff._legacy_icon_windows()
+assert windows
+def run(*, open_page, setup):
+    assert not open_page
+    icon = SimpleNamespace(visible=False)
+    setup(icon)
+    assert icon.visible
+update_handoff._adopt_tray(SimpleNamespace(run=run), windows)
+"""], check=True, timeout=30)
+        thread.join(5)
+        assert not thread.is_alive()
+    finally:
+        marker.unlink(missing_ok=True)
+        if thread.is_alive():
+            old.stop()

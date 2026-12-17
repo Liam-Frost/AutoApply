@@ -43,7 +43,8 @@ def feed(folder):
     ca, pem = folder.parent / "test.crt", folder.parent / "test.key"
     ca.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     pem.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(ca, pem)
     pem.unlink()
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(http.server.SimpleHTTPRequestHandler, directory=folder)) as server:
@@ -100,6 +101,30 @@ def wait_for(fn, timeout=180):
             pass
         time.sleep(0.5)
     raise TimeoutError(str(fn))
+
+
+def menu_restarts(port):
+    """Use the upgraded tray's real restart action on the migrated database."""
+    from autoapply import config, db, launcher
+
+    assert config.ROOT.name == FIRST
+    controller = launcher.Launcher(port)
+    assert not controller.attached
+    try:
+        controller.start_fresh()
+        controller._wait_healthy(controller.server)
+        for _ in range(2):
+            worker = controller.server.worker
+            controller.menu_action("restart")
+            wait_for(lambda: not controller._restart_lock.locked())
+            controller._wait_healthy(controller.server)
+            assert worker != controller.server.worker
+            assert controller.server.get("/api/system/update")["current"] == FIRST
+            assert db.get_setting("upgrade.sentinel") == "after"
+        print("two consecutive tray restarts preserved migrated data", flush=True)
+    finally:
+        controller.quit()
+        db.reset_engine()
 
 
 def scenario(url, case):
@@ -213,6 +238,9 @@ def scenario(url, case):
             # finish the validated pending switch without another UI action.
             tray.server.stop()
             wait_for(lambda: not tray.server.up(), 30)
+            release = config.DATA / "releases" / FIRST
+            subprocess.run([str(py), "-I", __file__, "--menu", str(port)], cwd=release, check=True,
+                           env={**os.environ, "AUTOAPPLY_ROOT": str(release), "AUTOAPPLY_UPDATE_CONTROLLER": FIRST})
             (run / "next-release").write_text(SECOND, encoding="utf-8")
             (run / "update-drain").touch()
             restart()
@@ -300,7 +328,9 @@ def main():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--scenario"]:
+    if sys.argv[1:2] == ["--menu"]:
+        menu_restarts(int(sys.argv[2]))
+    elif sys.argv[1:2] == ["--scenario"]:
         scenario(*sys.argv[2:])
     else:
         main()

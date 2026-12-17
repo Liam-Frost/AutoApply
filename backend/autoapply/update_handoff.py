@@ -113,8 +113,60 @@ def _start_service(controller, previous: Path) -> None:
         pending.replace(active)
 
 
+def _legacy_icon_windows() -> list[tuple[int, int]]:
+    """Find only our launching tray, allowing for the Windows venv redirector."""
+    import re
+
+    from . import config, launcher
+
+    run = config.DATA / "run"
+    if not any(run.glob("launcher-*.pid")):
+        return []
+    import win32com.client
+    import win32gui
+    import win32process
+
+    pid = os.getppid()
+    if not (run / f"launcher-{pid}.pid").is_file():
+        parent = win32com.client.GetObject(f"winmgmts:Win32_Process.Handle='{pid}'")
+        pid = int(parent.ParentProcessId)
+    marker = run / f"launcher-{pid}.pid"
+    if not marker.is_file() or marker.read_text(encoding="ascii").strip() != str(pid):
+        return []
+    windows = []
+
+    def collect(hwnd, _):
+        if (win32process.GetWindowThreadProcessId(hwnd)[1] == pid
+                and re.fullmatch(re.escape(launcher.NAME) + r"[0-9]+SystemTrayIcon", win32gui.GetClassName(hwnd))):
+            windows.append((pid, hwnd))
+        return True
+
+    win32gui.EnumWindows(collect, None)
+    return windows
+
+
+def _adopt_tray(controller, windows) -> None:
+    """Retire the old icon only after the healthy controller owns a working menu."""
+    from pystray._util.win32 import WM_STOP
+    import win32gui
+    import win32process
+
+    from . import runstate
+
+    def ready(icon):
+        icon.visible = True
+        runstate.mark("launcher")
+        # pystray creates a menu window and an icon window of the same class.
+        # Only the latter handles WM_STOP. Do not call quit (it stops our service).
+        for pid, hwnd in windows:
+            if win32gui.IsWindow(hwnd) and win32process.GetWindowThreadProcessId(hwnd)[1] == pid:
+                win32gui.PostMessage(hwnd, WM_STOP, 0, 0)
+
+    controller.run(open_page=False, setup=ready)
+
+
 def _supervise(port: int, previous: Path) -> None:
-    """The old tray still owns this process. New switches use a writer-aware controller."""
+    """Use a writer-aware controller for both menu and automatic restarts."""
     from . import config, launcher
 
     os.environ["AUTOAPPLY_UPDATE_CONTROLLER"] = config.ROOT.name
@@ -123,6 +175,14 @@ def _supervise(port: int, previous: Path) -> None:
         raise RuntimeError("Update port already in use")
     controller.release = config.ROOT
     _start_service(controller, previous)
+    try:
+        windows = _legacy_icon_windows()
+        if windows:
+            _adopt_tray(controller, windows)
+            if controller._stop.is_set():
+                return
+    except Exception:
+        logging.getLogger(__name__).exception("Could not take over the tray, keeping the service running")
     request = config.DATA / "run/controller-restart"
     while controller.server.owned:
         if request.is_file():
