@@ -171,6 +171,7 @@ class Hands:
         self.job_id: int | None = None
         self.final_observation = None
         self.uploaded: dict[str, str] = {}
+        self.on_upload = None
         self.n_shots = 0
         self._seen: dict[str, str] = {}      # the controls as they were last told to the agent: number -> its line
         self._per_pixel = 1.0                # how many of the page's own pixels one pixel of the last picture stands for
@@ -487,6 +488,8 @@ class Hands:
             stop()
         self.failed_uploads.discard((ref, selector))
         self.uploaded[file] = path
+        if self.on_upload:
+            self.on_upload(file, path)
         return f"gave {Path(path).name!r} to [{at['ref']}]." + settled
 
     def _give_file(self, at, path):

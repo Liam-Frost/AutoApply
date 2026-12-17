@@ -145,7 +145,8 @@ _ARM = """([x,y,known]) => {
  if(!hit || (known && !target?.contains(hit)) || doc.readyState==='loading'
     || hit.closest(':disabled,[aria-disabled=true],[inert]')) return false;
  const button=hit.closest('button,input,[role=button]')||target||hit;
- const state=window.__aaTrace={button,clicked:false};
+ const inputs=new Set([...doc.querySelectorAll('input,select,textarea')].filter(e=>!e.disabled && e.getClientRects().length));
+ const state=window.__aaTrace={button,inputs,clicked:false};
  state.listener=e=>{if(e.composedPath().includes(button)) state.clicked=true};
  doc.addEventListener('click',state.listener,true);
  return true;
@@ -154,7 +155,9 @@ _STATE = """() => {
  const s=window.__aaTrace, b=s?.button;
  return [s?.clicked??null,!!(b?.isConnected && (b.matches(':disabled,[aria-disabled=true],[aria-busy=true]')
    || b.form?.matches('[aria-busy=true]'))),
-   (document.body?.innerText||'').slice(-6000)];
+   (document.body?.innerText||'').slice(-6000),
+   !!s?.inputs && [...b.ownerDocument.querySelectorAll('input,select,textarea')].some(
+      e=>!s.inputs.has(e) && !e.disabled && e.getClientRects().length)];
 }"""
 _CLEAR = """()=>{const s=window.__aaTrace;if(s){
  s.button.ownerDocument.removeEventListener('click',s.listener,true);delete window.__aaTrace}}"""
@@ -165,7 +168,7 @@ _STALL_SECONDS = 30
 
 
 class NotPressed(ValueError):
-    """The final press was refused before anything reached the page: the one press is not spent."""
+    """The press was refused before anything reached the page."""
 
 
 class Observation:
@@ -273,27 +276,20 @@ class Observation:
         from . import verification
 
         self.outcome = "not_ready"
-        if not known:
-            raise NotPressed("Final click requires a control reference or selector. Nothing was pressed: click the button by its number.")
         before = self.page.evaluate("() => document.body.innerText.slice(-6000)")
         self.baseline = classify(before)
         self.prior_signals = set(_TERMINAL.findall(before.lower()))
-        if self.prior_signals - {"unable to apply"}:
-            self.decision = "prior_receipt"
-            raise ValueError("Check existing receipt before continuing. Do not click.")
         for _ in range(12):
             state = verification.probe(self.page)
             if state is None:
+                # Navigation can detach the document between locating and pressing the control.
                 self.decision = "probe_unavailable"
                 self.page.wait_for_timeout(150)
                 continue
-            if state[2] and not state[0]:
-                self.decision = "prior_page_signal"
-                raise ValueError("Existing page result. Check the outcome without pressing again.")
             if state[0]:
                 self.decision = "before_click"
-                self.outcome = verification.handoff(self.page, self.write, pressed=False, checkpoint=self.checkpoint)
-                raise ValueError("Verification interrupted submission. Recheck the page without replaying the click.")
+                self.outcome = (self.handoff or verification.handoff)(self.page, self.write, pressed=False, checkpoint=self.checkpoint)
+                raise ValueError("Verification interrupted submission. Recheck the page and decide how to continue.")
             if self.page.evaluate(_ARM, [x, y, known]):
                 self.decision = "precheck_clear"
                 self.outcome = "armed"
@@ -312,7 +308,7 @@ class Observation:
         while time.monotonic() - start < timeout:
             try:
                 self.page.wait_for_timeout(250)
-                clicked, busy, text = self.page.evaluate(_STATE)
+                clicked, busy, text, *changed = self.page.evaluate(_STATE)
             except Exception:
                 if self.page.is_closed():
                     self.outcome = "closed"
@@ -320,6 +316,10 @@ class Observation:
                 continue
             if clicked is not None:
                 self.clicked = clicked
+            # A new form step needs the agent, even while a background challenge is active.
+            if changed and changed[0]:
+                self.outcome = "input_requested"
+                break
             busy_seen |= busy
             reason = classify(text)
             if reason and reason != self.baseline:
@@ -368,8 +368,12 @@ class Observation:
                         self.decision = "awaiting_receipt"
                         self.outcome = "settled"
                         break
-                if not rejected and ((active and (terminal or denied or now - visible_since >= 2)) or stalled):
-                    self.decision = "visible_challenge" if active else "stalled_challenge"
+                if stalled and not active and not rejected:
+                    self.decision = "inspect_page"
+                    self.outcome = "settled"
+                    break
+                if not rejected and active and (terminal or denied or now - visible_since >= 2 or stalled):
+                    self.decision = "visible_challenge"
                     self.handed = True
                     handoff = self.handoff or verification.handoff
                     result = handoff(self.page, self.write, pressed=True, stalled=not active, checkpoint=self.checkpoint)
@@ -381,7 +385,7 @@ class Observation:
                     continue
             if (visible_since or (self.challenge_activity and clicked is True)) and not self.handed and not terminal:
                 continue
-            if not self.pending and (terminal or (not busy and (busy_seen or clicked is None))):
+            if not self.pending and (terminal or (not busy and (busy_seen or clicked is None or clicked is True))):
                 quiet = quiet or now
                 if now - quiet >= 1:
                     self.outcome = "page_signal" if terminal else "settled"

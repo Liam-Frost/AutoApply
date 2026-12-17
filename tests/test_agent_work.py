@@ -965,22 +965,24 @@ def test_a_form_whose_press_got_no_answer_is_sent_again_and_the_applicant_is_ask
     assert _state(agent.job)[0] == "submitted"
 
 
-def test_a_form_pressed_several_times_without_an_answer_is_the_applicants_to_look_at(agent):
+def test_a_form_pressed_several_times_without_an_answer_stays_with_the_agent(agent):
     from autoapply import tasks
-    from autoapply.agent import work
-    from autoapply.models import UNKNOWN, Task
+    from autoapply.models import Task
 
     db.set_setting("submit.policy", "auto")
     pressed = {"outcome": "cannot", "journal": [{"kind": "sending", "button": "Submit application"}], "record": {"summary": "No answer."}}
-    agent.ends += [pressed] * (work.PRESSES + 1)
+    agent.ends += [pressed] * 5
     tasks.enqueue("apply", ref=f"job:{agent.job}", payload={"job_id": agent.job})
-    for _ in range(work.PRESSES + 1):
+    for _ in range(5):
         assert tasks.drain() == 1
         with db.session() as s:
             for t in s.query(Task).filter_by(status="queued", kind="apply"):
                 t.due_at = None
     status, _, cards, _ = _state(agent.job)
-    assert status == UNKNOWN and [k for k, _ in cards] == ["submit"]
+    assert status == "draft_ready" and not [k for k, _ in cards if k == "submit"]
+    with db.session() as s:
+        assert s.query(Task).filter_by(kind="apply", status="queued").count() == 1
+
 
 
 

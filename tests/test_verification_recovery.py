@@ -60,7 +60,7 @@ def test_network_limits_and_restart(scenario):
     assert state()["phase"] == "paused"
 
 
-def test_timeout_recheck_once_and_pinned(scenario):
+def test_timeout_before_submission_can_resume_verification(scenario):
     ctx, clock = scenario
     assert r.handoff(False, False)
     ctx.update(handoff="timeout")
@@ -69,9 +69,11 @@ def test_timeout_recheck_once_and_pinned(scenario):
     clock[0] += timedelta(hours=1)
     assert take(ctx)
     assert ctx["check"]
-    assert not r.handoff(False, False)
-    assert r.finish()["status"] == "blocked"
-    assert not state()["can_continue"]
+    assert r.handoff(False, False)
+    ctx.update(handoff="timeout", prior=True, exposed=True)
+    assert r.finish()["status"] == "cooldown"
+    clock[0] += timedelta(hours=1)
+    assert take(ctx)
 
 
 def test_disabled_driver_never_falls_back(scenario):
@@ -117,7 +119,7 @@ def rejection():
 
 
 @pytest.mark.parametrize("risk", ["prior", "exposed", "missing", "mixed", "partial"])
-def test_uncertain_never_replays(scenario, risk):
+def test_verification_evidence_distinguishes_rejection_from_uncertainty(scenario, risk):
     ctx, _ = scenario
     writes = [rejection()]
     if risk == "mixed":
@@ -126,6 +128,10 @@ def test_uncertain_never_replays(scenario, risk):
         writes[0].pop("error_code")
     ctx.update(intent=True, diagnostic=dict(click_seen=True, writes=writes))
     ctx[risk] = True
+    if risk == "prior":
+        assert r.finish()["status"] == "rejected"
+        assert state()["due"] is not None
+        return
     assert r.finish()["status"] == "unknown"
     assert not r.action(ctx["app_id"], state()["generation"], "continue")
     with db.session() as s:
@@ -330,9 +336,9 @@ def test_verification_wait_credits_budget_on_both_sides_of_click(app_env, tmp_pa
 @pytest.mark.parametrize("path,visible,status,body,expected", [
     ("/api/jobs/123/apply", False, 200, "{}", "awaiting_receipt"),
     ("/api/jobs/123/apply", True, 200, "{}", "visible_challenge"),
-    ("/api/jobs/123/apply", False, 401, "{}", "stalled_challenge"),
-    ("/api/jobs/123/apply", False, 200, '{"error":"verification failed"}', "stalled_challenge"),
-    ("/api/application/save", False, 200, "{}", "stalled_challenge"),
+    ("/api/jobs/123/apply", False, 401, "{}", "inspect_page"),
+    ("/api/jobs/123/apply", False, 200, '{"error":"verification failed"}', "inspect_page"),
+    ("/api/application/save", False, 200, "{}", "inspect_page"),
 ])
 def test_background_challenge_after_application_response(scenario, monkeypatch, path, visible, status, body, expected):
     from autoapply.agent import submission, verification
@@ -368,8 +374,10 @@ def test_background_challenge_after_application_response(scenario, monkeypatch, 
             assert s.get(Application, ctx["app_id"]).status == UNKNOWN
             assert s.query(Task).filter_by(kind="mail", ref=f"confirm:{ctx['app_id']}").count() == 1
             assert not s.query(Task).filter_by(kind="apply", status="queued").count()
-    else:
+    elif visible:
         assert len(calls) == 1 and calls[0]["pressed"]
+    else:
+        assert not calls
 
 
 def test_real_handoff_timeout(scenario, monkeypatch):
@@ -832,3 +840,67 @@ def test_a_receipt_naming_a_longer_number_does_not_settle(scenario):
         ties_to_posting="The list shows Job Req R-00001234567 with status Application Received")})
     work.settle(ctx["app_id"], jid, "", "", "send", result, work.folder_of(ctx["app_id"]))
     assert state()["phase"] == "unknown"
+
+def isolated_verification_page(test):
+    # UI tests keep a Playwright loop on the main thread. Preserve the recovery context in the worker.
+    from contextvars import copy_context
+    from functools import wraps
+
+    @wraps(test)
+    def run(*args, **kwargs):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(copy_context().run, test, *args, **kwargs).result()
+    return run
+
+
+@isolated_verification_page
+def test_restriction_in_verification_frame_is_not_a_human_task(scenario):
+    from playwright.sync_api import sync_playwright
+    from autoapply.agent import verification
+
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_content('<iframe title="captcha" sandbox="allow-scripts" srcdoc="Verify you are human"></iframe>')
+        assert verification.probe(page)[0] is True
+        page.frames[1].evaluate("document.body.textContent='Access is temporarily restricted'")
+        assert verification.probe(page) == verification.RESTRICTED
+        page.set_content("<h1>Access is temporarily restricted</h1>")
+        assert verification.probe(page) == verification.RESTRICTED
+        page.set_content('<p>Enter the verification code to confirm you are human</p><input autocomplete="one-time-code">')
+        assert verification.probe(page) == (False, True, False)
+        browser.close()
+
+    ctx, _ = scenario
+    ctx.update(handoff="restricted", exposed=True, prior=True)
+    assert r.finish()["status"] == "cooldown"
+    assert state()["due"] is not None
+
+@isolated_verification_page
+def test_completed_widget_returns_original_login_to_agent(scenario, monkeypatch):
+    from playwright.sync_api import sync_playwright
+    from autoapply import remote
+    from autoapply.agent import verification, work
+    ctx, _ = scenario
+    events = []
+
+    class Writer:
+        folder = work.folder_of(ctx["app_id"])
+
+        def write(self, kind, **event):
+            events.append(event["state"])
+
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_content("""<form><input type=email><div class="h-captcha"><iframe title="hCaptcha"></iframe>
+            <textarea hidden name="h-captcha-response"></textarea></div><button>Continue</button></form>""")
+        assert verification.probe(page)[0]
+        page.context._native_handoff = page.context._native_shown = True
+        monkeypatch.setattr(remote, "announce", lambda w: page.evaluate("document.querySelector('textarea').value='synthetic'"))
+        assert verification.handoff(page, Writer().write, pressed=False, seconds=6) == "check_result"
+        assert events == ["waiting", "native_control", "check_result"]
+        assert not verification.probe(page)[0] and not page._verification_private
+        page.evaluate("document.querySelector('textarea').value=''")
+        assert verification.probe(page)[0]
+        browser.close()

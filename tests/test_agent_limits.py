@@ -681,3 +681,36 @@ def test_a_question_the_materials_answer_is_closed_by_the_agent_and_no_longer_st
     assert again.answers["Separate each skill with a comma."] == "Python, SQL, Linux"
     assert Desk(folder, None, site="generic:careers.acme.example", mode="auto").asked == []      # closed for the runs after it, too
 
+
+def test_window_can_return_after_verification_without_navigation(desk, monkeypatch, tmp_path):
+    from autoapply.agent import run
+    from autoapply import browser
+    from autoapply.models import Todo
+
+    agent = _carded(desk.make())
+    monkeypatch.setattr(browser, "in_use", lambda: ("playwright", True))
+    monkeypatch.setattr(browser, "show_window", lambda page: None)
+    monkeypatch.setattr(run, "STAYS_SECONDS", 0)
+    monkeypatch.setattr(run, "WAIT_MINUTES", 0.1)
+    _show(desk.page, tmp_path, """<form><input type=email><div class="h-captcha"><iframe title="hCaptcha"></iframe>
+        <textarea hidden name="h-captcha-response"></textarea></div><button>Continue</button></form>
+        <script>setTimeout(()=>document.querySelector('textarea').value='synthetic', 500)</script>""")
+    assert "has gone on" in agent.wait_for_applicant("Human verification", window=True)
+    with db.session() as s:
+        assert not s.query(Todo).filter_by(status="open").count()
+
+
+def test_renamed_upload_history_distinguishes_a_changed_selection(tmp_path):
+    import json
+    from autoapply.agent import approval, run
+
+    path = tmp_path / "local.pdf"
+    path.write_bytes(b"first version")
+    event = dict(kind="file_given", at="12:00", file=path.name, alias="short.pdf", digest=approval.content_digest(path))
+    (tmp_path / "journal.jsonl").write_text(json.dumps(event), encoding="utf-8")
+    selected = {path.name: str(path)}
+    history = run.journal_text(tmp_path, selected)
+    assert "same bytes" in history and "short.pdf" in history and event["digest"] not in history
+    path.write_bytes(b"new version")
+    assert "different bytes" in run.journal_text(tmp_path, selected)
+    assert "version not checked" in run.journal_text(tmp_path, {})

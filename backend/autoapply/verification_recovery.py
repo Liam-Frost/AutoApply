@@ -369,8 +369,6 @@ def remember(phase, delay=0, *, attempt_id=None, **fields):
             else:
                 delay = max(delay, (900, 3600)[count])
                 fields["net"] = count + 1
-        if phase == "cooldown" and row.state.get("checked"):
-            phase = "blocked"
         if phase == "cooldown":
             fields["checked"] = True
         if phase in ("network", "cooldown", "rejected"):
@@ -409,7 +407,7 @@ def handoff(pressed, stalled):
     if not ctx:
         return True
     ctx["pinned"] = True
-    if ctx.get("check") or ctx.get("handoff") or ctx.get("prior_handoff"):
+    if ctx.get("handoff") == "waiting":
         ctx["handoff"] = "repeat"
         return False
     ctx["handoff"] = "waiting"
@@ -432,7 +430,7 @@ def guard(s, app, clicking):
             or unsafe(app.job, now()) or row.state["snapshot"] != signature(app)):
         raise ValueError("Recovery is paused or approval changed.")
     if ctx and not clicking:
-        if ctx.get("intent") or ctx.get("exposed") or (ctx.get("pinned") and ctx.get("prior")):
+        if ctx.get("intent"):
             raise ValueError("A previous send needs verification.")
         ctx["intent"] = True
         row.state = dict(row.state, intent=True)
@@ -444,6 +442,10 @@ def finish(*, attempt_id=None):
         return None
     diagnostic = ctx.get("diagnostic", {})
     blocked, rejected, delay = evidence(diagnostic)
+    # A reserved web attempt without a receipt goes back to the agent. Only an explicit
+    # rejection needs the verification-specific cooldown. The caller closes the attempt.
+    if attempt_id and not rejected:
+        return None
     if diagnostic.get("handoff_decision") == "awaiting_receipt":
         if remember("unknown", attempt_id=attempt_id):
             return {"status": ctx["phase"]}
@@ -452,10 +454,12 @@ def finish(*, attempt_id=None):
         ctx["pinned"] = True
     result = ctx.get("handoff")
     if blocked or result or ctx.get("network") or ctx.get("unavailable") or (ctx.get("intent") and ctx.get("pinned")):
-        if (ctx.get("prior") and ctx.get("pinned")) or ctx.get("exposed") or ctx.get("missing"):
+        if result in ("timeout", "restricted") and not ctx.get("intent"):
+            phase = "cooldown"
+        elif rejected and attempt_id:
+            phase = "rejected"
+        elif ctx.get("missing") or ctx.get("exposed"):
             phase = "unknown"
-        elif rejected and ctx.get("intent") and ctx.get("settled"):
-            phase = "blocked"
         elif rejected and ctx.get("intent"):
             phase = "rejected"
         elif ctx.get("intent") or blocked:

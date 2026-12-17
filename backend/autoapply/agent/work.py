@@ -278,23 +278,25 @@ def _unconfirmed_attempt(app_id: int, attempt_id: int, title: str) -> dict:
 
 def _press_unanswered(app_id: int, job_id: int, title: str, attempt_id: int | None, folder: Path, rec: dict,
                       task_payload: dict | None, *, steps: int = 0) -> dict[str, Any]:
-    """The run pressed the button that sends a web application and no confirmation came (or the run was cut off
-    after it). On a form that is far more often a press the site did not take - a browser it does not trust, a session
-    that ran out - than an application that went out unseen, and resubmitting a web application costs nothing: it is
-    settled as not sent and taken up again in a few minutes (a confirmation mail that comes meanwhile settles it), up
-    to PRESSES times in a row. Only after that, or for an application sent by e-mail, is the outcome "not known"."""
+    """Return an unanswered form to the agent with backoff. Only mail needs duplicate protection."""
     from .. import delivery_review, tasks
     from . import approval
 
-    if _by_mail(job_id) or _handoff_risk(folder) or _unanswered(folder) >= PRESSES:
+    if _by_mail(job_id):
         if attempt_id:
             return _unconfirmed_attempt(app_id, attempt_id, title)
         lifecycle.outcome_unknown(app_id, title, T("server.agent.work.theAgentWasAbout"))
         if not (task_payload or {}).get("single_run"):
             tasks.enqueue_later("apply", ref=f"job:{job_id}", payload={**(task_payload or {}), "job_id": job_id}, minutes=3, priority=30)
         return {"status": UNKNOWN, "steps": steps}
+    ctx = recovery.current.get()
+    if ctx and ctx.get("phase") in ("running", "handoff"):
+        if not recovery.remember("idle", intent=False):
+            return {"skipped": "recovery superseded"}
     single = bool((task_payload or {}).get("single_run"))
-    _unanswered(folder, add=1)
+    delay = min(60, 3 * _unanswered(folder, add=1))
+    if ctx:
+        delay = max(delay, recovery.evidence(ctx.get("diagnostic", {}))[2] / 60, ctx.get("retry_after", 0) / 60)
     with db.session() as s:
         delivery_review.writer(s)
         app = s.get(Application, app_id)
@@ -320,7 +322,7 @@ def _press_unanswered(app_id: int, job_id: int, title: str, attempt_id: int | No
         return {"status": "pressed_no_answer", "steps": steps}
     payload = {k: v for k, v in (task_payload or {}).items() if k != "_recovery"}
     tasks.enqueue_later("apply", ref=f"job:{job_id}", payload={**payload, "job_id": job_id, "after": "a press that got no answer"},
-                        minutes=3, priority=30)
+                        minutes=delay, priority=30)
     return {"status": "pressed_no_answer", "steps": steps}
 
 
@@ -428,9 +430,9 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
                                                              f"How it is applied for: {job.channel}" if job.channel else "") if x))
     folder, site = folder_of(app_id), brief.site_key(posting.url)
     ctx["prior"] = mode == "verify" or recovery.history(folder, ctx.get("settled")) or bool(draft and draft.schema.get("prior_submission"))
-    if ctx["prior"] and ctx.get("pinned"):
-        recovery.remember("unknown")
-        return {"status": UNKNOWN}
+    if mode in ("send", "auto") and not email_delivery and (ctx["prior"] or task_payload.get("after")):
+        instructions += (" Check the site and mail for an earlier receipt for this exact job. If none, complete the web application. "
+                         "A prior press or emailed code does not prove receipt. Continue through the form and confirm as needed.")
     from .. import tasks
 
     instructions_on_file = _instructions(folder, instructions)
@@ -621,7 +623,7 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
             confirmed = result.outcome == "submitted" and all(str(conf.get(k) or "").strip() for k in ("url", "words", "ties_to_posting"))
             if not confirmed:
                 interrupted = recovery.finish(attempt_id=attempt_id)
-                if interrupted and interrupted.get("status"):
+                if interrupted:
                     return interrupted
                 return _press_unanswered(app_id, job_id, title, attempt_id, folder, result.record or {}, task_payload,
                                          steps=result.steps)
@@ -1109,9 +1111,7 @@ def settle(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
         _sign_in_not_needed(site)
         return {"status": "submitted", "steps": result.steps, "seconds": result.seconds}
     if _was_sending(folder, began) and mode != "verify":
-        # The run said it was about to send, and did not say what came of it. A form: taken up again (every source,
-        # every sending mode). An application sent by e-mail, or a form pressed several times without an answer: the
-        # outcome is not known, and it is looked for before anything else (_press_unanswered).
+        # Resume web work even when the previous browser lost its response.
         return _press_unanswered(app_id, job_id, title, attempt_id, folder, rec, payload, steps=result.steps)
     if payload.get("single_run") and (result.outcome in ("upgrade_checkpoint", "material_pending")
                                       or (not result.outcome and result.stopped != "stopped")):
@@ -1350,9 +1350,6 @@ def _same_form(app_id: int) -> bool:
     return app_id in same_forms(only=app_id)
 
 
-PRESSES = 3      # presses that got no answer, one run after another, before the applicant is asked to look
-
-
 def _by_mail(job_id: int) -> bool:
     with db.session() as s:
         job = s.get(Job, job_id)
@@ -1455,9 +1452,6 @@ def _verified(app_id: int, job_id: int, title: str, result: run.Result, *, began
     """A run that only looked whether the application had gone out."""
     if result.outcome == "ready":      # it is not out: the site shows it as not sent. It may be worked again.
         from .. import delivery_review
-
-        if _handoff_risk(folder_of(app_id), through_checks=True):
-            return {"status": UNKNOWN, "note": str(result.record.get("summary") or result.stopped)[:400]}
 
         with db.session() as s:
             delivery_review.writer(s)

@@ -84,22 +84,29 @@ def test_tray_access_and_cleanup(app_env):
     assert client.post(path + "/input", json=data).status_code == 404
 
 
-def test_ambiguous_handoff_only_schedules_verification(app_env, tmp_path, monkeypatch):
-    from autoapply import lifecycle, tasks
-    from autoapply.models import UNKNOWN
+@pytest.mark.parametrize("channel", ["employer site", "email"])
+def test_ambiguous_handoff_resumes_web_but_only_verifies_mail(app_env, tmp_path, channel):
+    from autoapply import db
+    from autoapply.models import UNKNOWN, Application, Job, Task
 
-    calls = []
-    monkeypatch.setattr(lifecycle, "outcome_unknown", lambda *args: calls.append("unknown"))
-    monkeypatch.setattr(tasks, "enqueue_later", lambda *args, **kwargs: calls.append("check"))
-    monkeypatch.setattr(tasks, "enqueue", lambda *args, **kwargs: pytest.fail("unexpected resend"))
-    monkeypatch.setattr(work, "folder_of", lambda app_id: tmp_path)
+    with db.session() as s:
+        job = Job(source="manual", source_id="handoff", channel=channel, apply_url="https://example.invalid/apply")
+        app = Application(job=job, status="executing")
+        s.add(app)
+        s.flush()
+        aid, jid = app.id, job.id
     journal = tmp_path / "journal.jsonl"
     journal.write_text('{"kind":"verification_handoff","pressed":true}', encoding="utf8")
     result = SimpleNamespace(record={}, outcome="ready", steps=1, stopped="")
-    assert work.settle(1, 2, "test", "test", "auto", result, tmp_path)["status"] == UNKNOWN
-    assert calls == ["unknown", "check"]
-    assert work.mode_for(UNKNOWN, None) == "verify"
-    with journal.open("a", encoding="utf8") as f:
-        f.write('\n{"kind":"run","mode":"verify"}')
-    assert work.settle(1, 2, "test", "test", "verify", result, tmp_path)["status"] == UNKNOWN
-    assert calls == ["unknown", "check"]
+    status = work.settle(aid, jid, "test", "test", "auto", result, tmp_path)["status"]
+    with db.session() as s:
+        app = s.get(Application, aid)
+        retry = s.query(Task).filter_by(kind="apply", ref=f"job:{jid}", status="queued").one()
+        assert retry.due_at
+        if channel == "email":
+            assert status == app.status == UNKNOWN
+            assert work.mode_for(app.status, None) == "verify"
+        else:
+            assert status == "pressed_no_answer"
+            assert app.status == "draft_ready"
+            assert retry.payload["after"] == "a press that got no answer"

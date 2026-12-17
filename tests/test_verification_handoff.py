@@ -91,7 +91,7 @@ def test_persistent_frame_and_private_timeout(app_env, monkeypatch):
         assert page._verification_private
 
 
-def test_stall_even_when_button_recovers(monkeypatch):
+def test_background_traffic_without_a_visible_challenge_returns_to_agent(monkeypatch):
     from autoapply.agent import submission
     calls = []
     class Page:
@@ -118,7 +118,8 @@ def test_stall_even_when_button_recovers(monkeypatch):
     trace.headers(1,200)
     trace.complete(1)
     trace.wait(timeout=3)
-    assert len(calls)==1 and calls[0]["pressed"] and calls[0]["stalled"]
+    assert not calls
+    assert trace.decision == "inspect_page" and trace.outcome == "settled"
 
 
 @isolated_browser

@@ -44,7 +44,7 @@ BROWSERS = {"playwright": "the automated browser (a Chromium this program starts
 _guards = ContextVar("delivery_guards", default=(None, None, None))
 
 
-CODE_ACTIONS = 12      # clicks, keys and typing allowed to enter a code a site mailed after the press, and confirm it
+
 
 
 @contextmanager
@@ -226,14 +226,11 @@ class Desk:
         self.upgrade_checkpoint = False
         self.sending_started = False
         self.send_requested = False
-        self.sent_gesture = False
         self.check_access = None
         self.before_send = None
         self.submission: dict[str, Any] = {}
         self.send_notes: list[str] = []      # where the form differed from the approved record, or a file was substituted
         self.send_blocked = False
-        self.code_after_send = 0      # actions left to type in a code the site asked for after the press, and confirm it
-        self._fin = False
         self.submission_observation = None
         self.password_attempted = False
         self.automatic_sign_in = False
@@ -366,12 +363,6 @@ class Desk:
         def check_action(name):
             if self.check_access:
                 self.check_access()
-            if self.send_requested and self.before_send:
-                if self._fin:
-                    return
-                if not self.sending_started or self.sent_gesture or name not in ("click", "press"):
-                    raise RuntimeError("Stop and verify the submission outcome before any further action.")
-                self.sent_gesture = True
 
         def checked(actions):
             for action in actions or []:
@@ -380,9 +371,6 @@ class Desk:
 
         def kept(t: llm.Tool) -> llm.Tool:
             def run(**kw: Any) -> Any:
-                self._fin = fin = self._finishing(t.name)
-                if fin:
-                    self.code_after_send -= 1
                 if getattr(self.hands.page, "_verification_private", False) and t.name not in ("log", "report"):
                     raise ValueError("Verification incomplete. Stop and report without another action.")
                 dialogs = getattr(self.hands, "dialogs", None)
@@ -393,37 +381,37 @@ class Desk:
                 if t.name in ("click", "press", "type", "choose", "upload", "script", "goto", "type_password", "back",
                               "sending", "email_application", "cover_letter", "tailor_resume", "make_file", "hand_window"):
                     check_action(t.name)
-                if t.name in ("mail", "ask_code") and self.sending_started and self.mode in ("send", "auto"):
-                    self.code_after_send = CODE_ACTIONS      # (a code fetched after the press: see _finishing)
-                if self.send_blocked and t.name not in ("log", "report", "look", "read", "controls", "wait", "tabs", "mail", "ask_code") \
-                        and not fin:
-                    # (set only by a human verification that ended, or after the one press that sends: the outcome
-                    # is read, nothing is replayed)
-                    raise ValueError("Read the page and report what it shows. Do not replay an action.")
+                if self.send_blocked and t.name not in ("log", "report", "look", "read", "controls", "wait", "tabs", "mail", "ask_code"):
+                    raise ValueError("Verification incomplete. Stop and report.")
                 if self.on_checkpoint is not None and not self.on_checkpoint(t.name):
                     raise RuntimeError("This worker no longer owns the task")
-                if (not self.sending_started and not self.send_blocked and self.mode in ("prepare", "auto", "send", "hand_over")
+                if (not self.send_blocked and not (self.sending_started and self.submission_observation is None and t.name == "click")
+                        and self.mode in ("prepare", "auto", "send", "hand_over")
                         and t.name not in ("log", "wait", "report", "mail", "done")):
                     from . import verification
                     state = verification.probe(self.hands.page)
+                    if state == verification.RESTRICTED:
+                        from ..verification_recovery import current
+                        ctx = current.get()
+                        if ctx is not None:
+                            ctx["handoff"] = "restricted"
+                        if not getattr(self, "_restriction_reported", False):
+                            self._restriction_reported = True
+                            self.write("access_restricted")
+                            raise ValueError("The site reports temporary access restrictions. There is no verification task for the applicant. "
+                                             "Check the page and report the restriction if it persists. Do not bypass it.")
                     if state and state[0]:
-                        result = self._verify(self.hands.page, self.write, pressed=False, checkpoint=self.on_checkpoint)
-                        if result != "recheck":
+                        result = self._verify(self.hands.page, self.write, pressed=self.sending_started, checkpoint=self.on_checkpoint)
+                        if result not in ("recheck", "check_result"):
                             self.send_blocked = True
-                        raise ValueError("Verification handoff ended: " + result + ". Read the page again. Do not replay the action.")
-                if self.sending_started and self.mode in ("send", "auto") and t.name not in ("read", "look", "controls", "log", "report", "wait", "tabs", "mail", "ask_code") \
-                        and not fin:
+                        raise ValueError("Verification handoff ended: " + result + ". Read the page and decide how to continue.")
+                if self.sending_started and t.name in ("click", "press"):
                     from . import approval, work
-                    self.send_blocked = True
-                    if t.name != "click" or kw.get("double") or len(self._said()) != self.heard_at_send:
-                        raise ValueError("Use one click after sending. Check any new applicant instruction.")
-                    try:
-                        if not self._attachments_ready():
-                            raise ValueError("The attachment changed. Request another review.")
-                        approval.reserve(work._initial_draft.get(), self.hands.uploaded, page=self.hands.page)
-                    except ValueError:
-                        self.write("submission_diagnostic", state="local_block")
-                        raise
+                    if len(self._said()) != self.heard_at_send:
+                        raise ValueError("Read the applicant's latest instructions and update the sending record.")
+                    if not self._attachments_ready():
+                        raise ValueError("The attachment changed. Check the files again.")
+                    approval.reserve(work._initial_draft.get(), self.hands.uploaded, page=self.hands.page)
                 if self.sending_started and t.name == "click" and self.submission_observation is None:
                     from .submission import Observation
                     self.submission_observation = Observation(self.hands.page, self.write, handoff=self._verify)
@@ -443,12 +431,6 @@ class Desk:
                         dialogs.check()
                     return out if t.name in ("report", "done") else self._with_words(out)
                 except Exception as e:  # noqa: BLE001 - told to the agent as it is, without what is hidden
-                    from .submission import NotPressed
-                    if isinstance(e, NotPressed):
-                        # The press was refused before it reached the page (the button was covered, still moving, or
-                        # given by a point): nothing went out, so the one press is not spent. (Before, a refused press
-                        # locked the run, and an application filled in full stopped unsent.)
-                        self.sent_gesture = self.send_blocked = False
                     if any(pw in str(e) for pw in self.hidden):
                         raise RuntimeError(self._clean(f"{type(e).__name__}: {e}")) from None
                     raise
@@ -484,20 +466,10 @@ class Desk:
                 return False
         return True
 
-    def _finishing(self, name: str) -> bool:
-        """After the press that sends, a site may ask for a code it mailed ("enter the 8-character code to confirm you're
-        a human") before the application is in. Once the agent has fetched that code (mail, ask_code), typing it in and
-        confirming it are the end of the same send, not a replay: a few clicks, keys and typing (CODE_ACTIONS - a first
-        version allowed one press, and the agent's click into the code box used it). Resubmitting a web form is fine.
-        (Before, every tool but reading was refused after the press, and two applications stopped at the code box.)"""
-        return bool(self.code_after_send > 0 and self.sending_started and name in ("type", "click", "press"))
-
     def sending(self, button: str = "", answers: list[dict] | None = None, files: list[dict] | None = None) -> str:
         """Called immediately before the press that sends the application. If the run is cut off after this and
         before its report, the application may be out: the program then finds that out before anything is pressed
         again (work.py)."""
-        if self.send_requested:
-            raise ValueError("The submission was already requested. Stop and verify its outcome.")
         from .. import delivery_review
         self.send_requested = True
         if getattr(self, "supplements", None) or not self._attachments_ready():
@@ -537,12 +509,18 @@ class Desk:
                 self.reported = self.submission
                 self.send_notes = []
                 try:
-                    self.before_send(self)
+                    if self.sending_started:
+                        if self.check_access:
+                            self.check_access()
+                        notes += approval.reserve(work._initial_draft.get(), self.hands.uploaded, page=self.hands.page) or []
+                    else:
+                        self.before_send(self)
                 finally:
                     self.reported = prior
                 notes += self.send_notes
             else:
-                notes += approval.reserve(work._initial_draft.get(), self.hands.uploaded, preflight=self.hands.page) or []
+                probe = {"page" if self.sending_started else "preflight": self.hands.page}
+                notes += approval.reserve(work._initial_draft.get(), self.hands.uploaded, **probe) or []
         except (ValueError, delivery_review.Conflict):
             self.write("submission_diagnostic", state="local_block")
             raise
@@ -555,7 +533,7 @@ class Desk:
         self.sending_started = True
         self.heard_at_send = self.heard
         self.write("sending", button=str(button)[:120], url=self.hands.page.url)
-        return ("noted. Press it now, then report what the site answers."
+        return ("noted. Press it now. Complete any remaining steps and check for a receipt. You can retry a web form."
                 + ("\nKept with this run for the applicant (the form next to the approved record):\n- " + "\n- ".join(notes[:20]) if notes else ""))
 
     def _credit_wait(self, start):
@@ -786,11 +764,23 @@ class Desk:
             return "The question is closed. In your report, give what you entered for it and where in the applicant's materials it is from."
         return "The question is closed. In your report, give what you entered for it and say that it is the applicant's answer."
 
+    def _credential_key(self, *, typing=False, new=False):
+        from .. import auth
+        from .signin import credential_key
+
+        url = getattr(getattr(self.hands, "page", None), "url", "")
+        key = credential_key(self.site, self.home, url)
+        if key:
+            return key
+        if not typing or (not self.job_id and url.startswith("file:") and (new or self._is_home(self._host()))):
+            return auth.key_for(self.site)
+        raise PermissionError(f"this page is on {self._host()}, which is not where the password of this site belongs")
+
     def _login(self) -> str:
         """The address accounts are made with here: the applicant's, or the one they chose for a new account on this site."""
         from .. import auth
 
-        acct = auth.account(self.site) or {}
+        acct = auth.account(self._credential_key()) or {}
         return str(acct.get("login_email") or "") if acct.get("status") == "register" and acct.get("login_email") else self.login
 
     def _signs_in_with(self) -> str:
@@ -817,7 +807,7 @@ class Desk:
     def account(self) -> str:
         from .. import auth
 
-        acct = auth.account(self.site)
+        acct = auth.account(self._credential_key())
         via = self._signs_in_with()
         if not acct:
             return f"No account is on record for this site. The e-mail address to register or sign in with: {self.login or '(none on record: ask)'}." + via
@@ -844,25 +834,30 @@ class Desk:
         here = self._host()
         if self.automatic_sign_in:
             return "The program already tried the saved sign-in in this run. Read the result or hand the login over."
+        from .signin import MANUAL
+
+        key = self._credential_key(typing=True, new=new)
+        acct = auth.account(key) or {}
+        if acct.get("status") in MANUAL and not (new and acct["status"] == "register"):
+            return "Use the applicant's account choice shown by account()."
         if new:
+            if acct.get("has_password") and acct.get("status") != "register" and self.hands.page.url.startswith("https:"):
+                return "A password is already saved for this login. Check account() and use the existing sign-in."
             pw = secrets.generate_password(max(8, min(int(length or 20), 64)), symbols="".join(c for c in str(symbols) if not c.isalnum() and not c.isspace())[:16])
             self._belongs_here(here)      # an account is being made on this address: its password belongs here from now on
-            auth.upsert_account(self.site, host=self.site.split(":", 1)[-1], email=self._login(), password=pw, status="pending", created_by="agent")      # kept before it is sent
+            auth.upsert_account(key, host=here if key != self.site else key.split(":", 1)[-1], email=self._login(), password=pw, status="pending", created_by="agent")      # kept before it is sent
         else:
-            pw = secrets.get_password(self.site) or ""
+            pw = secrets.get_password(key) or ""
             if not pw:
                 return "No password is stored for this site. Register with new=true if the applicant has no account here, or use sign_in_by_hand."
-            if not self._is_home(here):
-                # The stored password is typed where this site's sign-in lives - the site itself, or an address the
-                # applicant signed in on for it - and nowhere else: a page that only looks like it gets nothing.
-                raise PermissionError(f"this page is on {here or 'no site'}, which is not where the password of this site belongs ({', '.join(sorted(self._homes())) or 'no address on record'}). "
-                                      "If the site's sign-in really lives here, the applicant signs in by hand once (sign_in_by_hand); it is known from then on.")
         if len(pw) >= 6:
             self.hidden.add(pw)
         page = self.hands.page
         page.mouse.click(at["x"], at["y"])
         time.sleep(0.15)
         page.evaluate("() => { const e = window.__aaAt; if (e) { e.setAttribute('data-aa-secret', ''); if (e.select) e.select(); } }")
+        if self._credential_key(typing=True) != key:
+            raise PermissionError("The login changed while selecting the password field.")
         page.keyboard.insert_text(pw)
         if not then_click:
             return ("typed (hidden). If the form wants it a second time (verify password), call this again for that box - without new, so that it is the same password - "
@@ -1493,8 +1488,17 @@ class Desk:
         # something of the applicant only some of the time: a device it remembers passes in a second or two. Whether
         # this one asks is seen by whether it stays; nobody is rung up for a page that goes on by itself.
         was, until = self._place_now(), time.monotonic() + STAYS_SECONDS
-        while time.monotonic() < until:
+
+        def progressed():
             if self._place_now() != was:
+                return True
+            if not window:
+                return False
+            from . import verification
+            return verification.probe(self.hands.page) == (False, True, "completed")
+
+        while time.monotonic() < until:
+            if progressed():
                 at = self._address_now()
                 self.write("went_on", url=at)
                 return f"Nothing was asked of the applicant: the page went on by itself within a few seconds. The window is on {at} now. Look at it and go on."
@@ -1513,7 +1517,7 @@ class Desk:
         if window:
             self.hands.page._person_controls = True
         try:
-            got = self._wait_for_card(todo, left=lambda: self._place_now() != was)
+            got = self._wait_for_card(todo, left=progressed)
         finally:
             if window:
                 self.hands.page._person_controls = False
@@ -1665,8 +1669,8 @@ class Desk:
 
         return [
             llm.Tool("log", "Write a line in this application's journal: a milestone, what you worked around.", spec(["text"], text=s), self.log),
-            llm.Tool("sending", "Call immediately before the one click that sends the application. Give the final answers and uploaded files, "
-                                "in review order, as in report. Omit credentials. Verify selected uploads on the final page. Reuse an existing attachment only after a verified readback. If this fails, stop without pressing.",
+            llm.Tool("sending", "Record the web submission before sending. You may update this record during the same attempt. Give the final answers and uploaded files, "
+                                "in review order, as in report. Omit credentials. Verify selected uploads on the final page. Reuse an existing attachment only after a verified readback. Resolve any errors and try again. Continue through codes, validation and confirmation. Check for a receipt and retry the form if needed.",
                      spec(["answers", "files"], button=s, answers={"type": "array", "items": answer}, files={"type": "array", "items": gave}), self.sending),
             llm.Tool("hand_window", "Give the window to the applicant, who looks the application over and presses the last button themselves (a run told to stop at the last step). "
                                     "Comes back when they are done.", spec(minutes={"type": "number"}), self.hand_window),
@@ -1699,7 +1703,7 @@ class Desk:
                                  "answer): a question the materials answer is not the applicant's to answer. `question`: as it was asked; `answer`: what is entered; "
                                  "`found`: where in their materials it is from - leave it out when the applicant said it.",
                      spec(["question", "answer"], question=s, answer=s, found=s), self.answered),
-            llm.Tool("account", "What the program has on record for this site: the login name, whether a password is stored.", spec(), self.account),
+            llm.Tool("account", "What the program has on record for this site: the login name, whether a password is stored. Check again on the actual login page after a redirect before registering.", spec(), self.account),
             llm.Tool("type_password", "Have the applicant's password for this site typed into the password box `ref` (you do not see it), then press `then_click` (the sign-in or "
                                       "create-account button). `new`: make up and store a password first - for registering an account; a second box that wants the same "
                                       "password again is filled by a second call without `new`. The press is seen through for you: the answer says whether the "
@@ -1780,8 +1784,10 @@ def scene_text(folder: Path) -> str:
             f"going over every field again:\n{sc.get('controls')}")
 
 
-def journal_text(folder: Path) -> str:
+def journal_text(folder: Path, files=None) -> str:
     """What earlier runs wrote down, for the next one: the agent's own lines, what it asked, how each run ended."""
+    from . import approval
+
     p = folder / "journal.jsonl"
     if not p.exists():
         return ""
@@ -1813,6 +1819,14 @@ def journal_text(folder: Path) -> str:
         elif kind == "ended":
             ended = True
             out.append(f"{e['at']} RUN ENDED WITHOUT A REPORT ({e.get('why')}), after {e.get('steps')} tool calls")
+        elif kind == "file_given":
+            name = e.get("file")
+            path = (files or {}).get(name)
+            match = "version not checked"
+            if path and Path(path).is_file():
+                match = ("same bytes as current selection" if approval.content_digest(path) == e["digest"]
+                         else "different bytes from current selection")
+            out.append(f"{e['at']} Gave {name!r} to the browser as {e['alias']!r} ({match}). Check the current site row for acceptance.")
         elif kind == "attachment_observed":
             out.append(f"{e['at']} The site showed attachment {e.get('file')!r} at {e.get('url')}. Check the current row before uploading again.")
         elif kind == "needs_applicant":
@@ -1847,6 +1861,7 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
           before_send: Any = None, check_access: Any = None, _dialogs=None) -> Result:      # noqa: PLR0913
     """Run the agent on one application, on ``page``. Everything it leaves behind is in ``folder``."""
     from .. import agentbudget, sites
+    from . import approval
 
     bound_manifest, bound_before, bound_check = _guards.get()
     manifest_id = bound_manifest or manifest_id
@@ -1871,6 +1886,7 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
     hands.package_id = getattr(applicant, "package_id", None)
     hands.converted = getattr(applicant, "converted", [])
     desk = Desk(folder, hands, site=site, mode=mode, login=applicant.login, answers=answers, job_id=job_id, home=_urlparse(posting.url).hostname or "", on_hand=on_hand, heard=heard)
+    hands.on_upload = lambda name, path: desk.write("file_given", file=name, alias=Path(path).name, digest=approval.content_digest(path))
     hands.check_attachment = desk.check_attachment
     desk.on_checkpoint = on_checkpoint
     desk.before_send, desk.check_access = before_send, check_access
@@ -1895,7 +1911,7 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
     where = (f"This run works in {BROWSERS.get(used or 'playwright', used)}. Its window is "
              + ("on the applicant's screen." if seen else "hidden from the applicant.")
              + (" The application was moved here from the other browser by the run before this one." if changed_browser else ""))
-    goal = brief.goal(posting, applicant, mode=mode, site_notes=known, systems=systems, journal="\n\n".join(x for x in (journal_text(folder), scene_text(folder)) if x),
+    goal = brief.goal(posting, applicant, mode=mode, site_notes=known, systems=systems, journal="\n\n".join(x for x in (journal_text(folder, applicant.files), scene_text(folder)) if x),
                       record=record, answers=answers, browser=where,
                       account=desk.account(), budget=f"About {budget.steps} tool calls and {int(budget.seconds // 60)} minutes for this run. Log where you are before it runs out.")
     if desk.asked:
@@ -1924,15 +1940,6 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
             raise SiteDown(f"{posting.url}: {type(e).__name__}") from e
         desk.write("log", text=f"(the program could not open the posting's address by itself: {type(e).__name__})")
     navigation = time.monotonic() - began
-    from ..verification_recovery import current
-    if (current.get() or {}).get("check"):
-        from . import verification
-        for i in range(5):
-            if i:
-                page.wait_for_timeout(500)
-            if verification.probe(page) != (False, True, False):
-                current.get()["handoff"] = "repeat"
-                return res
     try:
         out = llm.agent(goal, desk.guard(hands.tools() + desk.tools()), system=brief.manual(), kind="apply", on_step=desk.step, budget=budget)
         res.stopped, res.steps, res.said = out.stopped or "end_turn", len(out.steps), (out.final_text or "")[:2000]

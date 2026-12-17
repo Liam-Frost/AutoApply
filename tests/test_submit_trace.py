@@ -57,8 +57,7 @@ def test_trace_watches_non_candidate_and_disconnect(backend, app_env):
                     watcher.arm(17, 15, True)
                 page.evaluate("()=>document.querySelector('#cover').remove()")
                 page.evaluate("()=>document.querySelector('button').disabled=false")
-                with pytest.raises(ValueError):
-                    watcher.arm(17, 15, False)
+                watcher.arm(17, 15, False)
                 page.evaluate("""url=>{
                     const b=document.querySelector('button'); b.disabled=false;
                     b.onclick=async()=>{
@@ -124,7 +123,7 @@ def test_terminal_quiet_period(busy, message, status):
     assert trace.outcome == "page_signal"
 
 
-def test_auto_click_does_not_repeat_on_uncertainty(app_env, tmp_path):
+def test_auto_click_can_continue_on_uncertainty(app_env, tmp_path):
     from autoapply.agent import run, work
 
     class Page:
@@ -142,9 +141,8 @@ def test_auto_click_does_not_repeat_on_uncertainty(app_env, tmp_path):
         assert desk.sending().startswith("noted")
         click = next(t.fn for t in desk.guard(hands.tools()) if t.name == "click")
         click(selector="button")
-        with pytest.raises(ValueError):
-            click(selector="button")
-        assert len(presses) == 1
+        click(selector="button")
+        assert len(presses) == 2
     finally:
         work._initial_draft.reset(token)
 
@@ -180,8 +178,7 @@ def test_a_press_refused_before_the_page_does_not_spend_the_one_press(app_env, t
         with pytest.raises(NotPressed):
             click(selector="button")
         click(selector="button")
-        with pytest.raises(ValueError):
-            click(selector="button")      # ... and the press that did go through is the only one
-        assert presses == ["refused", "pressed"]
+        click(selector="button")
+        assert presses == ["refused", "pressed", "pressed"]
     finally:
         work._initial_draft.reset(token)

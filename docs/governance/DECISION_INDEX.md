@@ -7,23 +7,27 @@ A derived view of every decision log and ADR. The source column says where the f
 
 | ID | Date | Tier | Status | By | Reviewed | Decision | Source |
 |---|---|---|---|---|---|---|---|
+| D-20261217-file-history | 2026-12-17 | B | active | agent | false | 恢复网页申请时对照上传记录 | docs/iterations/2026-12-17-web-agent/decisions.md |
+| D-20261217-login | 2026-12-17 | C | active | human | true | 账号按登录目标和租户选取 | docs/iterations/2026-12-17-web-agent/decisions.md |
+| D-20261217-retry-delay | 2026-12-17 | B | active | agent | false | 网页无响应后的重试间隔 | docs/iterations/2026-12-17-web-agent/decisions.md |
+| D-20261217-web-agent | 2026-12-17 | C | active | human | true | 网页投递由模型判断 | docs/iterations/2026-12-17-web-agent/decisions.md |
 | D-20261215-careers-acceptance | 2026-12-15 | C | active | human | true | 官网来源的真实验收如何收口？ | docs/decisions/log.md |
 | D-20261213-application-supplements | 2026-12-13 | C | active | human | true | 申请缺材料时，用户如何选用或生成文件并交给 Agent 继续准备？ | docs/decisions/log.md |
 | D-20261213-careers-amazon | 2026-12-13 | C | active | human | true | 相同正文与不同招聘编号 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
-| D-20261213-careers-board-proof | 2026-12-13 | B | active | agent | false | 招聘站归属复查与共享冷却 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
-| D-20261213-careers-cooldown | 2026-12-13 | B | active | agent | false | 站点限流后的识别任务与公开页面读取 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
-| D-20261213-careers-evidence | 2026-12-13 | B | active | agent | false | 复核边界与重复申请保护 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261213-careers-board-proof | 2026-12-13 | B | active | agent | true | 招聘站归属复查与共享冷却 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261213-careers-cooldown | 2026-12-13 | B | active | agent | true | 站点限流后的识别任务与公开页面读取 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261213-careers-evidence | 2026-12-13 | B | active | agent | true | 复核边界与重复申请保护 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-hints | 2026-12-13 | C | active | human | true | 待确认、疑似重复和来源停用是拦截申请，还是只作提示？ | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-careers-intake-assertion | 2026-12-13 | C | active | human | true | 受保护测试里检查旧拦截规则的断言怎么处理？ | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
-| D-20261213-careers-learn | 2026-12-13 | B | active | agent | false | 普通网页规则及自有域名 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
-| D-20261213-careers-notify | 2026-12-13 | B | active | agent | false | 试读资格和通知认领 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
-| D-20261213-careers-oracle-assets | 2026-12-13 | B | active | agent | false | Oracle 公开页面静态资源 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
-| D-20261213-careers-owner | 2026-12-13 | B | active | agent | false | 平台归属与列表补充证据 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
-| D-20261213-careers-resume | 2026-12-13 | B | active | agent | false | 中断批次的活动页重试 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
-| D-20261213-careers-retention | 2026-12-13 | B | active | agent | false | 试读翻页与请求重放 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
-| D-20261213-careers-routing | 2026-12-13 | B | active | agent | false | 读取入口与最后一次完整结果 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
-| D-20261213-careers-scroll | 2026-12-13 | B | active | agent | false | Oracle 列表加载与读取预算 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
-| D-20261213-careers-snapshot | 2026-12-13 | B | active | agent | false | 扫描、复核和申请时的身份检查 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261213-careers-learn | 2026-12-13 | B | active | agent | true | 普通网页规则及自有域名 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261213-careers-notify | 2026-12-13 | B | active | agent | true | 试读资格和通知认领 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261213-careers-oracle-assets | 2026-12-13 | B | active | agent | true | Oracle 公开页面静态资源 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261213-careers-owner | 2026-12-13 | B | active | agent | true | 平台归属与列表补充证据 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261213-careers-resume | 2026-12-13 | B | active | agent | true | 中断批次的活动页重试 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261213-careers-retention | 2026-12-13 | B | active | agent | true | 试读翻页与请求重放 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261213-careers-routing | 2026-12-13 | B | active | agent | true | 读取入口与最后一次完整结果 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261213-careers-scroll | 2026-12-13 | B | active | agent | true | Oracle 列表加载与读取预算 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261213-careers-snapshot | 2026-12-13 | B | active | agent | true | 扫描、复核和申请时的身份检查 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261213-discovery-select | 2026-12-13 | B | active | agent | true | 下拉框与滚动 | docs/iterations/2026-12-13-materials-discovery/decisions.md |
 | D-20261213-interview-cards | 2026-12-13 | B | active | agent | true | 已排期的面试直接显示日程入口 | docs/iterations/2026-12-13-interview-scheduling/decisions.md |
 | D-20261213-interview-contract | 2026-12-13 | D | active | human | true | 确认执行合同 | docs/iterations/2026-12-13-interview-scheduling/decisions.md |
@@ -71,13 +75,13 @@ A derived view of every decision log and ADR. The source column says where the f
 | D-20261212-careers-acceptance | 2026-12-12 | C | active | human | true | 90% 识别率的分母和多系统成功条件是什么？如何判定规则复用、改版恢复和两家旧来源迁移达到验收要求？ | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261212-careers-access | 2026-12-12 | C | active | human | true | 官网跳到第三方时，哪些证据足以确认雇主归属并允许自动访问？Oracle 缺少公开接口时，公开页面读取能否计为达标？ | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261212-careers-api | 2026-12-12 | C | active | human | true | 站点确认、启停、重新识别与试读历史如何扩展现有雇主公共接口？ | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
-| D-20261212-careers-batches | 2026-12-12 | B | active | agent | false | 关注批次和任务同事务登记 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261212-careers-batches | 2026-12-12 | B | active | agent | true | 关注批次和任务同事务登记 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261212-careers-closure | 2026-12-12 | C | active | human | true | 下线前核实覆盖哪些来源？多来源结果冲突、访问受限或无法确认时，岗位应显示什么状态？ | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261212-careers-identity | 2026-12-12 | C | active | human | true | 同一雇主下是否要求各系统可单独停用、同一岗位只展示一次？重新识别换源后，旧岗位与申请按什么条件认作同一条？ | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261212-careers-job-review | 2026-12-12 | C | active | human | true | 岗位状态复核与疑似重复判定的公共接口 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261212-careers-preview | 2026-12-12 | C | active | human | true | 试读历史保留哪些岗位信息、保留多久、取消关注后如何处理？哪些内容可通过已配置的外部通知发送？ | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
-| D-20261212-careers-probe | 2026-12-12 | B | active | agent | false | 静态探测先于动态页面读取 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
-| D-20261212-careers-read-budget | 2026-12-12 | B | active | agent | false | 公开页面访问与试读预算 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261212-careers-probe | 2026-12-12 | B | active | agent | true | 静态探测先于动态页面读取 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
+| D-20261212-careers-read-budget | 2026-12-12 | B | active | agent | true | 公开页面访问与试读预算 | docs/iterations/2026-12-10-careers-page-sources/decisions.md |
 | D-20261212-latex-output | 2026-12-12 | C | active | human | true | 哪些申请材料应支持 LaTeX，导入与生成的边界在哪里？ | docs/decisions/log.md |
 | D-20261212-search-fields | 2026-12-12 | C | active | human | true | 多领域求职意向如何参与筛选、评分和向导设置？ | docs/decisions/log.md |
 | D-20261208-characterise-on-late-placement | 2026-12-08 | B | active | agent | true | 事后归属的邮件（手动挂、`rematch_unplaced`、网站查到）在改状态、记轮次之前按所属申请定性；不调用模型，只用收据规则 | docs/iterations/2026-12-07-mail-case-files/decisions.md |
@@ -132,3 +136,4 @@ A derived view of every decision log and ADR. The source column says where the f
 | ADR-0011 | accepted | 原库增量迁移与统一版本核验 | 保留原编号和可兼容读取，统一核对界面、通知及后台实际使用的内容版本。 | docs/adr/ADR-0011-materials-compatibility.md |
 | ADR-0012 | accepted | 以申请中的具体要求为单位补材料 | 申请内记录缺项和所选版本，草案与材料库均进入同一项。 | docs/adr/ADR-0012-application-supplements.md |
 | ADR-0013 | accepted | 产品原则与不变量同级，新增用户触点先问 | 七条产品原则写进宪章并注入每个会话；“禁止放松发送规则”收窄；设计冻结恢复默认自动。 | docs/adr/ADR-0013-product-principles.md |
+| ADR-0014 | accepted | 网页投递的操作权限和恢复 | 在用户授权范围内由 Agent 决定网页操作。产品新增限制必须有明确的失败场景和对应硬约束。 | docs/adr/ADR-0014-web-agent.md |

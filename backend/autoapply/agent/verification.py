@@ -5,19 +5,35 @@ from .. import remote
 from ..say import say as T
 
 
+RESTRICTED = (False, False, "restricted")
+_RESTRICTION = r"/access is temporarily restricted|temporarily blocked (?:your|this) (?:device|network|access)|accès temporairement restreint|访问暂时受限/i"
 _PROBE = r"""([verify,submit,nextStep]) => {
  const visible=e=>{
    const r=e.getBoundingClientRect(), s=getComputedStyle(e);
    return r.width>30 && r.height>20 && s.visibility!=='hidden' && s.display!=='none' && s.opacity!=='0';
  };
  const text=document.body?.innerText||'';
- const prompt=verify.some(term=>text.includes(term)) || /verify (?:that )?you(?:'re| are) (?:a )?human|confirm you(?:'re| are) human|complete (?:the |this )?(?:captcha|security check|human verification)|i.m not a robot|vérifiez que vous êtes humain/i.test(text);
- const frame=[...document.querySelectorAll('iframe')].find(e=>{
+ const code=[...document.querySelectorAll('input')].some(e=>visible(e)&&!e.disabled&&
+   (e.autocomplete==='one-time-code'||/verification code|security code|one.time code|验证码|code de vérification/i.test(text)));
+ const restricted=RESTRICTION;
+ if(restricted.test(text)) return [false,false,'restricted'];
+ const prompt=!code && (verify.some(term=>text.includes(term)) || /verify (?:that )?you(?:'re| are) (?:a )?human|confirm you(?:'re| are) human|complete (?:the |this )?(?:captcha|security check|human verification)|i.m not a robot|vérifiez que vous êtes humain/i.test(text));
+ const frames=[...document.querySelectorAll('iframe')].filter(e=>{
    const label=e.title+' '+e.src;
    return visible(e) && !/invisible|badge/i.test(label) && /captcha|turnstile|challenge|human verification/i.test(label)
       && e.getBoundingClientRect().width>=140 && e.getBoundingClientRect().height>=50;
  });
- if(frame) frame.setAttribute('data-aa-verification','');
+ for(const e of frames){
+   if(restricted.test(e.contentDocument?.body?.innerText||'')) return [false,false,'restricted'];
+   e.setAttribute('data-aa-verification','');
+ }
+ // A checked widget stays visible. Observe completion locally without exporting the response.
+ const pending=frames.filter(e=>{
+   const group=e.closest('.h-captcha,.g-recaptcha,.cf-turnstile')||e.parentElement;
+   const field=group?.querySelector('[name="h-captcha-response"],[name="g-recaptcha-response"],[name="cf-turnstile-response"]');
+   return !field?.value;
+ });
+ const frame=pending[0];
  const usable=!![...document.querySelectorAll('input,button,select,textarea,[role=button]')].find(e=>
    visible(e)&&!e.matches(':disabled,[aria-disabled=true]'));
  const next=[...document.querySelectorAll('button,input[type=submit],[role=button]')].find(e=>
@@ -27,8 +43,9 @@ _PROBE = r"""([verify,submit,nextStep]) => {
  const prior=window.__aaWaitingForControl;
  const cleared=!!(frame && enabled && prior?.frame===frame && prior.next===next);
  const receipt=/application received|thank you for applying|application has been submitted|already applied(?!\s*[?？])/i.test(text);
+ if(frames.length && !frame && !receipt) return [false,next?!!enabled:usable,'completed'];
  return [!receipt && (prompt||!!(frame&&!cleared)),next?!!enabled:usable,receipt||/unable to apply/i.test(text)];
-}"""
+}""".replace("RESTRICTION", _RESTRICTION)
 
 
 def probe(page):
@@ -36,6 +53,19 @@ def probe(page):
         state = page.evaluate(_PROBE, [[T("server.remote.verifyPrompt"), T("server.remote.verifyPerson")],
                                        T("server.remote.submitLabel"), T("server.remote.nextLabel")])
         if isinstance(state, list) and len(state) == 3:
+            # A cross-origin challenge frame can display a refusal instead of a challenge.
+            # Only the boolean is returned, never frame content.
+            if state[0] and hasattr(page, "frames"):
+                for frame in page.frames:
+                    if frame is page.main_frame:
+                        continue
+                    try:
+                        element = frame.frame_element()
+                        if (element.get_attribute("data-aa-verification") is not None and element.is_visible()
+                                and frame.evaluate(f"() => {_RESTRICTION}.test(document.body?.innerText||'')")):
+                            return RESTRICTED
+                    except Exception:
+                        continue  # Frame navigated while being inspected.
             return tuple(state)
     except Exception:
         pass
@@ -97,12 +127,17 @@ def handoff(page, write, *, pressed, stalled=False, checkpoint=None, seconds=600
                         if not state or state[0]:
                             result = "unresolved"
                     break
-                if owner.exposed:
-                    page.wait_for_timeout(300)
-                    continue
             state = probe(page)
+            if state == RESTRICTED:
+                result = "restricted"
+                break
+            if owner and owner.exposed and not (state and state[2] == "completed" and state[1]):
+                page.wait_for_timeout(300)
+                continue
             if state:
                 active, usable, terminal = state
+                if terminal == "completed":
+                    terminal = False
                 seen |= active
                 if terminal and not active:
                     result = "check_result"
@@ -135,6 +170,6 @@ def handoff(page, write, *, pressed, stalled=False, checkpoint=None, seconds=600
         write("verification_handoff", state=result, pressed=pressed)
         if ctx:
             ctx["handoff"] = result
-            if result == "recheck":
+            if result in ("recheck", "check_result"):
                 recovery.remember("running")
     return result

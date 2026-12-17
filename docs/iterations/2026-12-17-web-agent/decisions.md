@@ -1,0 +1,35 @@
+### D-20261217-web-agent 网页投递由模型判断
+- tier: C
+- decided_by: human
+- reviewed: true
+- status: active
+- why: 明明现在模型能力这么强，Claude在对话里就能帮我投递100多份申请，现在做成Agent，不仅没有给模型提供助力，反倒是越限制越紧，担心一些根本就不会发生或者根本就没有什么后果的事情
+- rejected: 单次点击与按工具设例外会阻止验证码确认
+- brief: docs/decisions/briefs/D-20261217-web-agent.md
+- paths: backend/autoapply/**, tests/**
+
+### D-20261217-login 账号按登录目标和租户选取
+- tier: C
+- status: active
+- reviewed: true
+- decided_by: human
+- why: 你别只打个小补丁，要根本性修复，其他的申请也不能出现这种问题
+- paths: backend/autoapply/agent/signin.py, backend/autoapply/agent/run.py, tests/test_agent_saved_signin.py
+- rejected: 单独覆盖一个雇主的登录记录仍会导致下一次跳转丢失归属
+
+### D-20261217-file-history 恢复网页申请时对照上传记录
+- tier: B
+- status: active
+- reviewed: false
+- decided_by: agent
+- why: 雇主可能在解析后重命名文件。保留浏览器接收的文件名和内容摘要，恢复时比对当前版本。交给浏览器不代表网站接收成功，仍需核对网站附件栏。门户材料包和指定附件的独立核验继续生效。
+- paths: backend/autoapply/agent/hands.py, backend/autoapply/agent/run.py, backend/autoapply/agent/brief.py
+
+### D-20261217-retry-delay 网页无响应后的重试间隔
+- tier: B
+- status: active
+- reviewed: false
+- decided_by: agent
+- found_by: review
+- why: 网页没有回执时允许重试。为避免连续请求，每次间隔增加三分钟，最多六十分钟，站点要求更长时间时以站点为准。没有增加用户操作。
+- paths: backend/autoapply/agent/work.py
