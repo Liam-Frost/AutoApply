@@ -43,7 +43,7 @@ def take(ctx):
         return True
 
 
-def test_network_limits_and_restart(scenario):
+def test_network_retries_survive_restart(scenario):
     ctx, clock = scenario
     for seconds in (900, 3600):
         assert r.remember("network")
@@ -57,7 +57,8 @@ def test_network_limits_and_restart(scenario):
         clock[0] = due
         assert take(ctx)
     r.remember("network")
-    assert state()["phase"] == "paused"
+    assert state()["phase"] == "network"
+    assert state()["due"] == (clock[0] + timedelta(hours=1)).isoformat()
 
 
 def test_timeout_before_submission_can_resume_verification(scenario):
@@ -109,6 +110,14 @@ def test_deadline(scenario):
     with db.session() as s:
         s.get(Application, ctx["app_id"]).job.deadline = (clock[0] + timedelta(minutes=80)).isoformat()
     r.remember("cooldown", 3600)
+    clock[0] += timedelta(minutes=60)
+    assert take(ctx)
+    ctx.update(network=True, retry_after=1200)
+    assert r.finish()["status"] == "deadline"
+    with db.session() as s:
+        job = s.get(Application, ctx["app_id"]).job
+        assert r.unsafe(job, clock[0] + timedelta(minutes=20))
+        assert not r.unsafe(job, clock[0] + timedelta(minutes=19))
     assert state()["phase"] == "deadline"
     assert state()["due"] is None
 
@@ -904,3 +913,95 @@ def test_completed_widget_returns_original_login_to_agent(scenario, monkeypatch)
         page.evaluate("document.querySelector('textarea').value=''")
         assert verification.probe(page)[0]
         browser.close()
+
+
+def test_maintenance_after_verification_resumes_without_contact_or_failed_card(scenario, tmp_path):
+    from types import SimpleNamespace
+    from autoapply.agent import run
+    from autoapply.agent.hands import Hands
+    from autoapply.models import Todo
+
+    ctx, clock = scenario
+    with db.session() as s:
+        app = s.get(Application, ctx["app_id"])
+        task = Task(kind="apply", ref=f"job:{app.job_id}", status="running",
+                    payload={"job_id": app.job_id, "input_id": 23, "consent_ids": {"web": 55}})
+        s.add(task)
+        s.flush()
+        ctx.update(pinned=True, check=True, task=task.id)
+    page = SimpleNamespace(evaluate=lambda *_: "Sorry, we are currently undergoing maintenance. Please wait...")
+    desk = run.Desk(tmp_path, Hands(page), site="icims:example", mode="send")
+    assert "resume automatically" in desk.change_browser("Try another browser")
+    assert not desk.other_browser and not desk.send_blocked
+    assert r.finish()["status"] == "network"
+    assert state()["due"] == (clock[0] + timedelta(minutes=15)).isoformat()
+    assert state()["message"] == r.T("server.recovery.maintenance")
+    with db.session() as s:
+        assert not s.query(Todo).filter_by(ref=f"recovery:{ctx['app_id']}", status="open").count()
+        retry = s.query(Task).filter_by(kind="apply", status="queued").one()
+        assert retry.payload["input_id"] == 23 and retry.payload["consent_ids"] == {"web": 55}
+    db.reset_engine()
+    clock[0] += timedelta(minutes=15)
+    app_id = ctx["app_id"]
+    ctx.clear()
+    ctx["app_id"] = app_id
+    assert take(ctx)
+    assert not r.navigation(ctx, SimpleNamespace(status=200), SimpleNamespace(evaluate=lambda *_: "Apply now"))
+    assert r.finish() is None
+    assert r.remember("idle")
+    assert state() is None
+
+
+def test_scheduled_outage_respects_retry_after_and_explicit_pause(scenario):
+    from types import SimpleNamespace
+
+    ctx, clock = scenario
+    ctx.update(check=True, pinned=True)
+    assert r.navigation(ctx, SimpleNamespace(status=503, headers={"Retry-After": "7200"}),
+                        SimpleNamespace(evaluate=lambda *_: "Service unavailable"))
+    assert r.finish()["status"] == "network"
+    with db.session() as s:
+        tid = s.query(Task).filter_by(kind="apply", status="queued").one().id
+    tasks.first(tid)
+    assert state()["due"] == (clock[0] + timedelta(hours=2)).isoformat()
+    assert not take(ctx)
+    assert r.action(ctx["app_id"], state()["generation"], "pause")
+    clock[0] += timedelta(hours=3)
+    assert state()["phase"] == "paused"
+    assert state()["due"] is None
+
+
+def test_previous_handoff_allows_an_ordinary_browser_change(scenario, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from autoapply import browser
+    from autoapply.agent import run
+    from autoapply.agent.hands import Hands
+
+    ctx, _ = scenario
+    ctx.update(pinned=True, check=True)
+    monkeypatch.setattr(browser, "in_use", lambda: ("nodriver", None))
+    desk = run.Desk(tmp_path, Hands(SimpleNamespace(evaluate=lambda *_: "")), site="generic:example.test", mode="auto")
+    assert "ends here" in desk.change_browser("The form does not render correctly")
+    assert desk.other_browser == "playwright" and not ctx["pinned"]
+    assert not ctx.get("handoff")
+
+
+def test_maintenance_page_excludes_working_forms_and_job_descriptions(app_env):
+    from autoapply import browser
+    from autoapply.agent import verification
+
+    with browser.open_page(None, backend="playwright") as page:
+        page.set_content("<h1>Sorry, we are currently undergoing maintenance. Please wait...</h1>")
+        assert verification.maintenance_page(page)
+        page.set_content("<h1>Maintenance engineer</h1><p>Support systems during scheduled maintenance.</p>")
+        assert not verification.maintenance_page(page)
+        page.set_content("<p>The site is under maintenance</p><input type=email>")
+        assert not verification.maintenance_page(page)
+
+
+def test_legacy_blocked_can_resume_without_changing_delivery_mode(scenario):
+    ctx, _ = scenario
+    assert r.remember("blocked")
+    assert state()["can_continue"]
+    assert r.action(ctx["app_id"], state()["generation"], "continue")
+    assert take(ctx)

@@ -95,7 +95,6 @@
   "recovery.backend": "Application verification recovery status or action.",
   "recovery.later": "Application verification recovery status or action.",
   "recovery.unknown": "Application verification recovery status or action.",
-  "recovery.help": "Application verification recovery status or action.",
   "recovery.updated": "Application verification recovery status or action.",
   "recovery.detail": "Application verification recovery status or action.",
   "remote.takeControl": "On the verification handoff screen.",

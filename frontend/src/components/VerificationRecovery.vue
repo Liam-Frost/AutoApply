@@ -17,7 +17,6 @@ defineEmits(['command'])
       <button v-if="state.can_continue" class="primary" @click="$emit('command', 'continue')">{{ $t('recovery.continue') }}</button>
       <button v-if="['network','cooldown','reminder','resume'].includes(state.phase)" @click="$emit('command', 'pause')">{{ $t('recovery.pause') }}</button>
       <button v-if="['paused','blocked','unavailable','ready'].includes(state.phase)" @click="$emit('command', 'remind')">{{ $t('recovery.remind', { minutes: state.reminder_minutes ?? 60 }) }}</button>
-      <a v-if="posting && state.phase === 'blocked'" class="btn ghost" :href="posting" target="_blank" rel="noopener">{{ $t('recovery.help') }}</a>
     </div>
   </section>
 </template>

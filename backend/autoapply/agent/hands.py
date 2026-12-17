@@ -536,7 +536,11 @@ class Hands:
 
     def goto(self, url: str) -> str:
         """Open an address in the current tab."""
-        self.page.goto(str(url), wait_until="domcontentloaded")
+        response = self.page.goto(str(url), wait_until="domcontentloaded")
+        from .. import verification_recovery as recovery
+        ctx = recovery.current.get()
+        if ctx and ctx.get("mode") != "verify":
+            recovery.navigation(ctx, response, self.page)
         return "opened." + self._settle(self._pages(), 1.0) + self._glance()
 
     def back(self) -> str:

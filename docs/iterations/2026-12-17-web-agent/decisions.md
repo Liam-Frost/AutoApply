@@ -33,3 +33,20 @@
 - found_by: review
 - why: 网页没有回执时允许重试。为避免连续请求，每次间隔增加三分钟，最多六十分钟，站点要求更长时间时以站点为准。没有增加用户操作。
 - paths: backend/autoapply/agent/work.py
+
+### D-20261218-maintenance 维护和临时故障的恢复
+- tier: C
+- status: active
+- reviewed: true
+- decided_by: human
+- why: 网站维护就等恢复后自动继续，别再让用户联系招聘方了。
+- paths: backend/autoapply/agent/*.py, backend/autoapply/verification_recovery.py, backend/autoapply/tasks.py, frontend/src/components/VerificationRecovery.vue, frontend/src/locales/*.json, frontend/src/locales/server/*.json, frontend/tests/*.js, tests/*.py
+- rejected: 把维护当作验证失败或因为近期有人机验证而禁止切换浏览器。按负责人确认，使用实际截止时间。
+
+### D-20261218-network-schedule 等待期间保留申请的原始输入
+- tier: B
+- status: active
+- reviewed: false
+- decided_by: agent
+- why: 沿用首次十五分钟、后续一小时的间隔，站方指定的更长等待优先。维护时不反复发失败待办。相同网址上的多步表单不能靠网址相同判断失败，改为在原申请预算内退避续跑。
+- paths: backend/autoapply/agent/work.py, backend/autoapply/verification_recovery.py

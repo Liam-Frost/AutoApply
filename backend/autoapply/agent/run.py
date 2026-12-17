@@ -1538,21 +1538,29 @@ class Desk:
         from .. import browser, db
         from ..verification_recovery import current
         ctx = current.get()
-        if ctx and (ctx.get("pinned") or re.search(
+        from . import verification
+        if ctx and (verification.maintenance_notice(why) or verification.maintenance_page(self.hands.page)):
+            ctx.update(network=True, maintenance=True)
+            return "Maintenance is temporary. Report the interruption. This application will resume automatically."
+        if ctx and (ctx.get("handoff") == "restricted" or re.search(
                 r"automation (?:is )?(?:not allowed|prohibited|forbidden)|automated (?:access|browsers?) (?:is |are )?(?:not (?:allowed|supported)|prohibited|forbidden)",
                 why, re.I)):
-            ctx["handoff"] = "repeat"
+            ctx["handoff"] = "restricted"
             self.send_blocked = True
-            return "Browser changes are disabled for this application. Stop and report."
+            return "The site restricts access. Do not bypass it. Report the restriction."
 
         now = browser.in_use()[0] or "playwright"
         other = "playwright" if now == "nodriver" else "nodriver"
         if self.changed_browser:
-            return ("This application has been tried in both browsers already (this run began after such a change). If the site refuses this one too, "
-                    "report cannot and say what each of them showed.")
+            if ctx:
+                ctx["network"] = True
+            return "This application has been tried in both browsers. Report the interruption for a later retry."
         if other == "nodriver" and not db.get_setting("browser.nodriver_enabled"):
             return ("The ordinary browser is switched off in the applicant's settings. Report cannot: say that the site refuses the automated browser and that "
                     "switching the ordinary browser on (Settings, browser) would let the application be tried in it.")
+        if ctx:
+            # A previous verification chose the next browser. It does not own future sessions.
+            ctx["pinned"] = False
         self.other_browser = other
         self.write("browser", was=now, to=other, why=str(why)[:400])
         return (f"This run ends here. The application is taken up again at once in {BROWSERS[other].split(' (')[0]}; what you wrote down is in that run's "
@@ -1928,8 +1936,8 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
             response = page.goto(posting.url, wait_until="domcontentloaded", timeout=int(navigation_limit * 1000))
             from .. import verification_recovery as recovery
             ctx = recovery.current.get()
-            if ctx and mode != "verify" and getattr(response, "status", None) in (429, 502, 503, 504):
-                ctx.update(network=True, retry_after=recovery.retry_seconds(getattr(response, "headers", {})))
+            if ctx and mode != "verify" and recovery.navigation(ctx, response, page):
+                desk.write("site_unavailable", maintenance=ctx["maintenance"], retry_after=ctx["retry_after"])
                 return res
     except Exception as e:  # noqa: BLE001 - the agent sees what the window shows and decides
         from ..errors import SiteDown, unreachable
@@ -1949,6 +1957,13 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
     finally:
         if desk.submission_observation:
             desk.submission_observation.finish()
+    if mode != "verify" and not desk.sending_started and not getattr(hands.page, "_verification_private", False):
+        from .. import verification_recovery as recovery
+        from . import verification
+        ctx = recovery.current.get()
+        if ctx and verification.maintenance_page(hands.page):
+            ctx.update(network=True, maintenance=True)
+            desk.write("site_unavailable", maintenance=True)
     if res.steps and not getattr(hands.page, "_verification_private", False):
         _keep_scene(folder, hands, desk)
     res.need = dict(desk.need)

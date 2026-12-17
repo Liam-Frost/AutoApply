@@ -38,7 +38,7 @@ log = logging.getLogger("autoapply.agent")
 
 SURE = {"yes": "high", "fairly": "medium", "no": "low"}
 MODE_OF_POLICY = {"hand_over": "hand_over", "approve": "prepare", "auto": "auto"}
-SAME_PLACE = 3          # runs in a row that ended at the same place without a report, before the applicant is asked
+
 
 
 def folder_of(application_id: int) -> Path:
@@ -636,7 +636,7 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
 
             browser_policy.remember(site, used)
         try:      # what the agent signed in to, or registered, is there for the next run on this site
-            if not ctx.get("pinned"):
+            if not pinned and not ctx.get("pinned"):
                 browser.save_state(site, page.context)
         except Exception as e:  # noqa: BLE001 - the window is gone (the applicant closed it): the run's outcome stands
             log.info("the session of %s was not kept after the run (%s)", site, type(e).__name__)
@@ -668,6 +668,10 @@ def _after(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
     _spent(folder, result)
     ctx = recovery.current.get()
     if ctx and result.outcome != "submitted":
+        if result.stopped == "stopped" and not ctx.get("intent"):
+            if ctx.get("generation"):
+                recovery.remember("idle", intent=False)
+            return _without_report(app_id, job_id, title, result, folder, payload=task_payload)
         interrupted = recovery.finish()
         if interrupted:
             return interrupted
@@ -1486,10 +1490,7 @@ def _verified(app_id: int, job_id: int, title: str, result: run.Result, *, began
 
 
 def _without_report(app_id: int, job_id: int, title: str, result: run.Result, folder: Path, *, payload: dict) -> dict[str, Any]:
-    """The run ended and the agent did not say how. Three different things, three different answers:
-    the model's allowance ran out (raised: the queue tries again when it is back); this run's share of the budget ran
-    out (the next run goes on from the journal, while the application has budget left); it stopped at the same place
-    several times (the applicant is asked)."""
+    """Preserve a user stop. A repeated URL alone cannot show whether a form progressed."""
     from .. import llm, tasks
 
     if result.stopped.startswith("LLMUnavailable"):
@@ -1502,18 +1503,9 @@ def _without_report(app_id: int, job_id: int, title: str, result: run.Result, fo
         notify.add_todo("failed", T("server.agent.work.stoppedAsYouAsked", p0=title), ref=f"application:{app_id}", payload={"application_id": app_id, "job_id": job_id}, push=False,
                         body=T("server.agent.work.theAgentStoppedBefore"))
         return {"status": "stopped", "steps": result.steps}
-    place = _place(folder)
-    same = _same_place(folder, place)
-    with db.session() as s:
-        app = s.get(Application, app_id)
-        if same >= SAME_PLACE:
-            lifecycle.move(app, "failed", source="run")
-            app.last_event = T("server.agent.work.stoppedAtTheSame")
-    if same >= SAME_PLACE:
-        notify.add_todo("failed", T("server.agent.work.stoppedAtTheSame2", p0=title, p1=same), ref=f"application:{app_id}", payload={"application_id": app_id, "job_id": job_id},
-                        body=T("server.agent.work.stoppedAt", p0=place[:200], p1=run.journal_text(folder)[-900:]))
-        return {"status": "stuck", "at": place[:200], "steps": result.steps}
-    tasks.enqueue_later("apply", ref=f"job:{job_id}", payload=payload, minutes=1, priority=60)
+    same = _same_place(folder, _place(folder))
+    delay = min(60, 2 ** max(0, same - 1))
+    tasks.enqueue_later("apply", ref=f"job:{job_id}", payload=payload, minutes=delay, priority=60)
     return {"status": "goes_on", "stopped": result.stopped, "steps": result.steps}
 
 
@@ -1537,6 +1529,9 @@ def _same_place(folder: Path, place: str) -> int:
         seen = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         seen = []
+    if place:
+        import hashlib
+        place = hashlib.sha256(place.encode()).hexdigest()
     seen = [*seen, place][-8:]
     p.write_text(json.dumps(seen), encoding="utf-8")
     n = 0

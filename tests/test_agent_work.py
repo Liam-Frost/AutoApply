@@ -235,7 +235,7 @@ def test_three_kinds_of_stop(agent, monkeypatch):
     assert tasks.drain() == 1 and _state(agent.job)[0] == "draft_ready" and [c for c in _state(agent.job)[2] if c[0] != "config"] == []
 
 
-def test_the_same_place_three_times_is_brought_to_the_applicant(agent):
+def test_the_same_url_can_still_progress_after_three_runs(agent):
     from autoapply import tasks
     from autoapply.models import Task
 
@@ -244,13 +244,16 @@ def test_the_same_place_three_times_is_brought_to_the_applicant(agent):
     tasks.enqueue("apply", ref=f"job:{agent.job}", payload={"job_id": agent.job})
     for n in range(3):
         assert tasks.drain() == 1
+        if n == 2:
+            break
         with db.session() as s:
             for t in s.query(Task).filter_by(status="queued"):
                 t.due_at = None
     status, _, cards, _ = _state(agent.job)
-    assert status == "failed" and len(agent.seen) == 3 and [k for k, _ in cards] == ["failed"]
+    assert status != "failed" and len(agent.seen) == 3 and not cards
     with db.session() as s:
-        assert s.query(Task).filter_by(status="queued").count() == 0            # not a fourth time by itself
+        retry = s.query(Task).filter_by(status="queued").one()
+        assert retry.ref == f"job:{agent.job}" and retry.due_at is not None
 
 
 def _app(job_id):

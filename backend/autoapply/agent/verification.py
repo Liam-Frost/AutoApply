@@ -1,8 +1,34 @@
 """Keep the live application page with the applicant while verification blocks it."""
+import re
 import time
 
 from .. import remote
 from ..say import say as T
+
+
+# Match an outage notice, not a job description mentioning maintenance work.
+_MAINTENANCE = re.compile(
+    r"\b(?:we (?:are|'re)|(?:site|website|system|service|portal|platform) is) (?:currently )?(?:down for|undergoing|under) (?:scheduled |planned |routine |system )?maintenance\b"
+    r"|\b(?:down for (?:scheduled )?maintenance|maintenance (?:in progress|en cours)|temporarily unavailable (?:due to|for) (?:scheduled )?maintenance)\b"
+    r"|(?:系统|网站|平台|服务)(?:目前|暂时)?(?:正在|正处于)?维护中", re.I)
+
+
+def maintenance_notice(text):
+    return bool(_MAINTENANCE.search(" ".join(str(text or "").split())))
+
+
+def maintenance_page(page):
+    """A short standalone notice can be served with HTTP 200, including after login."""
+    try:
+        notice = page.evaluate("""() => {
+            const text = document.body?.innerText?.trim() || '';
+            if (text.length > 1800 || [...document.querySelectorAll('input:not([type=hidden]),textarea,select')]
+                .some(e => e.getClientRects().length && !e.disabled)) return '';
+            return text;
+        }""")
+        return isinstance(notice, str) and maintenance_notice(notice)
+    except Exception:
+        return False  # Navigation can replace the document during a check.
 
 
 RESTRICTED = (False, False, "restricted")
@@ -128,6 +154,11 @@ def handoff(page, write, *, pressed, stalled=False, checkpoint=None, seconds=600
                             result = "unresolved"
                     break
             state = probe(page)
+            if not pressed and maintenance_page(page):
+                result = "maintenance"
+                if ctx:
+                    ctx.update(network=True, maintenance=True)
+                break
             if state == RESTRICTED:
                 result = "restricted"
                 break
