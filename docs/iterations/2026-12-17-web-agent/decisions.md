@@ -50,3 +50,11 @@
 - decided_by: agent
 - why: 沿用首次十五分钟、后续一小时的间隔，站方指定的更长等待优先。维护时不反复发失败待办。相同网址上的多步表单不能靠网址相同判断失败，改为在原申请预算内退避续跑。
 - paths: backend/autoapply/agent/work.py, backend/autoapply/verification_recovery.py
+
+### D-20261221-failover-notice 滚动更新时延续服务故障状态
+- tier: B
+- status: active
+- reviewed: false
+- decided_by: agent
+- why: 多个工作进程各自通知会把同一次登录失效反复报告为新切换。共用本机冷却时间和通知标记，重试失败继续沿用。原服务恢复或用户重置后才重新提醒。只存原因类别，不保存原始报错。
+- paths: backend/autoapply/llm.py, backend/autoapply/messages.py, tests/test_failover.py

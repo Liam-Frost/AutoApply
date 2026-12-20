@@ -7,6 +7,7 @@ A derived view of every decision log and ADR. The source column says where the f
 
 | ID | Date | Tier | Status | By | Reviewed | Decision | Source |
 |---|---|---|---|---|---|---|---|
+| D-20261221-failover-notice | 2026-12-21 | B | active | agent | false | 滚动更新时延续服务故障状态 | docs/iterations/2026-12-17-web-agent/decisions.md |
 | D-20261218-maintenance | 2026-12-18 | C | active | human | true | 维护和临时故障的恢复 | docs/iterations/2026-12-17-web-agent/decisions.md |
 | D-20261218-network-schedule | 2026-12-18 | B | active | agent | false | 等待期间保留申请的原始输入 | docs/iterations/2026-12-17-web-agent/decisions.md |
 | D-20261217-file-history | 2026-12-17 | B | active | agent | false | 恢复网页申请时对照上传记录 | docs/iterations/2026-12-17-web-agent/decisions.md |
