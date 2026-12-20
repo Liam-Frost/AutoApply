@@ -725,3 +725,37 @@ def test_explicit_preparation_does_not_inherit_auto_submission(agent, tmp_path):
         task = s.query(Task).filter_by(kind="apply", status="queued").one()
         assert task.payload["review_only"] and not task.payload.get("continuation")
         assert not task.payload.get("approved_draft")
+
+def test_choose_application_redaction_and_recheck_on_resume(agent, tmp_path):
+    import json
+    from types import SimpleNamespace
+    from autoapply import material_versions, supplements
+    from autoapply.agent import work
+    from autoapply.agent.hands import Hands
+    from autoapply.agent.run import Desk
+    from autoapply.models import SupplementSheet
+    from test_pdf_redaction import transcript
+
+    aid = start(agent, "Work History")
+    source = tmp_path / "sample.pdf"
+    transcript(source)
+    with db.session() as s:
+        doc = Document(kind="resume_site", name=source.name, path=str(source), active=1, meta={})
+        s.add(doc)
+        s.flush()
+        material_versions.ensure(s, doc)
+        sheet = s.get(SupplementSheet, aid)
+        sheet.items = [supplements.requirement("Upload your resume", "form", kind="other")]
+    desk = Desk(work.folder_of(aid), Hands(SimpleNamespace(), files={source.name: str(source)}),
+                site="generic:example.test", mode="prepare", job_id=agent.job)
+    fields = ["graduation_date"]
+    info = json.loads(desk.inspect_pdf(source.name, fields, False, True, True))
+    desk.redact_pdf(source.name, info["version"], fields, [x["id"] for x in info["regions"]])
+    row = api.get(aid)["items"][0]
+    assert row["kind"] == "resume"
+    assert any(c["name"] == source.name and c["reason"] == "redaction_required" for c in row["candidates"])
+    copy, = [c for c in row["candidates"] if c["kind"] == "made" and not c["reason"]]
+    do(aid, "choose", item=row["id"], version_id=copy["version_id"])
+    desk.inspect_pdf(source.name, ["student_id"], False, True, True)
+    with pytest.raises(delivery_review.Conflict):
+        do(aid, "continue")

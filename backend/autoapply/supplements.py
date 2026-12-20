@@ -172,7 +172,8 @@ def candidate(s, app, item, vid, *, ingredient=False):
         raise Conflict("unverified_attachment")
     if not ingredient and (item["formats"] and v.format not in item["formats"] or item["limit"] and v.size_bytes > item["limit"]):
         raise Conflict("invalid_format")
-    if not versions.sendable(s, vid):
+    # review.data checks sendability after validating application-local redaction proofs.
+    if not versions.permitted(s, vid):
         raise Conflict("material_revoked")
     entry = review._items(s, [{"version_id": vid, "name": doc.name}])[0]
     if resume_request(item) and not ingredient:
