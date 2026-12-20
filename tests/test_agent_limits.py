@@ -763,7 +763,7 @@ def test_receipt_navigation_does_not_require_the_previous_form(desk, monkeypatch
     with pytest.raises(ValueError, match="attachment changed"):
         tools["click"](selector="#go")
     d.submission_observation.receipt_seen = True
-    desk.page.set_content('<button id="track" onclick="this.textContent=123">Track application</button>')
+    _show(desk.page, desk.folder, '<button id="track" onclick="this.textContent=123">Track application</button>')
     tools["click"](selector="#track")
     assert desk.page.locator("#track").inner_text() == "123"
     assert "Missing documents" in d.sending("Submit")
