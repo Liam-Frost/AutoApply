@@ -234,6 +234,7 @@ class Desk:
         self.send_notes: list[str] = []      # where the form differed from the approved record, or a file was substituted
         self.send_blocked = False
         self.submission_observation = None
+        self.receipt_navigation = False
         self.password_attempted = False
         self.automatic_sign_in = False
         self.on_checkpoint = None
@@ -372,7 +373,12 @@ class Desk:
                 from . import approval, work
                 if len(self._said()) != self.heard_at_send:
                     raise ValueError("Read the applicant's latest instructions and update the sending record.")
-                if not self._attachments_ready():
+                # The receipt and tracking pages no longer contain the upload field.
+                # A new sending() always revalidates it before another submission.
+                previous = self.submission_observation
+                if previous and previous.result is not None and previous.clicked and previous.receipt_seen:
+                    self.receipt_navigation = True
+                if not self.receipt_navigation and not self._attachments_ready():
                     raise ValueError("The attachment changed. Check the files again.")
                 approval.reserve(work._initial_draft.get(), self.hands.uploaded, page=self.hands.page)
             if self.sending_started and name == "click" and (self.submission_observation is None or self.submission_observation.result is not None):
@@ -542,6 +548,8 @@ class Desk:
         if notes and self.submission:
             self.submission["notes"] = notes
         self.sending_started = True
+        self.submission_observation = None
+        self.receipt_navigation = False
         self._send_refused = False
         self.heard_at_send = self.heard
         self.write("sending", button=str(button)[:120], url=self.hands.page.url)

@@ -747,3 +747,23 @@ def test_existing_checkmark_does_not_complete_another_wait(desk, monkeypatch):
     monkeypatch.setattr(run, "STAYS_SECONDS", 0.05)
     monkeypatch.setattr(verification, "probe", lambda page: (False, True, "completed"))
     assert "went on by itself" not in d.wait_for_applicant("Phone approval", window=True)
+
+
+def test_receipt_navigation_does_not_require_the_previous_form(desk, monkeypatch):
+    from autoapply.agent import submission
+    d = desk.make("send")
+    tools = {t.name: t.fn for t in d.guard(desk.hands.tools())}
+    monkeypatch.setattr(submission.Observation, "start", lambda self: None)
+    monkeypatch.setattr(submission.Observation, "arm", lambda *a: None)
+    monkeypatch.setattr(submission.Observation, "wait", lambda self: setattr(self, "result", {"done": True}))
+    d.sending("Submit")
+    tools["click"](selector="#go")
+    monkeypatch.setattr(d, "_attachments_ready", lambda: False)
+    d.submission_observation.clicked = True
+    with pytest.raises(ValueError, match="attachment changed"):
+        tools["click"](selector="#go")
+    d.submission_observation.receipt_seen = True
+    desk.page.set_content('<button id="track" onclick="this.textContent=123">Track application</button>')
+    tools["click"](selector="#track")
+    assert desk.page.locator("#track").inner_text() == "123"
+    assert "Missing documents" in d.sending("Submit")
