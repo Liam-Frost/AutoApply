@@ -1046,3 +1046,51 @@ def test_pinned_startup_failure_needs_no_user_action(scenario, monkeypatch, both
         assert state()["due"]
         with db.session() as s:
             assert not s.query(Todo).filter_by(ref=f"recovery:{ctx['app_id']}", status="open").count()
+
+
+def test_retry_keeps_review_scope_without_inheriting_headless_window(scenario):
+    ctx, _ = scenario
+    with db.session() as s:
+        app = s.get(Application, ctx["app_id"])
+        task = Task(kind="apply", ref=f"job:{app.job_id}", status="running",
+                    payload={"background_only": True, "instructions": "review"})
+        s.add(task)
+        s.flush()
+        ctx["task"] = task.id
+    assert r.remember("network")
+    with db.session() as s:
+        retry = s.query(Task).filter_by(kind="apply", status="queued").one()
+        assert retry.payload["instructions"] == "review"
+        assert "background_only" not in retry.payload
+
+
+def test_nodriver_restricted_frame(app_env):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+    from autoapply import browser, nodriver_backend
+    from autoapply.agent import verification
+
+    chrome = browser.find_chrome()
+    if not chrome:
+        pytest.skip("Chrome unavailable")
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = (f'<iframe title="captcha" src="http://localhost:{self.server.server_port}/challenge"></iframe>'
+                    if self.path == "/" else "Access is temporarily restricted")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with nodriver_backend.open_page(None, headless=True, executable=chrome, args=["--site-per-process"]) as page:
+                page.goto(f"http://127.0.0.1:{server.server_port}/")
+                page.wait_for_timeout(500)
+                assert verification.probe(page) == verification.RESTRICTED
+                page.evaluate("() => document.querySelector('iframe').remove()")
+                assert verification.probe(page) != verification.RESTRICTED
+        finally:
+            server.shutdown()

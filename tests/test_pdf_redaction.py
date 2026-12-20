@@ -280,3 +280,25 @@ def test_resume_slot_preserves_manual_kind_and_not_an_extra_posting_item():
     assert sup.resume_request(legacy)
     assert not sup.resume_request(dict(legacy, corrected=True))
     assert not sup.posting_items(SimpleNamespace(docs_required="Resume"))
+
+def test_rechecking_selected_redacted_copy_never_marks_it_as_an_original(tmp_path):
+    import json
+    source = tmp_path / "sample.pdf"
+    transcript(source)
+    obj = desk(tmp_path)
+    obj.job_id = None
+    fields = ["graduation_date"]
+    info = json.loads(obj.inspect_pdf(source.name, fields, False, True, True))
+    obj.redact_pdf(source.name, info["version"], fields, [h["id"] for h in info["regions"]])
+    copy, = pdf.restored(tmp_path, {source.name: str(source)})
+    inspected = json.loads(obj.inspect_pdf(copy, fields, False, True, True))
+    assert inspected["verified_copy"] == copy and not obj.asked
+    assert not obj._pdf_requirement(copy).exists()
+    assert obj.check_attachment(copy)[copy]["masked_regions"]
+    with pytest.raises(ValueError, match="original"):
+        obj.inspect_pdf(copy, ["student_id"], False, True, True)
+    with pytest.raises(ValueError, match="original"):
+        obj.inspect_pdf(copy, fields, False, False, True)
+    source.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="changed"):
+        obj.inspect_pdf(copy, fields, False, True, True)

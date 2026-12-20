@@ -1224,6 +1224,7 @@
  "server.refusal.project_missing": "项目文件不见了，请重新上传项目。",
  "server.refusal.proposal_stale": "这个建议已过期，请重新生成。",
  "server.refusal.question_changed": "表单的问题变了，请看一下新问题。",
+ "server.refusal.redaction_required": "本次申请需要脱敏副本，原件未改动。",
  "server.refusal.replacement": "有一条替换没填完整，请把两边都填上。",
  "server.refusal.request_conflict": "页面已过期，请刷新后再试。",
  "server.refusal.request_id_required": "页面已过期，请刷新后再试。",

@@ -1224,6 +1224,7 @@
  "server.refusal.project_missing": "Les fichiers du projet manquent. Téléversez à nouveau le projet.",
  "server.refusal.proposal_stale": "Cette suggestion n’est plus à jour. Demandez-en une nouvelle.",
  "server.refusal.question_changed": "Les questions du formulaire ont changé. Vérifiez les nouvelles questions.",
+ "server.refusal.redaction_required": "Cette candidature nécessite une copie caviardée. L’original reste intact.",
  "server.refusal.replacement": "Un remplacement de texte est incomplet. Remplissez les deux côtés.",
  "server.refusal.request_conflict": "Cette page n’est plus à jour. Rechargez-la et réessayez.",
  "server.refusal.request_id_required": "Cette page n’est plus à jour. Rechargez-la et réessayez.",

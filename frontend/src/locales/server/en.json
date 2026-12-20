@@ -1224,6 +1224,7 @@
  "server.refusal.project_missing": "The project files are missing. Upload the project again.",
  "server.refusal.proposal_stale": "This suggestion is out of date. Ask for a new one.",
  "server.refusal.question_changed": "The form’s questions changed. Check the new questions.",
+ "server.refusal.redaction_required": "This application requires a redacted copy. The original is unchanged.",
  "server.refusal.replacement": "A text replacement is incomplete. Fill in both sides.",
  "server.refusal.request_conflict": "This page is out of date. Reload it and try again.",
  "server.refusal.request_id_required": "This page is out of date. Reload it and try again.",

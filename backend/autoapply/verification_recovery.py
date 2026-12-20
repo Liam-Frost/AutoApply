@@ -197,7 +197,7 @@ def transition(s, app, row, phase, delay=0, *, approved_draft=None, **fields):
         if owner and owner.kind == "apply" and owner.ref == ref:
             for key in ("consent_ids", "input_id", "auto_prepare", "manifest_id", "expected_revision", "apply_entry",
                         "profile_revision", "read_manifest_id", "review_only", "continuation",
-                        "verified_manifest_id", "approved_draft", "instructions", "restore_files", "background_only"):
+                        "verified_manifest_id", "approved_draft", "instructions", "restore_files"):
                 if key in owner.payload:
                     payload[key] = owner.payload[key]
         if phase == "resume":

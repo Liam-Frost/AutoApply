@@ -87,8 +87,7 @@
     "merge": "Agent 会依据你的个人资料和简历撰写这份文件。可按顺序勾选要附上的 PDF（可不选）。",
     "confirm": "依据我的个人资料和简历为本次申请撰写。",
     "make": "生成 PDF 预览",
-    "resume": "简历",
-    "redactionRequired": "本次申请需要脱敏副本，原件未改动。"
+    "resume": "简历"
   },
   "recovery": {
     "next": "下次检查或提醒 · {time}",
@@ -5983,7 +5982,8 @@
     "request_reused": "页面已过期，请刷新后再试。",
     "revision_required": "页面已过期，请刷新后再试。",
     "version_changed": "页面已过期，请刷新后再试。",
-    "version_required": "页面已过期，请刷新后再试。"
+    "version_required": "页面已过期，请刷新后再试。",
+    "redaction_required": "本次申请需要脱敏副本，原件未改动。"
   },
   "careers": {
     "manage": "管理站点",

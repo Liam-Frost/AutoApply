@@ -274,6 +274,8 @@ def supply(s, app, entries, applicant, answers):
                     applicant.file_notes.pop(alias, None)
             applicant.files[name] = v.storage_key
             applicant.file_notes[name] = f"Selected ONLY for {label}. Verify its attachment row after upload."
+            if (v.capabilities_json.get("assembly") or {}).get("sources", {}).get(name):
+                applicant.file_notes[name] += " This is the verified redacted copy. Use it directly, without another redaction."
             if entry.get("evidence") in ("site", "library", "package"):
                 applicant.file_notes[name] += " Previously observed. Check this version before proceeding. Do not upload a duplicate."
             targets.setdefault(name, []).append(entry)

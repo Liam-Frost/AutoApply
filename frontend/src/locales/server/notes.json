@@ -1224,6 +1224,7 @@
  "server.refusal.project_missing": "Shown instead of the refusal code 'project_missing' when the program refuses an action or a task stops for that reason.",
  "server.refusal.proposal_stale": "Shown instead of the refusal code 'proposal_stale' when the program refuses an action or a task stops for that reason.",
  "server.refusal.question_changed": "Shown instead of the refusal code 'question_changed' when the program refuses an action or a task stops for that reason.",
+ "server.refusal.redaction_required": "The original document requires redaction before use in this application.",
  "server.refusal.replacement": "Shown instead of the refusal code 'replacement' when the program refuses an action or a task stops for that reason.",
  "server.refusal.request_conflict": "Shown instead of the refusal code 'request_conflict' when the program refuses an action or a task stops for that reason.",
  "server.refusal.request_id_required": "Shown instead of the refusal code 'request_id_required' when the program refuses an action or a task stops for that reason.",

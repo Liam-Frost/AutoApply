@@ -1139,6 +1139,15 @@ class Desk:
         self._pdf_plan = None
         source = self.hands.files[file]
         requirement = self._pdf_requirement(file)
+        # Inspecting an existing output is a read. Treating it as a new source would
+        # forbid the very file that the applicant selected and discard its proof.
+        if Path(source).parent == self.folder / "redacted":
+            meta = pdf.verified_source(self.folder, self.hands.files, file)
+            if image_copy_allowed and set(fields) <= set(meta["fields"]):
+                return json.dumps({"verified_copy": file, "fields": meta["fields"],
+                                   "masked_regions": meta.get("masked_regions"), "ready": False,
+                                   "decision": "Already redacted. Upload this verified file directly. Do not redact it again."})
+            raise ValueError("The existing image copy does not meet these requirements. Inspect the original file.")
         requirement.parent.mkdir(exist_ok=True)
         pdf.atomic_write(requirement, json.dumps({"fields": sorted(set(fields))}).encode())
         info = pdf.process(source, fields)
@@ -1759,7 +1768,7 @@ class Desk:
                                           "language, signed with their name; `files`: what to attach, by the names of the files (make_file first when the posting wants "
                                           "one document or a file name of its own). Ends this run. You never open a webmail site for this.",
                      spec(["to", "subject", "body"], to=s, subject=s, body=s, files=arr, cc=s), self.email_application),
-            llm.Tool("inspect_pdf", "For any PDF requiring redaction, inspect before upload. Supported fields: student_id, birthdate, graduation_date, attendance_years. For resumes include expected graduation and education attendance when requested. Compare the returned regions with the source before upload. Set optional from the form, image_copy_allowed false if searchable or signed originals are required, upload_chosen true only with a matching applicant choice for a redacted copy. Respect pending or skipped decisions. Never substitute the original.", spec(["file","fields","optional","image_copy_allowed","upload_chosen"], file=s, fields=arr, optional=b, image_copy_allowed=b, upload_chosen=b), self.inspect_pdf),
+            llm.Tool("inspect_pdf", "For a source PDF requiring redaction, inspect before upload. When verified_copy is returned, use that file directly without calling redact_pdf. Supported fields: student_id, birthdate, graduation_date, attendance_years. For resumes include expected graduation and education attendance when requested. Compare the returned regions with the source before upload. Set optional from the form, image_copy_allowed false if searchable or signed originals are required, upload_chosen true only with a matching applicant choice for a redacted copy. Respect pending or skipped decisions. Never substitute the original.", spec(["file","fields","optional","image_copy_allowed","upload_chosen"], file=s, fields=arr, optional=b, image_copy_allowed=b, upload_chosen=b), self.inspect_pdf),
             llm.Tool("redact_pdf", "After inspect_pdf reports ready, provide its file, version, fields and all approved region IDs. Upload the verified output by name.", spec(["file","version","fields","regions"], file=s, version=s, fields=arr, regions=arr), self.redact_pdf),
             llm.Tool("make_file", "Make one PDF out of the applicant's files, when a posting or a form wants them in another shape than you were given them: several "
                                   "put together in the order you give (\"résumé, cover letter and transcript as one document\"), some pages of one, or one under "

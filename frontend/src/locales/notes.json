@@ -5437,5 +5437,5 @@
   "postings.addFollow": "Checkbox in the form that adds a posting by its link: follow the posting's employer as well.",
   "application.followedAlready": "Greyed-out menu entry in place of \"Follow this employer\" when the employer is already followed; {p0} is the employer's name.",
   "supplement.resume": "Type of document requested on the application form.",
-  "supplement.redactionRequired": "Application-specific redaction requirement for an original attachment."
+  "refusal.redaction_required": "The original document requires redaction before use in this application."
 }

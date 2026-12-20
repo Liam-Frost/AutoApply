@@ -581,7 +581,9 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
     # A pinned check runs in a real background Chrome. A manual Playwright run still needs a window.
     pinned = bool(ctx.get("pinned"))
     background = (pinned and ctx.get("scheduled")) or (mode != "hand_over" and not wanted and not db.get_setting("agent.show_window"))
-    background = background or bool(task_payload.get("background_only"))
+    # A one-run window preference was copied to recovery payloads by older workers.
+    background_only = bool(task_payload.get("background_only") and not task_payload.get("_recovery"))
+    background = background or background_only
     from .. import browser_policy
     from ..errors import SiteDown
     with contextlib.ExitStack() as stack:
@@ -598,7 +600,7 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
                     with browser_policy.task_backend(backend):
                         page = stack.enter_context(browser.open_page(
                             site, headless=background, url=posting.url, native_profile_only=pinned,
-                            **({"background_only": True} if task_payload.get("background_only") else {})))
+                            **({"background_only": True} if background_only else {})))
                 except Exception as exc:
                     log.warning("Browser startup failed (%s, %s)", backend, type(exc).__name__)
                     continue
@@ -610,7 +612,7 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
                 return recovery.finish() or {"skipped": "browser unavailable"}
         if not kept:
             (folder / run.WINDOW).unlink(missing_ok=True)
-        if task_payload.get("background_only"):
+        if background_only:
             page.context._background_only = True
         used = browser.in_use()[0]
         ctx["backend"] = used

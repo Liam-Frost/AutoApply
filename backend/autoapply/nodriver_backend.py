@@ -350,6 +350,38 @@ class Page:
             raise RuntimeError(error.exception.description if error.exception else error.text)
         return result.value
 
+    def verification_restricted(self, pattern):
+        """Check only visible verification frames for the site's access restriction notice."""
+        from nodriver import cdp
+
+        async def inspect():
+            for frame in await self.tab.get_frames():
+                if frame.target.type_ != "iframe":
+                    continue
+                try:
+                    node, _ = await self.tab.send(cdp.dom.get_frame_owner(cdp.page.FrameId(frame.target.target_id)))
+                    owner = await self.tab.send(cdp.dom.resolve_node(backend_node_id=node))
+                    shown, _ = await self.tab.send(cdp.runtime.call_function_on(
+                        "function(){return this.hasAttribute('data-aa-verification') && this.getClientRects().length > 0}",
+                        object_id=owner.object_id, return_by_value=True))
+                    if not shown.value:
+                        continue
+                    restricted, _ = await frame.send(cdp.runtime.evaluate(
+                        f"{pattern}.test(document.body?.innerText||'')", return_by_value=True))
+                    if restricted.value:
+                        return True
+                except Exception:
+                    continue  # The iframe may have navigated or closed.
+                finally:
+                    await frame.aclose()
+            return False
+
+        try:
+            return self.context.worker.call(inspect(), timeout=3)
+        except Exception:
+            # Keep the top-level challenge visible if the frame tree changed during inspection.
+            return False
+
     def on_request(self, callback):
         """Call ``callback(url, method, body)`` for every request of this page that carries a body - a form being
         sent. Heard from the browser, not from inside the page: nothing is put into the page for it, and it hears a

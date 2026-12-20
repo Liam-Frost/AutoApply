@@ -87,8 +87,7 @@
     "merge": "L’agent rédige ce document d’après votre profil et votre CV. Cochez les PDF à joindre, dans l’ordre (facultatif).",
     "confirm": "Le rédiger d’après mon profil et mon CV pour cette candidature.",
     "make": "Créer un aperçu PDF",
-    "resume": "CV",
-    "redactionRequired": "Cette candidature nécessite une copie caviardée. L’original reste intact."
+    "resume": "CV"
   },
   "recovery": {
     "next": "Prochain contrôle · {time}",
@@ -5983,7 +5982,8 @@
     "request_reused": "Cette page n’est plus à jour. Rechargez-la et réessayez.",
     "revision_required": "Cette page n’est plus à jour. Rechargez-la et réessayez.",
     "version_changed": "Cette page n’est plus à jour. Rechargez-la et réessayez.",
-    "version_required": "Cette page n’est plus à jour. Rechargez-la et réessayez."
+    "version_required": "Cette page n’est plus à jour. Rechargez-la et réessayez.",
+    "redaction_required": "Cette candidature nécessite une copie caviardée. L’original reste intact."
   },
   "careers": {
     "manage": "Gérer les sites",

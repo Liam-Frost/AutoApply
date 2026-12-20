@@ -45,7 +45,7 @@ _PROBE = r"""([verify,submit,nextStep]) => {
  if(restricted.test(text)) return [false,false,'restricted'];
  const prompt=!code && (verify.some(term=>text.includes(term)) || /verify (?:that )?you(?:'re| are) (?:a )?human|confirm you(?:'re| are) human|complete (?:the |this )?(?:captcha|security check|human verification)|i.m not a robot|vérifiez que vous êtes humain/i.test(text));
  const frames=[...document.querySelectorAll('iframe')].filter(e=>{
-   const label=e.title+' '+e.src;
+   const label=[e.title,e.src,e.id,e.name,e.getAttribute('aria-label')].join(' ');
    return visible(e) && !/invisible|badge/i.test(label) && /captcha|turnstile|challenge|human verification/i.test(label)
       && e.getBoundingClientRect().width>=140 && e.getBoundingClientRect().height>=50;
  });
@@ -81,6 +81,8 @@ def probe(page):
         if isinstance(state, list) and len(state) == 3:
             # A cross-origin challenge frame can display a refusal instead of a challenge.
             # Only the boolean is returned, never frame content.
+            if state[0] and hasattr(page, "verification_restricted") and page.verification_restricted(_RESTRICTION):
+                return RESTRICTED
             if state[0] and hasattr(page, "frames"):
                 for frame in page.frames:
                     if frame is page.main_frame:
@@ -106,6 +108,11 @@ def handoff(page, write, *, pressed, stalled=False, checkpoint=None, seconds=600
     if not recovery.handoff(pressed, stalled):
         page._verification_private = True
         return "unresolved"
+    if probe(page) == RESTRICTED:
+        if ctx:
+            ctx["handoff"] = "restricted"
+        page._verification_private = True
+        return "restricted"
     original = page.wait_for_timeout
     page._verification_private = True
     window = remote.attach(page, title=T("server.remote.verifyOnly" if pressed else "server.remote.verifyBefore"),
