@@ -219,6 +219,7 @@ class Desk:
         self.supplement_evidence = {}
         self.supplement_anchors = {}
         self.attachment_rows = {}
+        self.attachment_controls = {}
         self.observed_documents = {}
         self.asked: list[dict[str, Any]] = self._still_open()
         self.reported: dict[str, Any] | None = None
@@ -468,6 +469,8 @@ class Desk:
             if name not in self.attachment_rows:
                 return False
             expected = "site" if self.hands.package_id is None else "package"
+            # A listbox can be unmounted after selection. Read the current value
+            # from the very control that owned the previously verified option.
             self.verify_attachment(name, *self.attachment_rows[name])
             if any(self.supplement_evidence.get(entry["id"]) != expected for entry in entries):
                 return False
@@ -481,7 +484,7 @@ class Desk:
         self.send_requested = True
         self._send_refused = True
         if getattr(self, "supplements", None) or not self._attachments_ready():
-            return "Missing documents. Stop for the applicant without sending."
+            return "Missing documents. Recheck the selected attachments with verify_attachment and retry sending before submission."
         if self.material_task:
             return "The required cover letter is pending. Do not submit."
         if self.mode in ("prepare", "hand_over", "verify"):
@@ -968,6 +971,18 @@ class Desk:
         return (f"The cover letter is the file {got['name']!r}: upload it by that name."
                 + (f" The program's checks still object to: {'; '.join(got['problems'])[:400]}. Say so in your report." if got.get("problems") else ""))
 
+    def _observed_copy(self, file, digest, url):
+        journal = self.folder / "journal.jsonl"
+        if not journal.exists():
+            return False
+        with journal.open(encoding="utf-8") as lines:
+            for line in lines:
+                event = json.loads(line)
+                if (event.get("kind") == "attachment_observed" and event.get("url") == url
+                        and event.get("file") == file and event.get("local_sha256") == digest):
+                    return True
+        return False
+
     def verify_attachment(self, file: str, selector: str, package_selector: str = "") -> str:
         """Read a single visible attachment row on the current site after upload or recovery."""
         from pathlib import Path
@@ -983,8 +998,18 @@ class Desk:
             self.attachment_rows.pop(file, None)
         if targets:
             # Read the complete row and its selection atomically, even when given a nested filename.
-            observed = self.hands.page.evaluate(attachment_script("""([selector, root]) => {
+            control_id = self.attachment_controls.pop(file, "")
+            observed = self.hands.page.evaluate(attachment_script("""([selector, root, previous]) => {
                 const rows = visible(selector);
+                const combos = () => visible('[role=combobox]').filter(e =>
+                    !e.matches('[aria-invalid=true],[aria-busy=true]') && e.checkVisibility());
+                if (!rows.length && previous) {
+                    const owners = combos().filter(e => e.id === previous && e.getAttribute('aria-expanded') === 'false');
+                    if (owners.length === 1) {
+                        const owner = owners[0];
+                        return {text: owner.value || owner.innerText || '', collapsed: true, owner: previous, remote: ''};
+                    }
+                }
                 if (rows.length !== 1 || rows[0].matches('html,body,input,textarea')) return {};
                 const packages = root ? visible(root) : [];
                 let pkg = null;
@@ -1007,10 +1032,18 @@ class Desk:
                 const options = matches(control, entry);
                 const chosen = [...options].every(e => e.checked || e.getAttribute('aria-checked') === 'true');
                 const selected = chosen && !entry.closest('[aria-selected=false], [aria-checked=false]');
+                const option = entry.closest('[role=option]');
+                if (option && option.getAttribute('aria-selected') === 'false') return {};
+                const owners = option?.getAttribute('aria-selected') === 'true' ? combos().filter(e => {
+                    const id = e.getAttribute('aria-controls');
+                    return id && e.getRootNode() === option.getRootNode() &&
+                        e.getRootNode().getElementById(id)?.contains(option);
+                }) : [];
                 return {text: (entry.innerText || '').trim(), package: pkg && selected ? pkg.innerText : '',
+                        owner: owners.length === 1 ? owners[0].id : '',
                         remote: entry.dataset.documentId || entry.dataset.fileId ||
                             entry.querySelector('[data-document-id]')?.dataset.documentId || ''};
-            }"""), [selector, package_selector])
+            }"""), [selector, package_selector, control_id])
             row = observed.get("text", "")
         else:
             row = self.hands.page.evaluate(attachment_script("""(selector) => {
@@ -1035,6 +1068,8 @@ class Desk:
             location = "site" if posting is None else "library"
             # Persist only a digest of the site's stable document identifier, never a signed URL.
             remote = observed["remote"]
+            if observed.get("collapsed") and row.strip() != local.name:
+                return "Unverified: the selected attachment changed. Recheck the current selection."
             if posting and package_selector:
                 package = observed["package"]
                 if (package and re.search(r"(?<!\w)" + re.escape(str(posting)) + r"(?!\w)", package)
@@ -1054,7 +1089,12 @@ class Desk:
                 if file in self.observed_documents and self.observed_documents[file] != anchor:
                     return "Unverified: the remote document identifier changed."
                 if file not in self.hands.uploaded:
-                    if not anchor or anchor != entry.get("anchor"):
+                    # A content-addressed copy previously observed on this application
+                    # can be reselected after a restart even on sites without document IDs.
+                    known_copy = (not remote and location == "site" and observed.get("owner")
+                                  and file == local.name == f"Redacted-{digest[:16]}.pdf"
+                                  and self._observed_copy(file, digest, url._replace(query="", fragment="").geturl()))
+                    if not known_copy and (not anchor or anchor != entry.get("anchor")):
                         return "Unverified: the existing document cannot be tied to this version."
                     copy = self.hands.snapshot_upload(str(local)) if self.hands.snapshot_upload else str(local)
                     self.hands.uploaded[file] = self.hands._check_upload(file, copy)
@@ -1063,6 +1103,8 @@ class Desk:
                     self.observed_documents[file] = anchor
                 self.supplement_evidence[entry["id"]] = location
                 self.attachment_rows[file] = (selector, package_selector)
+                if location == "site" and not remote and observed.get("owner"):
+                    self.attachment_controls[file] = observed["owner"]
             if location == "library":
                 return "Library only. Select it in the application package and verify its row with package_selector."
         self.write("attachment_observed", file=file, local_sha256=hashlib.sha256(local.read_bytes()).hexdigest(),
@@ -1759,7 +1801,7 @@ class Desk:
                      spec(["ref"], ref=s, then_click=s, new=b, length={"type": "number"}, symbols=s), self.type_password),
             llm.Tool("mail", "Read what this site has just sent to the applicant's mailbox: a verification code, a confirmation link (open the link with goto; type the code "
                              "into its box). `minutes`: how far back; `about`: the employer's or the system's name, to find the mail by.", spec(minutes={"type": "number"}, about=s), self.mail),
-            llm.Tool("verify_attachment", "Read back the filename from one visible employer attachment row. After upload, wait for completion and call this with the row selector. On resume check existing attachments before uploading again.", spec(["file", "selector"], file=s, selector=s, package_selector=s), self.verify_attachment),
+            llm.Tool("verify_attachment", "Read back the filename from one visible employer attachment row. After upload, wait for completion and call this with the row selector. For a dropdown verify its selected option before closing. On resume check existing attachments before uploading again.", spec(["file", "selector"], file=s, selector=s, package_selector=s), self.verify_attachment),
             llm.Tool("cover_letter", "Have a cover letter written for this posting, when the posting or the form asks for one and none is among the files. It becomes a file you can "
                                      "upload. `instructions`: anything the letter must take into account.", spec(instructions=s), self.cover_letter),
             llm.Tool("email_application", "For a posting that is applied to by e-mail (\"send your résumé to ...\"): hand the mail to the program, which sends it from the "

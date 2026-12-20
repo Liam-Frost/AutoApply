@@ -759,3 +759,53 @@ def test_choose_application_redaction_and_recheck_on_resume(agent, tmp_path):
     desk.inspect_pdf(source.name, ["student_id"], False, True, True)
     with pytest.raises(delivery_review.Conflict):
         do(aid, "continue")
+
+
+def test_verified_dropdown_attachment_survives_close_and_restart(agent, tmp_path):
+    import hashlib
+    from playwright.sync_api import sync_playwright
+    from autoapply.agent import run
+    from autoapply.agent.hands import Hands
+
+    from autoapply import supplements
+    from autoapply.agent.brief import Applicant
+
+    aid = start(agent, "Reference letter")
+    source = tmp_path / "proof.pdf"
+    _pdf(source)
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    name = f"Redacted-{digest[:16]}.pdf"
+    item = api.get(aid)["items"][0]
+    chosen = api.apply(aid, command(aid, "choose", item=item["id"]), (name, source.read_bytes(), False))
+    applicant = Applicant()
+    with db.session() as s:
+        supplements.supply(s, s.get(Application, aid), chosen["items"], applicant, {})
+    path = applicant.files[name]
+
+    def session(page):
+        hands = Hands(page, files=applicant.files)
+        hands.package_id = None
+        hands.supplement_targets = applicant.supplement_targets
+        return run.Desk(tmp_path, hands, site="synthetic", mode="send", job_id=agent.job)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        page = browser.new_page(offline=True)
+        page.set_content(f"""<form><input id="choice" role="combobox" aria-controls="list"
+            aria-expanded="true" value="{name}"></form><div id="list" role="listbox">
+            <button id="option" role="option" aria-selected="true">{name}</button></div>""")
+        desk = session(page)
+        assert "Unverified" in desk.verify_attachment(name, "#option")
+        desk.hands.uploaded[name] = str(path)
+        assert "Recorded" in desk.verify_attachment(name, "#option")
+        desk = session(page)
+        assert "Recorded" in desk.verify_attachment(name, "#option")
+        page.evaluate("""() => {
+            document.querySelector('#list').remove();
+            document.querySelector('#choice').setAttribute('aria-expanded','false');
+        }""")
+        assert desk._attachments_ready()
+        assert desk._attachments_ready()
+        page.locator("#choice").fill("another.pdf")
+        assert not desk._attachments_ready()
+        browser.close()
