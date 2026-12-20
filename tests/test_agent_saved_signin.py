@@ -156,3 +156,27 @@ def test_http_login_only_on_the_isolated_eval_origin(app_env, tmp_path, monkeypa
     desk.hands.page.url = origin.replace("8765", "8766")
     with pytest.raises(PermissionError):
         desk._credential_key(typing=True)
+
+
+def test_status_lookup_uses_employer_login_over_failed_registration(app_env, tmp_path):
+    home, host = "careers.example.test", "signin.other.test"
+    site, redirect = "generic:" + home, "generic:" + host
+    url = f"https://{host}/login"
+    auth.upsert_account(site, host=home, email=EMAIL, password=PASSWORD, status="ok")
+    auth.upsert_account(redirect, host=host, status="needs_human", error="registration failed: no form")
+    assert account_for_page(site, home, url) is None
+    sites.set_fact(site, "sign_in_hosts", [host])
+    assert account_for_page(site, home, url)[0] == site
+    assert account_for_page(site, home, url.replace("https:", "http:")) is None
+    with browser.open_page(None, backend="playwright") as page:
+        page.route(url, lambda route: route.fulfill(
+            content_type="text/html", body=FORM.format(email="", autocomplete="current-password", action="")))
+        page.goto(url)
+        desk = Desk(tmp_path, Hands(page), site=site, mode="status", home=home)
+        assert "password stored" in desk.account()
+        assert "tried the saved" in desk.sign_in_by_hand("No login")
+        assert not desk.waiting and page.evaluate("window.attempts.length") == 1
+    auth.upsert_account(redirect, host=host, status="needs_human", error="")
+    assert account_for_page(site, home, url) is None
+    auth.upsert_account(redirect, host=host, email=EMAIL, password=PASSWORD, status="ok")
+    assert account_for_page(site, home, url)[0] == redirect

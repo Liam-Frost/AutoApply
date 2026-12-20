@@ -67,8 +67,8 @@ def read(site: str, start_url: str, folder: Path, question: str = "") -> dict[st
         desk = Desk(folder, hands, site=site, mode="status", login=str(db.get_setting("account.email") or ""), home=urlparse(start_url).hostname or "")
 
         def by_hand(why: str) -> str:
-            desk.sign_in_by_hand(why)
-            return "The applicant is asked. Report now, with signed_in false."
+            result = desk.sign_in_by_hand(why)
+            return "The applicant is asked. Report now, with signed_in false." if desk.waiting else result
 
         own = {t.name: t for t in desk.tools()}
         tools = desk.guard(hands.tools() + [own[n] for n in ("log", "note", "notes", "account", "type_password", "mail")] + [
@@ -140,7 +140,7 @@ def resolve(message_id: str) -> dict[str, Any]:
             continue
         if not got["signed_in"]:
             if got.get("needs_applicant"):      # only they can sign in there: said on a card, like any other sign-in
-                auth.ask_to_sign_in(key, humanize_name(key), got["needs_applicant"], url=start)
+                auth.ask_to_sign_in(key, humanize_name(key), got["needs_applicant"], url=start, status_mail=[message_id])
             log.info("the applications on %s were not read: not signed in (%s)", key, got.get("needs_applicant") or got.get("reason") or "no reason given")
             continue
         seen += got["applications"]

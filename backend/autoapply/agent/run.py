@@ -1691,7 +1691,7 @@ class Desk:
         return "The window is the applicant's from here. This run is over: call report with outcome needs_you, saying what you had done up to here."
 
     def _try_saved_sign_in(self) -> bool:
-        if (self.mode not in ("auto", "send", "prepare", "hand_over") or self.sending_started
+        if (self.mode not in ("auto", "send", "prepare", "hand_over", "status") or self.sending_started
                 or self.waiting or self.need or self.password_attempted):
             return False
         from . import signin

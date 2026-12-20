@@ -325,6 +325,15 @@ def add_todo(kind: str, title: str, *, body: str = "", ref: str = "", payload: d
     with db.session() as s:
         existing = s.query(Todo).filter_by(kind=kind, ref=ref, status="open").first() if ref else None
         if existing:
+            if kind == "takeover" and (existing.payload or {}).get("status_mail"):
+                # A shared login card remains until all its status checks are settled.
+                # A separate application needing the same login owns it independently.
+                data = dict(existing.payload)
+                if (payload or {}).get("status_mail"):
+                    data["status_mail"] = sorted(set(data["status_mail"] + payload["status_mail"]))
+                else:
+                    data.pop("status_mail")
+                existing.payload = data
             return existing.id
         if kind == "answer" and payload and payload.get("draft_id"):
             from . import delivery_review
@@ -347,5 +356,15 @@ def close_todos(kind: str, ref: str) -> None:
     from .models import now
 
     with db.session() as s:
+        if kind == "mail_unmatched" and ref.startswith("mail:"):
+            message_id = ref[5:]
+            for card in s.query(Todo).filter_by(kind="takeover", status="open"):
+                waiting = (card.payload or {}).get("status_mail", [])
+                if message_id in waiting:
+                    remaining = [m for m in waiting if m != message_id]
+                    if remaining:
+                        card.payload = {**card.payload, "status_mail": remaining}
+                    else:
+                        card.status, card.done_at = "done", now()
         for t in s.query(Todo).filter_by(kind=kind, ref=ref, status="open"):
             t.status, t.done_at = "done", now()

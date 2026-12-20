@@ -133,7 +133,16 @@ def credential_key(site: str, posting_host: str, url: str) -> str | None:
         key = sites.account(sites.key_of(url))
         target = auth.account(key) or {}
         if key != site and target and target.get("host") == host:
-            return None if key.startswith(EXTERNAL_LOGIN) or sites.fact(key, "sign_in_via") else key
+            if key.startswith(EXTERNAL_LOGIN) or sites.fact(key, "sign_in_via"):
+                return None
+            # Older registration failures left an empty record on the redirect host.
+            # It is not a second identity. Keep actual destination accounts and explicit choices.
+            failed_registration = (target.get("status") == "needs_human"
+                                   and not any(target.get(k) for k in ("login_email", "has_password", "created_by", "last_login_ok"))
+                                   and str(target.get("last_error") or "").startswith("registration failed:"))
+            if failed_registration and primary.get("status") == "ok" and primary.get("has_password"):
+                return site
+            return key
     if known or destination == site:
         return site
     if site.startswith("generic:") and posting_host and host.endswith("." + posting_host.lower()):

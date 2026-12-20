@@ -160,3 +160,27 @@ def test_the_interface_uses_its_own_drop_down_everywhere():
     native = [f"{p.relative_to(src).as_posix()}:{n}" for p in src.rglob("*.vue") if p.name != "Select.vue"
               for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1) if "<select" in line]
     assert native == []
+
+
+def test_only_mail_owned_logins_finish_with_the_last_message(app_env):
+    from autoapply import db, notify
+    from autoapply.models import Todo
+
+    ref = "account:generic:jobs.example.test"
+
+    def need(**payload):
+        return notify.add_todo("takeover", "Login", ref=ref, payload=payload, push=False)
+
+    first = need(status_mail=["one"])
+    assert need(status_mail=["two"]) == first
+    notify.close_todos("mail_unmatched", "mail:one")
+    with db.session() as s:
+        assert s.get(Todo, first).status == "open"
+    notify.close_todos("mail_unmatched", "mail:two")
+    with db.session() as s:
+        assert s.get(Todo, first).status == "done"
+    second = need(status_mail=["three"])
+    assert need(job_url="https://jobs.example.test/posting") == second
+    notify.close_todos("mail_unmatched", "mail:three")
+    with db.session() as s:
+        assert s.get(Todo, second).status == "open"
