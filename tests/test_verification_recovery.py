@@ -1010,3 +1010,39 @@ def test_legacy_blocked_can_resume_without_changing_delivery_mode(scenario):
     assert state()["can_continue"]
     assert r.action(ctx["app_id"], state()["generation"], "continue")
     assert take(ctx)
+
+@pytest.mark.parametrize("both_down", [False, True])
+def test_pinned_startup_failure_needs_no_user_action(scenario, monkeypatch, both_down):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from autoapply import browser, browser_policy
+    from autoapply.agent import work, run
+    from autoapply.models import Todo
+    ctx, clock = scenario
+    ctx["pinned"] = True
+    assert r.remember("network")
+    clock[0] += timedelta(minutes=15)
+    with db.session() as s:
+        jid = s.get(Application, ctx["app_id"]).job_id
+        task = s.query(Task).filter_by(kind="apply", status="queued").one()
+        task.status = "running"
+        tid = task.id
+    calls = []
+
+    @contextmanager
+    def opened(site, **options):
+        calls.append((browser_policy.select(site).backend, options["native_profile_only"]))
+        if len(calls) == 1 or both_down:
+            raise RuntimeError("mock startup failure")
+        yield SimpleNamespace(context=object())
+
+    monkeypatch.setattr(browser, "open_page", opened)
+    monkeypatch.setattr(run, "apply", lambda *args, **kwargs: run.Result(stopped="timeout"))
+    monkeypatch.setattr(work, "_after", lambda *args: {"status": "tested"})
+    result = work.work(jid, task_id=tid)
+    assert calls == [("nodriver", True), ("playwright", True)]
+    assert result["status"] == ("network" if both_down else "tested")
+    if both_down:
+        assert state()["due"]
+        with db.session() as s:
+            assert not s.query(Todo).filter_by(ref=f"recovery:{ctx['app_id']}", status="open").count()

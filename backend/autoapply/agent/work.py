@@ -582,21 +582,32 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
     pinned = bool(ctx.get("pinned"))
     background = (pinned and ctx.get("scheduled")) or (mode != "hand_over" and not wanted and not db.get_setting("agent.show_window"))
     background = background or bool(task_payload.get("background_only"))
-    opened = contextlib.nullcontext(page) if kept else browser.open_page(
-        site, headless=background, url=posting.url, native_profile_only=pinned,
-        **({"background_only": True} if task_payload.get("background_only") else {}))
     from .. import browser_policy
     from ..errors import SiteDown
     with contextlib.ExitStack() as stack:
-        if pinned and not kept:
-            stack.enter_context(browser_policy.task_backend("nodriver"))
-        try:
-            page = stack.enter_context(opened)
-        except Exception:
-            if not ctx.get("pinned") or kept:
-                raise
-            ctx["unavailable"] = True
-            return recovery.finish() or {"skipped": "browser unavailable"}
+        if not kept:
+            first = "nodriver" if pinned else browser_policy.select(site, posting.url).backend
+            backends = [first]
+            if first == "nodriver":
+                backends.append("playwright")
+            elif db.get_setting("browser.nodriver_enabled"):
+                backends.append("nodriver")
+            for index, backend in enumerate(backends):
+                # Only engine startup is retried. Once a page exists, its decisions belong to the agent.
+                try:
+                    with browser_policy.task_backend(backend):
+                        page = stack.enter_context(browser.open_page(
+                            site, headless=background, url=posting.url, native_profile_only=pinned,
+                            **({"background_only": True} if task_payload.get("background_only") else {})))
+                except Exception as exc:
+                    log.warning("Browser startup failed (%s, %s)", backend, type(exc).__name__)
+                    continue
+                if index:
+                    ctx["pinned"] = False
+                break
+            else:
+                ctx["network"] = True
+                return recovery.finish() or {"skipped": "browser unavailable"}
         if not kept:
             (folder / run.WINDOW).unlink(missing_ok=True)
         if task_payload.get("background_only"):
