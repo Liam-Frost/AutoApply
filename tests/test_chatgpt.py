@@ -97,8 +97,11 @@ def test_chatgpt_turns_with_structured_output_and_tools(app_env, monkeypatch):
     assert llm.json("score", llm.obj({"score": {"type": "integer"}})) == {"score": 7} and seen["schema"]["properties"]["score"] == {"type": "integer"}
     ran_on = []
     tools = [llm.Tool("add", "add", llm.obj({"a": {"type": "integer"}, "b": {"type": "integer"}}), lambda a, b: ran_on.append(threading.current_thread() is threading.main_thread()) or a + b)]
+    monkeypatch.setenv("AUTOAPPLY_LISTENING_HOST", "127.0.0.1")
+    monkeypatch.setenv("AUTOAPPLY_LISTENING_PORT", "18321")
     res = llm.agent("add 4 and 5", tools, system="Use the tools.")
     assert res.final_text == "sum=9" and [(s["tool"], s["ok"], s["output"]) for s in res.steps] == [("add", True, "9")]
+    assert seen["config"]["mcp_servers"]["autoapply"]["url"].startswith("http://127.0.0.1:18321/mcp/run/")
     assert ran_on == [True]  # the tool ran on the thread that asked, not on the runtime's
     assert seen["config"]["mcp_servers"]["autoapply"]["default_tools_approval_mode"] == "approve" and not toolbridge._open  # bridge closed afterwards
     assert llm.usage().input_tokens >= 33

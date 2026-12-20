@@ -20,6 +20,7 @@ import base64
 import io
 import json as _json
 import logging
+import os
 import re
 import sys
 import threading
@@ -381,6 +382,17 @@ def _oa(fn: Callable[[llm_openai.Client, str], Any], *, small: bool = False) -> 
         raise LLMError(str(e)) from e
 
 
+def _tool_bridge_url() -> str:
+    # Each worker holds its own tool registry. During a rolling restart the primary
+    # URL still points to the retiring worker, which cannot serve the new tokens.
+    port = os.environ.get("AUTOAPPLY_LISTENING_PORT")
+    host = os.environ.get("AUTOAPPLY_LISTENING_HOST")
+    if port and host in ("127.0.0.1", "localhost", "0.0.0.0", "::1", "::"):
+        local = "[::1]" if host in ("::1", "::") else "127.0.0.1"
+        return f"http://{local}:{port}"
+    return str(db.get_setting("app.base_url") or "http://127.0.0.1:8000")
+
+
 def _codex(prompt: Any, *, small: bool, system: str | None, schema: dict[str, Any] | None = None, tools: list[Any] | None = None,
            on_step: Callable[[dict[str, Any]], None] | None = None, budget: agentbudget.Budget | None = None) -> tuple[str, list[dict[str, Any]], str]:
     cfg, model = _other(small)
@@ -392,7 +404,7 @@ def _codex(prompt: Any, *, small: bool, system: str | None, schema: dict[str, An
     try:
         out, steps, used, stopped = llm_codex.run(prompt, system=system, model=model, schema=schema, tools=tools, on_step=on_step, budget=budget,
                                                   effort="" if small else str(cfg.get("effort") or ""),
-                                                  base_url=str(db.get_setting("app.base_url") or "http://127.0.0.1:8000"))
+                                                  base_url=_tool_bridge_url())
     except (llm_codex.Unavailable, llm_codex.Failed) as e:
         err = (LLMUnavailable if isinstance(e, llm_codex.Unavailable) else LLMError)(str(e))
         _failed(model, t0, err)       # the command line reports usage only with an answer: what a failed turn used is not known
