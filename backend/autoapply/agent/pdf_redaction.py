@@ -45,6 +45,11 @@ def verified_source(folder, files, name):
             or digest(Path(files[meta["source"]]).read_bytes()) != meta["version"]
             or digest(target.read_bytes()) != meta["output"]):
         raise ValueError("This redacted attachment changed or is no longer approved. Inspect the current file.")
+    # Old image copies can have a matching checksum yet predate resume date detection.
+    if "masked_regions" not in meta and {"graduation_date", "attendance_years"}.intersection(meta["fields"]):
+        info = process(files[meta["source"]], meta["fields"])
+        if any(hit.get("education") for hit in info["regions"]):
+            raise ValueError("Inspect this resume again to cover education dates.")
     return meta
 
 
@@ -59,6 +64,39 @@ def restored(folder, files):
         except (ValueError, OSError, KeyError, TypeError):
             continue
     return result
+
+
+_MONTH = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?"
+_YEAR = r"(?:19|20)\d{2}"
+_DATE = rf"(?:(?:{_MONTH}|0?[1-9]|1[0-2])[\s,/.-]+)?{_YEAR}(?:[-/](?:0[1-9]|1[0-2]))?"
+_PERIOD = re.compile(rf"\b{_DATE}\s*(?:[-–—−]|\bto\b)\s*(?:{_DATE}|present|current|ongoing)\b", re.I)
+_GRAD = re.compile(rf"\b(?:expected|anticipated|graduat(?:ion|ing|ed)|class of)(?:\s+(?:graduation|completion|date|in|of))*[ :,-]+({_DATE})\b", re.I)
+_SCHOOL = re.compile(r"\b(?:university|college|school|bachelor|master|ph\.?d|b\.?sc|m\.?sc|b\.?eng)\b", re.I)
+_EDUCATION = re.compile(r"(?:education(?:al background)?|academic (?:background|qualifications)|degrees?)[: ]*", re.I)
+_NEXT = re.compile(r".*\b(?:experience|employment|history|projects|skills|awards|publications|activities|certifications|volunteering|interests|leadership|summary)\s*:?", re.I)
+
+
+def _education_spans(content):
+    """Use PDFium offsets, not the length of whitespace-normalized text."""
+    education = None
+    for line in re.finditer(r"[^\r\n]+", content):
+        value = line[0].strip()
+        if _EDUCATION.fullmatch(value):
+            education = True
+            continue
+        if _NEXT.fullmatch(value):
+            education = False
+            continue
+        if not (education or (education is None and _SCHOOL.search(value)) or re.search(r"\b(?:graduation|graduating|class of)\b", value, re.I)):
+            continue
+        periods = list(_PERIOD.finditer(line[0]))
+        for period in periods:
+            yield "attendance_years", line.start()+period.start(), line.start()+period.end()
+        for grad in _GRAD.finditer(line[0]):
+            if re.match(LABELS["graduation_date"], grad[0], re.I) and not periods:
+                continue
+            if not any(m.start() <= grad.start(1) < m.end() for m in periods):
+                yield "graduation_date", line.start()+grad.start(1), line.start()+grad.end(1)
 
 
 def _inspect(doc, fields, version):
@@ -86,6 +124,15 @@ def _inspect(doc, fields, version):
                         region = digest(f"{version}:{index}:image:{n}".encode())[:24]
                         hits.append(dict(id=region, page=index+1, field="image", review=True,
                                          box=[left,bottom,right,top]))
+                for field, start, end in _education_spans(content):
+                    if field not in fields:
+                        continue
+                    boxes = [text.get_charbox(i) for i in range(start, end) if content[i].strip()]
+                    box = [min(b[0] for b in boxes), min(b[1] for b in boxes),
+                           max(b[2] for b in boxes), max(b[3] for b in boxes)]
+                    region = digest(f"{version}:{index}:{field}:{start}:{end}".encode())[:24]
+                    hits.append(dict(id=region, page=index+1, field=field, box=box, review=False, education=True))
+                    located.add((index, field, start))
                 if "attendance_years" in fields:
                     headers = [text.get_charbox(m.start()) for m in re.finditer(r"\b(?:Session|Academic Year|Semester)\b", content, re.I)]
                     for m in re.finditer(r"\b(?:19|20)\d{2}(?:[WS]|[-/](?:\d{4}|\d{2}))?\b", content, re.I):
@@ -103,6 +150,8 @@ def _inspect(doc, fields, version):
                     pattern = rf"\b{LABELS[field]}\b[ \t:#.-]+([^\r\n]+)"
                     for match in re.finditer(pattern, content, re.I):
                         start, end = match.span(1)
+                        if (index, field, start) in located:
+                            continue
                         boxes = [text.get_charbox(i) for i in range(start, end) if content[i].strip()]
                         if not boxes:
                             continue

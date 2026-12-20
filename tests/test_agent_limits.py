@@ -714,3 +714,36 @@ def test_renamed_upload_history_distinguishes_a_changed_selection(tmp_path):
     path.write_bytes(b"new version")
     assert "different bytes" in run.journal_text(tmp_path, selected)
     assert "version not checked" in run.journal_text(tmp_path, {})
+
+@pytest.mark.parametrize("mode", ["prepare", "hand_over"])
+def test_refused_submission_stops_direct_and_batched_presses(desk, mode):
+    d = desk.make(mode)
+    tools = {t.name: t.fn for t in d.guard(desk.hands.tools())}
+    assert "does not send" in d.sending("Submit")
+    for name, kw in [("click", {"selector": "#go"}), ("press", {"keys": "Enter"}),
+                     ("steps", {"actions": [{"do": "click", "selector": "#go"}]})]:
+        with pytest.raises(ValueError, match="not authorized"):
+            tools[name](**kw)
+    assert not desk.page.evaluate("window.sent")
+
+
+def test_retry_uses_another_observation_including_batches(desk, monkeypatch):
+    from autoapply.agent import submission
+    d = desk.make("send")
+    observed = []
+    monkeypatch.setattr(submission.Observation, "start", lambda self: observed.append(self))
+    monkeypatch.setattr(submission.Observation, "arm", lambda *a: None)
+    monkeypatch.setattr(submission.Observation, "wait", lambda self: setattr(self, "result", {"done": True}))
+    tools = {t.name: t.fn for t in d.guard(desk.hands.tools())}
+    d.sending("Submit")
+    tools["click"](selector="#go")
+    tools["steps"](actions=[{"do": "click", "selector": "#go"}])
+    assert len(observed) == 2 and observed[0] is not observed[1]
+
+
+def test_existing_checkmark_does_not_complete_another_wait(desk, monkeypatch):
+    from autoapply.agent import verification, run
+    d = desk.make()
+    monkeypatch.setattr(run, "STAYS_SECONDS", 0.05)
+    monkeypatch.setattr(verification, "probe", lambda page: (False, True, "completed"))
+    assert "went on by itself" not in d.wait_for_applicant("Phone approval", window=True)

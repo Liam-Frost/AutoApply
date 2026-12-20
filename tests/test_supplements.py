@@ -715,3 +715,13 @@ def test_open_shadow_roots_for_request_upload_and_readback(agent, tmp_path):
         assert "Unverified" in desk.verify_attachment("Proof.pdf", "#file", "#package")
         assert key not in desk.supplement_evidence
         chrome.close()
+
+def test_explicit_preparation_does_not_inherit_auto_submission(agent, tmp_path):
+    aid = start(agent, docs="Proof of enrollment", policy="auto")
+    item = api.get(aid)["items"][0]
+    choose(aid, tmp_path, item["id"])
+    api.apply(aid, command(aid, "continue"), prepare_only=True)
+    with db.session() as s:
+        task = s.query(Task).filter_by(kind="apply", status="queued").one()
+        assert task.payload["review_only"] and not task.payload.get("continuation")
+        assert not task.payload.get("approved_draft")

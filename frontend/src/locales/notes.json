@@ -5435,5 +5435,7 @@
   "application.followed": "Confirmation after following; {p0} is the employer's name.",
   "postings.do.follow": "Action in a posting's menu: adds its employer to the followed employers.",
   "postings.addFollow": "Checkbox in the form that adds a posting by its link: follow the posting's employer as well.",
-  "application.followedAlready": "Greyed-out menu entry in place of \"Follow this employer\" when the employer is already followed; {p0} is the employer's name."
+  "application.followedAlready": "Greyed-out menu entry in place of \"Follow this employer\" when the employer is already followed; {p0} is the employer's name.",
+  "supplement.resume": "Type of document requested on the application form.",
+  "supplement.redactionRequired": "Application-specific redaction requirement for an original attachment."
 }

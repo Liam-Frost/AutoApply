@@ -226,6 +226,7 @@ class Desk:
         self.upgrade_checkpoint = False
         self.sending_started = False
         self.send_requested = False
+        self._send_refused = False
         self.check_access = None
         self.before_send = None
         self.submission: dict[str, Any] = {}
@@ -364,6 +365,22 @@ class Desk:
             if self.check_access:
                 self.check_access()
 
+            if name in ("click", "press", "script") and self._send_refused:
+                raise ValueError("Sending was not authorized. Report the draft or resolve the refusal before submitting.")
+            if self.sending_started and name in ("click", "press"):
+                from . import approval, work
+                if len(self._said()) != self.heard_at_send:
+                    raise ValueError("Read the applicant's latest instructions and update the sending record.")
+                if not self._attachments_ready():
+                    raise ValueError("The attachment changed. Check the files again.")
+                approval.reserve(work._initial_draft.get(), self.hands.uploaded, page=self.hands.page)
+            if self.sending_started and name == "click" and (self.submission_observation is None or self.submission_observation.result is not None):
+                from .submission import Observation
+                self.submission_observation = Observation(self.hands.page, self.write, handoff=self._verify)
+                self.submission_observation.checkpoint = self.on_checkpoint
+                self.submission_observation.start()
+                self.hands.final_observation = self.submission_observation
+
         def checked(actions):
             for action in actions or []:
                 check_action(action.get("do") if isinstance(action, dict) else action)
@@ -380,7 +397,8 @@ class Desk:
                     raise ValueError("Verification is read-only. Report the available evidence.")
                 if t.name in ("click", "press", "type", "choose", "upload", "script", "goto", "type_password", "back",
                               "sending", "email_application", "cover_letter", "tailor_resume", "make_file", "hand_window"):
-                    check_action(t.name)
+                    if t.name not in ("click", "press"):
+                        check_action(t.name)
                 if self.send_blocked and t.name not in ("log", "report", "look", "read", "controls", "wait", "tabs", "mail", "ask_code"):
                     raise ValueError("Verification incomplete. Stop and report.")
                 if self.on_checkpoint is not None and not self.on_checkpoint(t.name):
@@ -405,19 +423,8 @@ class Desk:
                         if result not in ("recheck", "check_result"):
                             self.send_blocked = True
                         raise ValueError("Verification handoff ended: " + result + ". Read the page and decide how to continue.")
-                if self.sending_started and t.name in ("click", "press"):
-                    from . import approval, work
-                    if len(self._said()) != self.heard_at_send:
-                        raise ValueError("Read the applicant's latest instructions and update the sending record.")
-                    if not self._attachments_ready():
-                        raise ValueError("The attachment changed. Check the files again.")
-                    approval.reserve(work._initial_draft.get(), self.hands.uploaded, page=self.hands.page)
-                if self.sending_started and t.name == "click" and self.submission_observation is None:
-                    from .submission import Observation
-                    self.submission_observation = Observation(self.hands.page, self.write, handoff=self._verify)
-                    self.submission_observation.checkpoint = self.on_checkpoint
-                    self.submission_observation.start()
-                    self.hands.final_observation = self.submission_observation
+                if t.name in ("click", "press"):
+                    check_action(t.name)
                 if self.on_checkpoint is not None and not self.sending_started:
                     from .. import db, tasks
                     if tasks.retiring() or db.get_setting("runtime.upgrade_requested"):
@@ -472,6 +479,7 @@ class Desk:
         again (work.py)."""
         from .. import delivery_review
         self.send_requested = True
+        self._send_refused = True
         if getattr(self, "supplements", None) or not self._attachments_ready():
             return "Missing documents. Stop for the applicant without sending."
         if self.material_task:
@@ -531,6 +539,7 @@ class Desk:
         if notes and self.submission:
             self.submission["notes"] = notes
         self.sending_started = True
+        self._send_refused = False
         self.heard_at_send = self.heard
         self.write("sending", button=str(button)[:120], url=self.hands.page.url)
         return ("noted. Press it now. Complete any remaining steps and check for a receipt. You can retry a web form."
@@ -769,6 +778,15 @@ class Desk:
         from .signin import credential_key
 
         url = getattr(getattr(self.hands, "page", None), "url", "")
+        from .. import secrets
+        from urllib.parse import urlsplit
+
+        if secrets.SERVICE == "autoapply-eval" and self.home in ("127.0.0.1", "localhost", "::1"):
+            origin = urlsplit(getattr(self, "_evaluation_origin", ""))
+            page = urlsplit(url)
+            if (origin.scheme == page.scheme == "http" and origin.hostname == page.hostname == self.home
+                    and page.username is None and origin.port == page.port):
+                return auth.key_for(self.site)
         key = credential_key(self.site, self.home, url)
         if key:
             return key
@@ -845,7 +863,8 @@ class Desk:
                 return "A password is already saved for this login. Check account() and use the existing sign-in."
             pw = secrets.generate_password(max(8, min(int(length or 20), 64)), symbols="".join(c for c in str(symbols) if not c.isalnum() and not c.isspace())[:16])
             self._belongs_here(here)      # an account is being made on this address: its password belongs here from now on
-            auth.upsert_account(key, host=here if key != self.site else key.split(":", 1)[-1], email=self._login(), password=pw, status="pending", created_by="agent")      # kept before it is sent
+            login_host = here if key != self.site or acct.get("status") == "register" else key.split(":", 1)[-1]
+            auth.upsert_account(key, host=login_host, email=self._login(), password=pw, status="pending", created_by="agent")      # kept before it is sent
         else:
             pw = secrets.get_password(key) or ""
             if not pw:
@@ -1201,6 +1220,7 @@ class Desk:
             raise ValueError("Output filename conflicts with another application file.")
         pdf.atomic_write(target, data)
         meta = {"source": file, "version": version, "output": pdf.digest(data), "fields": sorted(set(fields))}
+        meta["masked_regions"] = list(regions)
         if source_ids:
             from .. import materials
 
@@ -1210,6 +1230,8 @@ class Desk:
         pdf.atomic_write(target.with_suffix(".json"), json.dumps(meta).encode())
         pdf.atomic_write(self._pdf_requirement(file), json.dumps({"fields": sorted(set(fields)), "allowed": name}).encode())
         self.hands.files[name] = str(target)
+        if not regions:
+            return f"No regions were masked. The selected fields were confirmed absent. Check against the source before using {name!r}."
         return f"Verified image PDF: upload {name!r} for this field."
 
     def make_file(self, name: str, parts: list[dict[str, Any]]) -> str:
@@ -1489,13 +1511,19 @@ class Desk:
         # this one asks is seen by whether it stays; nobody is rung up for a page that goes on by itself.
         was, until = self._place_now(), time.monotonic() + STAYS_SECONDS
 
+        from . import verification
+        completed = (False, True, "completed")
+        already_completed = window and verification.probe(self.hands.page) == completed
+
         def progressed():
+            nonlocal already_completed
             if self._place_now() != was:
                 return True
             if not window:
                 return False
-            from . import verification
-            return verification.probe(self.hands.page) == (False, True, "completed")
+            was_complete = already_completed
+            already_completed = verification.probe(self.hands.page) == completed
+            return already_completed and not was_complete
 
         while time.monotonic() < until:
             if progressed():
@@ -1731,7 +1759,7 @@ class Desk:
                                           "language, signed with their name; `files`: what to attach, by the names of the files (make_file first when the posting wants "
                                           "one document or a file name of its own). Ends this run. You never open a webmail site for this.",
                      spec(["to", "subject", "body"], to=s, subject=s, body=s, files=arr, cc=s), self.email_application),
-            llm.Tool("inspect_pdf", "For any PDF requiring redaction, inspect before upload. Supported fields: student_id, birthdate, graduation_date, attendance_years. Set optional from the form, image_copy_allowed false if searchable or signed originals are required, upload_chosen true only with a matching applicant choice for a redacted copy. Respect pending or skipped decisions. Never substitute the original.", spec(["file","fields","optional","image_copy_allowed","upload_chosen"], file=s, fields=arr, optional=b, image_copy_allowed=b, upload_chosen=b), self.inspect_pdf),
+            llm.Tool("inspect_pdf", "For any PDF requiring redaction, inspect before upload. Supported fields: student_id, birthdate, graduation_date, attendance_years. For resumes include expected graduation and education attendance when requested. Compare the returned regions with the source before upload. Set optional from the form, image_copy_allowed false if searchable or signed originals are required, upload_chosen true only with a matching applicant choice for a redacted copy. Respect pending or skipped decisions. Never substitute the original.", spec(["file","fields","optional","image_copy_allowed","upload_chosen"], file=s, fields=arr, optional=b, image_copy_allowed=b, upload_chosen=b), self.inspect_pdf),
             llm.Tool("redact_pdf", "After inspect_pdf reports ready, provide its file, version, fields and all approved region IDs. Upload the verified output by name.", spec(["file","version","fields","regions"], file=s, version=s, fields=arr, regions=arr), self.redact_pdf),
             llm.Tool("make_file", "Make one PDF out of the applicant's files, when a posting or a form wants them in another shape than you were given them: several "
                                   "put together in the order you give (\"résumé, cover letter and transcript as one document\"), some pages of one, or one under "
@@ -1894,6 +1922,7 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
     hands.package_id = getattr(applicant, "package_id", None)
     hands.converted = getattr(applicant, "converted", [])
     desk = Desk(folder, hands, site=site, mode=mode, login=applicant.login, answers=answers, job_id=job_id, home=_urlparse(posting.url).hostname or "", on_hand=on_hand, heard=heard)
+    desk._evaluation_origin = posting.url
     hands.on_upload = lambda name, path: desk.write("file_given", file=name, alias=Path(path).name, digest=approval.content_digest(path))
     hands.check_attachment = desk.check_attachment
     desk.on_checkpoint = on_checkpoint

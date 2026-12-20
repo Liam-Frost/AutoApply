@@ -86,7 +86,9 @@
     "portfolioHow": "The agent writes a summary page from your profile and résumé. Tick original PDFs to append, in order (optional).",
     "merge": "The agent writes this document from your profile and résumé. Tick PDFs to append, in order (optional).",
     "confirm": "Write it from my profile and résumé for this application.",
-    "make": "Create PDF preview"
+    "make": "Create PDF preview",
+    "resume": "Résumé",
+    "redactionRequired": "This application requires a redacted copy. The original is unchanged."
   },
   "recovery": {
     "next": "Next check · {time}",

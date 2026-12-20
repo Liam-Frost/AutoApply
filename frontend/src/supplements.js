@@ -1,4 +1,4 @@
-export const kinds = ['proof', 'history', 'portfolio', 'link', 'official', 'other']
+export const kinds = ['resume', 'proof', 'history', 'portfolio', 'link', 'official', 'other']
 export const levels = ['required', 'conditional', 'optional', 'unknown']
 
 export const ready = item => !item.error && !item.building && !item.preview &&

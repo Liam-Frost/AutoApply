@@ -107,7 +107,8 @@ function generate() {
         <div v-for="c in item.candidates" :key="c.version_id" class="actions">
           <button class="sm ghost" :aria-expanded="reading === c.version_id" @click="show(c)">{{ c.name }} · {{ $t('supplement.version', { n: c.revision }) }}</button>
           <PdfView v-if="reading === c.version_id && c.version_id !== file?.version_id" :key="c.version_id" :src="bytes(c)" />
-          <span v-if="c.reason" class="t-meta">{{ c.reason === 'invalid_format' ? $t('supplement.invalid') : reviewReason(c.reason) }}</span>
+          <span v-if="c.reason === 'redaction_required'" class="t-meta">{{ $t('supplement.redactionRequired') }}</span>
+          <span v-else-if="c.reason" class="t-meta">{{ c.reason === 'invalid_format' ? $t('supplement.invalid') : reviewReason(c.reason) }}</span>
           <button v-else class="sm" @click="change('choose', { version_id: c.version_id })">{{ $t('supplement.use') }}</button>
         </div>
       </div>

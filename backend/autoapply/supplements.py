@@ -10,6 +10,7 @@ from . import delivery_review as review, fact_review, material_plans, material_v
 from .models import Document, MaterialVersion, SupplementSheet, now
 
 Conflict = review.Conflict
+RESUME = re.compile(r"\b(?:r[eé]sum[eé]s?|curriculum vitae|cv)\b|\u7b80\u5386", re.I)
 KINDS = {
     "proof": r"(?:proof|confirmation|verification).{0,35}(?:enrol|registration)|(?:enrol\w*|registration).{0,20}(?:proof|certificate)|\u6ce8\u518c\u8bc1\u660e|\u5728\u8bfb\u8bc1\u660e|attestation d.inscription",
     "history": r"work (?:term )?history|employment history|\u5de5\u4f5c\u5386[\u53f2\u7a0b]|\u5de5\u4f5c\u7ecf\u5386|historique d.emploi",
@@ -26,13 +27,13 @@ def classify(label):
     detected = next((k for k, pattern in KINDS.items() if re.search(pattern, label, re.I)), "other")
     if detected == "portfolio" and re.search(r"url|link only|\u7f51\u5740|\u94fe\u63a5|lien", label, re.I):
         return "link"
-    return detected
+    return "resume" if detected == "other" and RESUME.search(label) else detected
 
 
 def requirement(label, source, *, kind="", level="", question=""):
     label = " ".join(label.split())[:400]
     detected = classify(label)
-    if not label or kind and kind not in {*KINDS, "other", "link"}:
+    if not label or kind and kind not in {*KINDS, "other", "link", "resume"}:
         raise Conflict("invalid_request", 422)
     if detected in ("proof", "official", "link") or not kind:
         kind = detected
@@ -58,7 +59,7 @@ def posting_items(job):
         text = "\n".join(line for line in (job.jd_text or "").splitlines() if len(line) <= 300 and
                          re.search(r"(?i)^(?:required (?:application )?documents|documents required|please (?:attach|upload|provide))\b", line.strip()))
     return [requirement(x, "posting") for x in re.split(r"[,;\n•|]+", text)
-            if classify(x) != "other" and not NOT_ASKED.search(x)]
+            if classify(x) not in ("other", "resume") and not NOT_ASKED.search(x)]
 
 
 # "No transcript required", "Transcripts are not required", "do not send references", "no need for a cover letter":
@@ -151,6 +152,12 @@ def attach(s, app, raw):
     return sheet
 
 
+def resume_request(item):
+    # Existing sheets predate the resume category. Respect manual corrections.
+    return item["kind"] == "resume" or (item["kind"] == "other" and item["source"] == "form"
+                                        and classify(item["label"]) == "resume" and not item.get("corrected"))
+
+
 def candidate(s, app, item, vid, *, ingredient=False):
     v = s.get(MaterialVersion, vid) if type(vid) is int else None
     doc = s.get(Document, v.document_id) if v else None
@@ -168,6 +175,10 @@ def candidate(s, app, item, vid, *, ingredient=False):
     if not versions.sendable(s, vid):
         raise Conflict("material_revoked")
     entry = review._items(s, [{"version_id": vid, "name": doc.name}])[0]
+    if resume_request(item) and not ingredient:
+        from .agent import pdf_redaction, work
+        if pdf_redaction.requirement_path(work.folder_of(app.id), entry["name"]).exists():
+            raise Conflict("redaction_required")
     review._scope(s, entry, app.job, channel(app), app.id)
     review.data(s, entry)
     return {"version_id": vid, "document_id": doc.id, "revision": v.revision, "name": Path(v.storage_key).name,

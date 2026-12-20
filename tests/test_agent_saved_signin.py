@@ -130,3 +130,29 @@ def test_new_branded_site_cannot_select_an_unrelated_tenant(app_env):
     auth.upsert_account(key, host=LOGIN_HOST, email=EMAIL, password=PASSWORD, status="ok")
     assert account_for_page("generic:other.test", "other.test", URL) is None
     assert account_for_page("generic:examplecareers.test", "examplecareers.test", URL)[0] == key
+
+def test_registration_on_linked_tenant_uses_chosen_email(app_env, tmp_path):
+    from types import SimpleNamespace
+    auth.upsert_account(SOURCE, host=POSTING_HOST, email=EMAIL, status="register")
+    sites.set_fact(SOURCE, "sign_in_hosts", [LOGIN_HOST])
+    desk = Desk(tmp_path, Hands(SimpleNamespace(url=URL)), site=SOURCE, mode="prepare", home=POSTING_HOST)
+    assert desk._credential_key(typing=True, new=True) == SOURCE
+    assert desk._login() == EMAIL
+    desk.hands.page.url = URL.replace("example.wd5", "another.wd5")
+    with pytest.raises(PermissionError):
+        desk._credential_key(typing=True, new=True)
+
+
+def test_http_login_only_on_the_isolated_eval_origin(app_env, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from autoapply import secrets
+    origin = "http://127.0.0.1:8765/form"
+    desk = Desk(tmp_path, Hands(SimpleNamespace(url=origin)), site="generic:127.0.0.1", mode="prepare", home="127.0.0.1")
+    desk._evaluation_origin = origin
+    with pytest.raises(PermissionError):
+        desk._credential_key(typing=True)
+    monkeypatch.setattr(secrets, "SERVICE", "autoapply-eval")
+    assert desk._credential_key(typing=True) == desk.site
+    desk.hands.page.url = origin.replace("8765", "8766")
+    with pytest.raises(PermissionError):
+        desk._credential_key(typing=True)

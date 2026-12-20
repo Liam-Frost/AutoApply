@@ -105,7 +105,8 @@ def credential_key(site: str, posting_host: str, url: str) -> str | None:
         # tenant must never receive a credential from the originating employer.
         if site.partition(":")[0] == destination.partition(":")[0]:
             return None
-        if primary.get("status") in MANUAL:
+        registering = primary.get("status") == "register"
+        if primary.get("status") in MANUAL and not registering:
             return None
         # On first contact, match the employer domain to the ATS tenant. Otherwise
         # require the actual login host already recorded for this posting site.
@@ -120,6 +121,11 @@ def credential_key(site: str, posting_host: str, url: str) -> str | None:
         target = auth.account(destination) or {}
         if target and str(target.get("host") or "").lower() not in (host, destination.split(":", 1)[1]):
             return None
+        if registering:
+            # Keep the chosen registration email and its new password on the originating account.
+            return site if known and target.get("status") not in MANUAL else None
+        if recorded == host and primary.get("has_password") and primary.get("status") == "pending":
+            return site
         if target or not primary.get("has_password"):
             return destination
         return site if known else None
