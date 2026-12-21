@@ -271,7 +271,7 @@ def select(candidates: list[dict], requirements: dict) -> dict:
     else:
         top = ranked[0]
         reason = top[1]["reason"]
-        if len(ranked) > 1 and ranked[1][0][:5] == top[0][:5]:
+        if len(ranked) > 1 and ranked[1][0][:6] == top[0][:6]:
             reason = "newest"      # as good a match as another one: the newer file
         result.update(selected=top[1]["version_id"], reasons=[reason])
     return result

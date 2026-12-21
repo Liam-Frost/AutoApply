@@ -3138,12 +3138,14 @@ def upload_document(kind: str = Form(...), file: UploadFile = File(...), profile
             if receipt:
                 receipt.result_ref = str(d.id)
             material_versions.ensure(s, d, replace=replace_id is not None)
-            if replace_id is None and kind in SINGLETON:
+            if replace_id is None and kind in SINGLETON and kind != "cl_template":
                 # A new upload of a kind there is one of (the résumé, the transcript) is the one to use from now on:
                 # it becomes the kind's default, and the one before stays in the library, no longer the default.
                 # (It used to switch the old one off. With several kept, the choice went by the words a posting
                 # shares with each - and an older résumé that shared more was sent in place of the new one.)
                 # Not over a default the applicant chose themselves: that one stays until they choose another.
+                # (Not a letter template: it is set up after it is uploaded - its editable part chosen - and the one
+                # set up stays the one linked.)
                 held = [o for o in s.query(Document).filter(Document.kind == kind, Document.id != d.id, Document.job_id.is_(None))
                         if material_versions.describe(s, o).get("default")]
                 if all((o.meta or {}).get("default_by") == "upload" for o in held):

@@ -240,6 +240,10 @@ def test_a_pdf_is_sent_before_the_word_file_and_a_new_upload_is_the_one_used(app
     # where the file is to be worked on, not sent as it is, the format decides nothing
     assert select([{**doc, "version_id": 1, "document_id": 1, "role": "source", "can_edit": True}, {**word, "can_edit": True}],
                   {**req, "method": "tailor"})["selected"] == 2
+    # two PDFs: the one that shares more with the posting, and it is said to be for that - not for being newer
+    more = select([{**doc, "version_id": 1, "document_id": 1, "text": "storage and queues"}, {**doc, "version_id": 5, "document_id": 5}], req)
+    assert more["selected"] == 1 and more["reasons"] != ["newest"]
+    assert select([{**doc, "version_id": 1, "document_id": 1}, {**doc, "version_id": 5, "document_id": 5}], req)["reasons"] == ["newest"]
     # a scan has no text to score postings by: it is not put before the Word file that has
     scan = {**doc, "version_id": 1, "document_id": 1, "can_read": False, "can_send": False, "reasons": ["image_only"], "text": ""}
     assert select([scan, {**word, "can_read": True}], req)["selected"] == 2
@@ -252,6 +256,11 @@ def test_a_pdf_is_sent_before_the_word_file_and_a_new_upload_is_the_one_used(app
         ids.append(r.json()["id"])
     rows = {d["id"]: d for d in c.get("/api/documents").json()}
     assert rows[ids[1]]["default"] is True and not rows[ids[0]].get("default") and rows[ids[0]]["active"]
+    # its form saved with the box as it was (another property changed) chose nothing: the next upload is still the one used
+    assert c.patch(f"/api/documents/{ids[1]}", json={"default": True, "language": "en", "expected_revision": rows[ids[1]]["revision"], "request_id": "language"}).status_code == 200
+    r = c.post("/api/documents", data={"kind": "transcript", "profile_init": "off"}, files={"file": ("cv-2026b.txt", b"courses and grades 2026b", "text/plain")})
+    rows = {d["id"]: d for d in c.get("/api/documents").json()}
+    assert rows[r.json()["id"]]["default"] is True and not rows[ids[1]].get("default")
     # a default they chose themselves is not taken by the next upload
     chosen = rows[ids[0]]
     assert c.patch(f"/api/documents/{ids[0]}", json={"default": True, "expected_revision": chosen["revision"], "request_id": "choose"}).status_code == 200
