@@ -115,6 +115,19 @@ def current_body(body: str) -> str:
     return "\n".join(current)
 
 
+def earlier(body: str) -> str:
+    """What stands below the sender's own words: the mail they forward, the mail they answer. It is not theirs to be
+    quoted as a decision (sentences), and it is what their own words are about: "please see below" above a forwarded
+    invitation, "confirmed" above the date being confirmed."""
+    rest, below = [], False
+    for line in body[:8000].splitlines():
+        if not below and (boundary := _HISTORY.search(line)):
+            below, line = True, line[boundary.start():]
+        if below:
+            rest.append(re.sub(r"^\s*(?:>\s?)+", "", line).strip())
+    return "\n".join(line for line in rest if line)
+
+
 def sentences(subject: str, body: str) -> list[str]:
     """Stable sentence references shared by the prompt and the evidence check."""
     text = current_body(body)
