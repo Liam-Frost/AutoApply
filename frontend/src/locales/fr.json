@@ -86,7 +86,8 @@
     "portfolioHow": "L’agent rédige une page de synthèse d’après votre profil et votre CV. Cochez les PDF originaux à joindre, dans l’ordre (facultatif).",
     "merge": "L’agent rédige ce document d’après votre profil et votre CV. Cochez les PDF à joindre, dans l’ordre (facultatif).",
     "confirm": "Le rédiger d’après mon profil et mon CV pour cette candidature.",
-    "make": "Créer un aperçu PDF"
+    "make": "Créer un aperçu PDF",
+    "resume": "CV"
   },
   "recovery": {
     "next": "Prochain contrôle · {time}",
@@ -98,7 +99,6 @@
     "backend": "Navigateur · {name}",
     "later": "Prochain navigateur · {name}",
     "unknown": "Échéance ou fuseau inconnu",
-    "help": "Consulter l’offre pour obtenir de l’aide",
     "updated": "Reprise mise à jour",
     "detail": "Voir la reprise"
   },
@@ -5983,7 +5983,8 @@
     "request_reused": "Cette page n’est plus à jour. Rechargez-la et réessayez.",
     "revision_required": "Cette page n’est plus à jour. Rechargez-la et réessayez.",
     "version_changed": "Cette page n’est plus à jour. Rechargez-la et réessayez.",
-    "version_required": "Cette page n’est plus à jour. Rechargez-la et réessayez."
+    "version_required": "Cette page n’est plus à jour. Rechargez-la et réessayez.",
+    "redaction_required": "Cette candidature nécessite une copie caviardée. L’original reste intact."
   },
   "careers": {
     "manage": "Gérer les sites",

@@ -27,6 +27,15 @@ def _t(text: str) -> str:
     return i18n.tr(text)
 
 
+def _legacy_changed(draft: Draft, manifest: ApplicationManifest) -> bool:
+    # Edits made before the upgrade are already in the first manifest. A button sent before
+    # those edits could refer to an earlier question even when the manifest has no parent.
+    return manifest.previous_id is not None or any(
+        a.get("source") == "user" or a.get("basis") == "edited by user" or a.get("dropped")
+        for a in draft.answers or []
+    )
+
+
 # --- the buttons of a card ---------------------------------------------------------------------------------------------
 def for_todo(todo_id: int) -> list[dict[str, str]]:
     """The buttons of a card on the to-do page, by its kind: only what is done in one press and needs nothing more to be
@@ -53,7 +62,7 @@ def for_todo(todo_id: int) -> list[dict[str, str]]:
             # (a card made before cards named the record they ask about - the version before this one - asks about
             # the record as it is: it had no buttons any more, and an answer to it was "no longer open")
             if (not draft or p.get("from_before") or (m := review.latest(s, draft)) is None
-                    or (p.get("manifest_id") and m.id != p["manifest_id"]) or (not p.get("manifest_id") and m.previous_id)):
+                    or (p.get("manifest_id") and m.id != p["manifest_id"]) or (not p.get("manifest_id") and _legacy_changed(draft, m))):
                 return []
             q = _open_question(s, int(p["draft_id"]))
             if q is None:
@@ -213,7 +222,9 @@ def run(data: str, value: str = "", *, via: str = "") -> str:
             given = api.todo_code(todo_id, {"code": value})
             return _t(T("server.actions.givenToTheAgent")) if given.get("given") else _t(T("server.actions.theAgentIsNo"))
         if what == "retry":
-            api.draft_now(int(p["job_id"]))
+            result = api.draft_now(int(p["job_id"]))
+            if result.get("waiting"):
+                return _t(result["waiting"])
             api.todo_done(todo_id, {"status": "dismissed", "resume": False})
             return _t(T("server.actions.theAgentHasStarted"))
         if what == "skip":
@@ -264,7 +275,7 @@ def answer(draft_id: int, text: str, *, option: int | None = None, suggested: bo
             # a question answered on the page - nobody can say which question the buttons on the applicant's phone
             # were made for: a press of one is not taken (it was entered as the answer to the next question), they
             # are told the question that is open, and answer it in words.
-            changed = current.previous_id is not None
+            changed = _legacy_changed(draft, current)
             todo.payload = p = {**p, **review.reference(current), **({"from_before": True} if changed else {})}
             seen, fresh = p, changed
         if p.get("from_before") and (fresh or option is not None or suggested):

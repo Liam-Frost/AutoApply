@@ -273,8 +273,12 @@ def llm_switched(frm: str, to: str, why: str, until: str) -> Card:
 
     reason = {"credit": T("server.messages.noCreditLeft"), "limit": T("server.messages.usageLimitReached"), "rate": T("server.messages.tooManyRequestsRate"),
               "login": T("server.messages.signInOrKey")}.get(llm.why_kind(why)) or T("server.messages.cantConnectRightNow")
+    if llm.why_kind(why) == "login":
+        hint = T("server.humanize.signInExpiredPlease")
+    else:
+        hint = (T("server.messages.willRetryTheOriginal", p0=until) if until else "") + T("server.messages.switchesBackAutomaticallyOnce")
     return Card("🔁", T("server.messages.switchedToBackupAi"), fields=[(T("server.messages.previouslyUsed"), frm), (T("server.messages.nowUsing"), to), (T("server.messages.reason"), reason)],
-                hint=(T("server.messages.willRetryTheOriginal", p0=until) if until else "") + T("server.messages.switchesBackAutomaticallyOnce"), path="/settings/accounts/ai", link=T("server.messages.openSettings"))
+                hint=hint, path="/settings/accounts/ai", link=T("server.messages.openSettings"))
 
 
 

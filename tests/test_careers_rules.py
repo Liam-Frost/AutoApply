@@ -420,6 +420,36 @@ def test_a_page_that_lost_its_scripts_is_never_an_empty_list(site, monkeypatch):
     assert employer["partial"]
 
 
+def test_telemetry_can_fail_without_losing_the_listing_but_an_unknown_request_still_matters(site):
+    pages, employer = site
+    pages[employer["url"]] = """
+        <script type="application/ld+json">{"@type":"JobPosting","title":"Intern",
+            "url":"/jobs/123","description":"Details"}</script>
+        <script src="https://www.googletagmanager.com/gtm.js?id=demo"></script>"""
+    pages["https://www.googletagmanager.com/gtm.js?id=demo"] = "abort"
+    row, = watch.scan(employer)
+    assert row["jd_text"] == "Details" and not employer["partial"]
+    pages[employer["url"]] += '<script src="https://api.demo.test/listings.js"></script>'
+    pages["https://api.demo.test/listings.js"] = "abort"
+    row, = watch.scan(employer)
+    assert row["jd_text"] == "Details" and employer["partial"]
+
+
+def test_posting_redirects_preserve_origin_route_and_parameters():
+    same = watch._same_posting_page
+    site = "https://demo.test"
+    for path in ("/jobs/123", "/careers#/jobs/123"):
+        asked = site + path
+        for ending in ("-apply", "_login", "/%6cogin", "/application-form", "/456", "-456", "/other/123",
+                       "/title%2Fapply", "?id=456", "?action=apply"):
+            assert not same(asked, asked + ending), ending
+        assert same(asked + "?id=123", asked + "-application-engineer?id=123&utm_source=board")
+        assert not same(asked + "?id=123", asked + "?id=456")
+    for other in ("http://demo.test", "https://demo.test:9000", site + "/other-tenant", site + "/login"):
+        assert not same(site + "/jobs/123", other + "/jobs/123")
+    assert same(site + "/jobs/123", site + "/en-CA/jobs/123/intern?gh_src=board")
+
+
 def test_session_links_are_dropped_and_tracking_does_not_make_a_new_posting(site, monkeypatch):
     pages, employer = site
     monkeypatch.setattr(watch.llm, "json", lambda *a, **k: {"postings": [dict(n=0, title="Intern", location="")]})
@@ -524,6 +554,27 @@ def test_a_page_reached_through_a_redirect_has_the_address_it_was_redirected_to(
         page.locator("#old").click()
         page.wait_for_url(root + "/en/careers/next")
         assert page.locator("p").inner_text() == "Next"
+
+
+def test_rejected_telemetry_stays_blocked_and_cannot_hide_a_failed_data_read(served):
+    from autoapply.sources import careers_readers
+
+    root, answers = served
+    beacon = "https://region1.google-analytics.com/g/collect?x=1"
+    answers["/careers"] = (200, {}, f'<main>No jobs found</main><script>fetch("{beacon}", {{method:"POST"}})</script>')
+    blocked = []
+    with careers_readers.public_page(root + "/careers", blocked=blocked) as page:
+        with page.expect_event("requestfailed", predicate=lambda r: r.url == beacon, timeout=5000):
+            page.goto(root + "/careers")
+        assert blocked == [beacon]
+    employer = {"url": root + "/careers", "id": "demo", "name": "Demo"}
+    assert list(watch.scan(employer)) == [] and not employer["partial"]
+    assert not watch._measurement_request("https://fake-google-analytics.com/g/collect")
+    assert not watch._measurement_request("https://www.google-analytics.com/jobs")
+    answers["/careers"] = (200, {}, answers["/careers"][2] + '<script>fetch("https://api.demo.test/jobs")</script>')
+    with pytest.raises(RuntimeError):
+        list(watch.scan(employer))
+    assert employer["partial"]
 
 
 def test_a_list_whose_data_request_failed_is_not_an_empty_list(served):

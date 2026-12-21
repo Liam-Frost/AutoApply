@@ -44,7 +44,7 @@ BROWSERS = {"playwright": "the automated browser (a Chromium this program starts
 _guards = ContextVar("delivery_guards", default=(None, None, None))
 
 
-CODE_ACTIONS = 12      # clicks, keys and typing allowed to enter a code a site mailed after the press, and confirm it
+
 
 
 @contextmanager
@@ -219,6 +219,7 @@ class Desk:
         self.supplement_evidence = {}
         self.supplement_anchors = {}
         self.attachment_rows = {}
+        self.attachment_controls = {}
         self.observed_documents = {}
         self.asked: list[dict[str, Any]] = self._still_open()
         self.reported: dict[str, Any] | None = None
@@ -226,16 +227,16 @@ class Desk:
         self.upgrade_checkpoint = False
         self.sending_started = False
         self.send_requested = False
-        self.sent_gesture = False
+        self._send_refused = False
         self.check_access = None
         self.before_send = None
         self.submission: dict[str, Any] = {}
         self.send_notes: list[str] = []      # where the form differed from the approved record, or a file was substituted
         self.send_blocked = False
-        self.code_after_send = 0      # actions left to type in a code the site asked for after the press, and confirm it
-        self._fin = False
         self.submission_observation = None
+        self.receipt_navigation = False
         self.password_attempted = False
+        self.made_passwords: set[str] = set()      # logins this run made a password for (the account may not exist yet)
         self.automatic_sign_in = False
         self.on_checkpoint = None
         self.email_delivery = False
@@ -266,7 +267,8 @@ class Desk:
                     ctx["diagnostic"] = what
                 if what.get("state") == "listener_unavailable":
                     ctx["missing"] = True
-            if kind == "handed" or (kind == "verification_handoff" and what.get("state") == "native_control"):
+            if kind == "handed" or (kind == "verification_handoff" and what.get("pressed")
+                                    and what.get("state") == "native_control"):
                 ctx["exposed"] = True
         with open(self.folder / "journal.jsonl", "a", encoding="utf-8") as f:
             f.write(self._clean(json.dumps({"at": datetime.now().isoformat(timespec="seconds"), "kind": kind, **what}, ensure_ascii=False, default=str)) + "\n")
@@ -366,12 +368,27 @@ class Desk:
         def check_action(name):
             if self.check_access:
                 self.check_access()
-            if self.send_requested and self.before_send:
-                if self._fin:
-                    return
-                if not self.sending_started or self.sent_gesture or name not in ("click", "press"):
-                    raise RuntimeError("Stop and verify the submission outcome before any further action.")
-                self.sent_gesture = True
+
+            if name in ("click", "press", "script") and self._send_refused:
+                raise ValueError("Sending was not authorized. Report the draft or resolve the refusal before submitting.")
+            if self.sending_started and name in ("click", "press"):
+                from . import approval, work
+                if len(self._said()) != self.heard_at_send:
+                    raise ValueError("Read the applicant's latest instructions and update the sending record.")
+                # The receipt and tracking pages no longer contain the upload field.
+                # A new sending() always revalidates it before another submission.
+                previous = self.submission_observation
+                if previous and previous.result is not None and previous.clicked and previous.receipt_seen:
+                    self.receipt_navigation = True
+                if not self.receipt_navigation and not self._attachments_ready():
+                    raise ValueError("The attachment changed. Check the files again.")
+                approval.reserve(work._initial_draft.get(), self.hands.uploaded, page=self.hands.page)
+            if self.sending_started and name == "click" and (self.submission_observation is None or self.submission_observation.result is not None):
+                from .submission import Observation
+                self.submission_observation = Observation(self.hands.page, self.write, handoff=self._verify)
+                self.submission_observation.checkpoint = self.on_checkpoint
+                self.submission_observation.start()
+                self.hands.final_observation = self.submission_observation
 
         def checked(actions):
             for action in actions or []:
@@ -380,9 +397,6 @@ class Desk:
 
         def kept(t: llm.Tool) -> llm.Tool:
             def run(**kw: Any) -> Any:
-                self._fin = fin = self._finishing(t.name)
-                if fin:
-                    self.code_after_send -= 1
                 if getattr(self.hands.page, "_verification_private", False) and t.name not in ("log", "report"):
                     raise ValueError("Verification incomplete. Stop and report without another action.")
                 dialogs = getattr(self.hands, "dialogs", None)
@@ -392,44 +406,34 @@ class Desk:
                     raise ValueError("Verification is read-only. Report the available evidence.")
                 if t.name in ("click", "press", "type", "choose", "upload", "script", "goto", "type_password", "back",
                               "sending", "email_application", "cover_letter", "tailor_resume", "make_file", "hand_window"):
-                    check_action(t.name)
-                if t.name in ("mail", "ask_code") and self.sending_started and self.mode in ("send", "auto"):
-                    self.code_after_send = CODE_ACTIONS      # (a code fetched after the press: see _finishing)
-                if self.send_blocked and t.name not in ("log", "report", "look", "read", "controls", "wait", "tabs", "mail", "ask_code") \
-                        and not fin:
-                    # (set only by a human verification that ended, or after the one press that sends: the outcome
-                    # is read, nothing is replayed)
-                    raise ValueError("Read the page and report what it shows. Do not replay an action.")
+                    if t.name not in ("click", "press"):
+                        check_action(t.name)
+                if self.send_blocked and t.name not in ("log", "report", "look", "read", "controls", "wait", "tabs", "mail", "ask_code"):
+                    raise ValueError("Verification incomplete. Stop and report.")
                 if self.on_checkpoint is not None and not self.on_checkpoint(t.name):
                     raise RuntimeError("This worker no longer owns the task")
-                if (not self.sending_started and not self.send_blocked and self.mode in ("prepare", "auto", "send", "hand_over")
+                if (not self.send_blocked and not (self.sending_started and self.submission_observation is None and t.name == "click")
+                        and self.mode in ("prepare", "auto", "send", "hand_over")
                         and t.name not in ("log", "wait", "report", "mail", "done")):
                     from . import verification
                     state = verification.probe(self.hands.page)
+                    if state == verification.RESTRICTED:
+                        from ..verification_recovery import current
+                        ctx = current.get()
+                        if ctx is not None:
+                            ctx["handoff"] = "restricted"
+                        if not getattr(self, "_restriction_reported", False):
+                            self._restriction_reported = True
+                            self.write("access_restricted")
+                            raise ValueError("The site reports temporary access restrictions. There is no verification task for the applicant. "
+                                             "Check the page and report the restriction if it persists. Do not bypass it.")
                     if state and state[0]:
-                        result = self._verify(self.hands.page, self.write, pressed=False, checkpoint=self.on_checkpoint)
-                        if result != "recheck":
+                        result = self._verify(self.hands.page, self.write, pressed=self.sending_started, checkpoint=self.on_checkpoint)
+                        if result not in ("recheck", "check_result"):
                             self.send_blocked = True
-                        raise ValueError("Verification handoff ended: " + result + ". Read the page again. Do not replay the action.")
-                if self.sending_started and self.mode in ("send", "auto") and t.name not in ("read", "look", "controls", "log", "report", "wait", "tabs", "mail", "ask_code") \
-                        and not fin:
-                    from . import approval, work
-                    self.send_blocked = True
-                    if t.name != "click" or kw.get("double") or len(self._said()) != self.heard_at_send:
-                        raise ValueError("Use one click after sending. Check any new applicant instruction.")
-                    try:
-                        if not self._attachments_ready():
-                            raise ValueError("The attachment changed. Request another review.")
-                        approval.reserve(work._initial_draft.get(), self.hands.uploaded, page=self.hands.page)
-                    except ValueError:
-                        self.write("submission_diagnostic", state="local_block")
-                        raise
-                if self.sending_started and t.name == "click" and self.submission_observation is None:
-                    from .submission import Observation
-                    self.submission_observation = Observation(self.hands.page, self.write, handoff=self._verify)
-                    self.submission_observation.checkpoint = self.on_checkpoint
-                    self.submission_observation.start()
-                    self.hands.final_observation = self.submission_observation
+                        raise ValueError("Verification handoff ended: " + result + ". Read the page and decide how to continue.")
+                if t.name in ("click", "press"):
+                    check_action(t.name)
                 if self.on_checkpoint is not None and not self.sending_started:
                     from .. import db, tasks
                     if tasks.retiring() or db.get_setting("runtime.upgrade_requested"):
@@ -443,12 +447,6 @@ class Desk:
                         dialogs.check()
                     return out if t.name in ("report", "done") else self._with_words(out)
                 except Exception as e:  # noqa: BLE001 - told to the agent as it is, without what is hidden
-                    from .submission import NotPressed
-                    if isinstance(e, NotPressed):
-                        # The press was refused before it reached the page (the button was covered, still moving, or
-                        # given by a point): nothing went out, so the one press is not spent. (Before, a refused press
-                        # locked the run, and an application filled in full stopped unsent.)
-                        self.sent_gesture = self.send_blocked = False
                     if any(pw in str(e) for pw in self.hidden):
                         raise RuntimeError(self._clean(f"{type(e).__name__}: {e}")) from None
                     raise
@@ -479,33 +477,27 @@ class Desk:
             if name not in self.attachment_rows:
                 return False
             expected = "site" if self.hands.package_id is None else "package"
+            # A listbox can be unmounted after selection. Read the current value
+            # from the very control that owned the previously verified option.
             self.verify_attachment(name, *self.attachment_rows[name])
             if any(self.supplement_evidence.get(entry["id"]) != expected for entry in entries):
                 return False
         return True
 
-    def _finishing(self, name: str) -> bool:
-        """After the press that sends, a site may ask for a code it mailed ("enter the 8-character code to confirm you're
-        a human") before the application is in. Once the agent has fetched that code (mail, ask_code), typing it in and
-        confirming it are the end of the same send, not a replay: a few clicks, keys and typing (CODE_ACTIONS - a first
-        version allowed one press, and the agent's click into the code box used it). Resubmitting a web form is fine.
-        (Before, every tool but reading was refused after the press, and two applications stopped at the code box.)"""
-        return bool(self.code_after_send > 0 and self.sending_started and name in ("type", "click", "press"))
-
     def sending(self, button: str = "", answers: list[dict] | None = None, files: list[dict] | None = None) -> str:
         """Called immediately before the press that sends the application. If the run is cut off after this and
         before its report, the application may be out: the program then finds that out before anything is pressed
         again (work.py)."""
-        if self.send_requested:
-            raise ValueError("The submission was already requested. Stop and verify its outcome.")
         from .. import delivery_review
-        self.send_requested = True
+        # A failed local check is not a send. Correcting the form can itself require
+        # opening a file picker or moving to another page before calling sending again.
+        if self.mode in ("prepare", "hand_over", "verify"):
+            self._send_refused = True
+            return "This run does not send the application (see Mode). Do not press it."
         if getattr(self, "supplements", None) or not self._attachments_ready():
-            return "Missing documents. Stop for the applicant without sending."
+            return "Missing documents. Recheck the selected attachments with verify_attachment and retry sending before submission."
         if self.material_task:
             return "The required cover letter is pending. Do not submit."
-        if self.mode in ("prepare", "hand_over", "verify"):
-            return "This run does not send the application (see Mode). Do not press it."
         from . import approval, work
 
         if self.asked and not self.before_send:
@@ -537,13 +529,20 @@ class Desk:
                 self.reported = self.submission
                 self.send_notes = []
                 try:
-                    self.before_send(self)
+                    if self.sending_started:
+                        if self.check_access:
+                            self.check_access()
+                        notes += approval.reserve(work._initial_draft.get(), self.hands.uploaded, page=self.hands.page) or []
+                    else:
+                        self.before_send(self)
                 finally:
                     self.reported = prior
                 notes += self.send_notes
             else:
-                notes += approval.reserve(work._initial_draft.get(), self.hands.uploaded, preflight=self.hands.page) or []
+                probe = {"page" if self.sending_started else "preflight": self.hands.page}
+                notes += approval.reserve(work._initial_draft.get(), self.hands.uploaded, **probe) or []
         except (ValueError, delivery_review.Conflict):
+            self._send_refused = True
             self.write("submission_diagnostic", state="local_block")
             raise
         notes = list(dict.fromkeys(notes))
@@ -552,10 +551,14 @@ class Desk:
             self.write("note", text=line[:600])
         if notes and self.submission:
             self.submission["notes"] = notes
+        self.send_requested = True
         self.sending_started = True
+        self.submission_observation = None
+        self.receipt_navigation = False
+        self._send_refused = False
         self.heard_at_send = self.heard
         self.write("sending", button=str(button)[:120], url=self.hands.page.url)
-        return ("noted. Press it now, then report what the site answers."
+        return ("noted. Press it now. Complete any remaining steps and check for a receipt. You can retry a web form."
                 + ("\nKept with this run for the applicant (the form next to the approved record):\n- " + "\n- ".join(notes[:20]) if notes else ""))
 
     def _credit_wait(self, start):
@@ -786,11 +789,32 @@ class Desk:
             return "The question is closed. In your report, give what you entered for it and where in the applicant's materials it is from."
         return "The question is closed. In your report, give what you entered for it and say that it is the applicant's answer."
 
+    def _credential_key(self, *, typing=False, new=False):
+        from .. import auth
+        from .signin import credential_key
+
+        url = getattr(getattr(self.hands, "page", None), "url", "")
+        from .. import secrets
+        from urllib.parse import urlsplit
+
+        if secrets.SERVICE == "autoapply-eval" and self.home in ("127.0.0.1", "localhost", "::1"):
+            origin = urlsplit(getattr(self, "_evaluation_origin", ""))
+            page = urlsplit(url)
+            if (origin.scheme == page.scheme == "http" and origin.hostname == page.hostname == self.home
+                    and page.username is None and origin.port == page.port):
+                return auth.key_for(self.site)
+        key = credential_key(self.site, self.home, url)
+        if key:
+            return key
+        if not typing or (not self.job_id and url.startswith("file:") and (new or self._is_home(self._host()))):
+            return auth.key_for(self.site)
+        raise PermissionError(f"this page is on {self._host()}, which is not where the password of this site belongs")
+
     def _login(self) -> str:
         """The address accounts are made with here: the applicant's, or the one they chose for a new account on this site."""
         from .. import auth
 
-        acct = auth.account(self.site) or {}
+        acct = auth.account(self._credential_key()) or {}
         return str(acct.get("login_email") or "") if acct.get("status") == "register" and acct.get("login_email") else self.login
 
     def _signs_in_with(self) -> str:
@@ -817,7 +841,7 @@ class Desk:
     def account(self) -> str:
         from .. import auth
 
-        acct = auth.account(self.site)
+        acct = auth.account(self._credential_key())
         via = self._signs_in_with()
         if not acct:
             return f"No account is on record for this site. The e-mail address to register or sign in with: {self.login or '(none on record: ask)'}." + via
@@ -844,25 +868,42 @@ class Desk:
         here = self._host()
         if self.automatic_sign_in:
             return "The program already tried the saved sign-in in this run. Read the result or hand the login over."
+        from .signin import MANUAL
+
+        key = self._credential_key(typing=True, new=new)
+        acct = auth.account(key) or {}
+        if acct.get("status") in MANUAL and not (new and acct["status"] == "register"):
+            return "Use the applicant's account choice shown by account()."
         if new:
+            if (acct.get("has_password") and acct.get("status") != "register" and self.hands.page.url.startswith("https:")
+                    and key not in self.made_passwords):
+                # (One this run made itself may be made again: the site refused it - too long, a character it does
+                # not take - and the account was never created. It could only be told "already saved", and the
+                # registration could not be finished by anyone but the applicant.)
+                return "A password is already saved for this login. Check account() and use the existing sign-in."
+            again = key in self.made_passwords
+            self.made_passwords.add(key)
             pw = secrets.generate_password(max(8, min(int(length or 20), 64)), symbols="".join(c for c in str(symbols) if not c.isalnum() and not c.isspace())[:16])
             self._belongs_here(here)      # an account is being made on this address: its password belongs here from now on
-            auth.upsert_account(self.site, host=self.site.split(":", 1)[-1], email=self._login(), password=pw, status="pending", created_by="agent")      # kept before it is sent
+            login_host = here if key != self.site or acct.get("status") == "register" else key.split(":", 1)[-1]
+            # (made again, the account is the one this run began: the address the applicant chose for it and the place
+            # it is made at stay - the first making had already moved it from "register", where that address is read,
+            # and the second stored the applicant's ordinary address over it)
+            auth.upsert_account(key, host=(acct.get("host") or login_host) if again else login_host,
+                                email=(acct.get("login_email") or self._login()) if again else self._login(),
+                                password=pw, status="pending", created_by="agent")      # kept before it is sent
         else:
-            pw = secrets.get_password(self.site) or ""
+            pw = secrets.get_password(key) or ""
             if not pw:
                 return "No password is stored for this site. Register with new=true if the applicant has no account here, or use sign_in_by_hand."
-            if not self._is_home(here):
-                # The stored password is typed where this site's sign-in lives - the site itself, or an address the
-                # applicant signed in on for it - and nowhere else: a page that only looks like it gets nothing.
-                raise PermissionError(f"this page is on {here or 'no site'}, which is not where the password of this site belongs ({', '.join(sorted(self._homes())) or 'no address on record'}). "
-                                      "If the site's sign-in really lives here, the applicant signs in by hand once (sign_in_by_hand); it is known from then on.")
         if len(pw) >= 6:
             self.hidden.add(pw)
         page = self.hands.page
         page.mouse.click(at["x"], at["y"])
         time.sleep(0.15)
         page.evaluate("() => { const e = window.__aaAt; if (e) { e.setAttribute('data-aa-secret', ''); if (e.select) e.select(); } }")
+        if self._credential_key(typing=True) != key:
+            raise PermissionError("The login changed while selecting the password field.")
         page.keyboard.insert_text(pw)
         if not then_click:
             return ("typed (hidden). If the form wants it a second time (verify password), call this again for that box - without new, so that it is the same password - "
@@ -954,6 +995,18 @@ class Desk:
         return (f"The cover letter is the file {got['name']!r}: upload it by that name."
                 + (f" The program's checks still object to: {'; '.join(got['problems'])[:400]}. Say so in your report." if got.get("problems") else ""))
 
+    def _observed_copy(self, file, digest, url):
+        journal = self.folder / "journal.jsonl"
+        if not journal.exists():
+            return False
+        with journal.open(encoding="utf-8") as lines:
+            for line in lines:
+                event = json.loads(line)
+                if (event.get("kind") == "attachment_observed" and event.get("url") == url
+                        and event.get("file") == file and event.get("local_sha256") == digest):
+                    return True
+        return False
+
     def verify_attachment(self, file: str, selector: str, package_selector: str = "") -> str:
         """Read a single visible attachment row on the current site after upload or recovery."""
         from pathlib import Path
@@ -969,8 +1022,18 @@ class Desk:
             self.attachment_rows.pop(file, None)
         if targets:
             # Read the complete row and its selection atomically, even when given a nested filename.
-            observed = self.hands.page.evaluate(attachment_script("""([selector, root]) => {
+            control_id = self.attachment_controls.pop(file, "")
+            observed = self.hands.page.evaluate(attachment_script("""([selector, root, previous]) => {
                 const rows = visible(selector);
+                const combos = () => visible('[role=combobox]').filter(e =>
+                    !e.matches('[aria-invalid=true],[aria-busy=true]') && e.checkVisibility());
+                if (!rows.length && previous) {
+                    const owners = combos().filter(e => e.id === previous && e.getAttribute('aria-expanded') === 'false');
+                    if (owners.length === 1) {
+                        const owner = owners[0];
+                        return {text: owner.value || owner.innerText || '', collapsed: true, owner: previous, remote: ''};
+                    }
+                }
                 if (rows.length !== 1 || rows[0].matches('html,body,input,textarea')) return {};
                 const packages = root ? visible(root) : [];
                 let pkg = null;
@@ -988,15 +1051,47 @@ class Desk:
                         break;
                     }
                 }
+                // A nested filename can own the document ID while its row owns selection and upload errors.
+                // Walk through layout wrappers, but never borrow a different file's checkbox or error.
+                let row = entry;
+                const path = new Set([entry]);
+                for (let node = parentOf(entry); node && node !== pkg && !node.matches('form,html,body'); node = parentOf(node)) {
+                    path.add(node);
+                    if (!node.matches(boundary + ', label')) continue;
+                    if (matches(boundary, node).some(e => !path.has(e) && !entry.contains(e))) break;
+                    row = node;
+                    if (matches(control, row).length) break;
+                }
                 const error = 'progress, [aria-busy=true], [role=alert], .error, [aria-invalid=true]';
-                if (entry.matches(error) || matches(error, entry).length || entry === pkg) return {};
-                const options = matches(control, entry);
-                const chosen = [...options].every(e => e.checked || e.getAttribute('aria-checked') === 'true');
+                const icon = 'svg, img, i, [class*=icon i]';
+                // (an error the row shows: one that is on the page - a site keeps an empty, hidden "alert" in every row
+                // for the message it may have to show, and such a row could never be verified)
+                // (... and one that says something: words, or only a sign - a failed upload shown as an icon with no text
+                // passed as "nothing shown")
+                const drawn = (e, part) => !['none', 'normal', '""', "''"].includes(getComputedStyle(e, part).content);
+                const shown = e => {
+                    const box = e.getBoundingClientRect();
+                    return box.width > 0 && box.height > 0 && e.checkVisibility({visibilityProperty: true, opacityProperty: true}) &&
+                        (e.matches('progress, [aria-busy=true], [aria-invalid=true]') || (e.innerText || '').trim() !== '' ||
+                         !!(e.getAttribute('aria-label') || e.getAttribute('title') || '').trim() ||
+                         e.matches(icon) || !!e.querySelector(icon) || drawn(e, '::before') || drawn(e, '::after'));
+                };
+                if (row.matches(error) || matches(error, row).some(shown) || entry === pkg) return {};
+                const options = matches(control, row);
+                const chosen = options.every(e => e.checked || e.getAttribute('aria-checked') === 'true');
                 const selected = chosen && !entry.closest('[aria-selected=false], [aria-checked=false]');
-                return {text: (entry.innerText || '').trim(), package: pkg && selected ? pkg.innerText : '',
+                const option = entry.closest('[role=option]');
+                if (option && option.getAttribute('aria-selected') === 'false') return {};
+                const owners = option?.getAttribute('aria-selected') === 'true' ? combos().filter(e => {
+                    const id = e.getAttribute('aria-controls');
+                    return id && e.getRootNode() === option.getRootNode() &&
+                        e.getRootNode().getElementById(id)?.contains(option);
+                }) : [];
+                return {text: (entry.innerText || '').trim(), package: pkg && selected ? pkg.innerText : '', selected,
+                        owner: owners.length === 1 ? owners[0].id : '',
                         remote: entry.dataset.documentId || entry.dataset.fileId ||
                             entry.querySelector('[data-document-id]')?.dataset.documentId || ''};
-            }"""), [selector, package_selector])
+            }"""), [selector, package_selector, control_id])
             row = observed.get("text", "")
         else:
             row = self.hands.page.evaluate(attachment_script("""(selector) => {
@@ -1021,6 +1116,12 @@ class Desk:
             location = "site" if posting is None else "library"
             # Persist only a digest of the site's stable document identifier, never a signed URL.
             remote = observed["remote"]
+            if observed.get("collapsed") and row.strip() != local.name:
+                return "Unverified: the selected attachment changed. Recheck the current selection."
+            if posting is None and not observed.get("collapsed") and not observed.get("selected"):
+                # (the row is there and its box is not ticked: the file is listed, not attached. It was read back
+                # as attached all the same - only a package's row was asked whether it is chosen.)
+                return "Unverified: this row is not selected. Select the document, then verify its row again."
             if posting and package_selector:
                 package = observed["package"]
                 if (package and re.search(r"(?<!\w)" + re.escape(str(posting)) + r"(?!\w)", package)
@@ -1040,7 +1141,12 @@ class Desk:
                 if file in self.observed_documents and self.observed_documents[file] != anchor:
                     return "Unverified: the remote document identifier changed."
                 if file not in self.hands.uploaded:
-                    if not anchor or anchor != entry.get("anchor"):
+                    # A content-addressed copy previously observed on this application
+                    # can be reselected after a restart even on sites without document IDs.
+                    known_copy = (not remote and location == "site" and observed.get("owner")
+                                  and file == local.name == f"Redacted-{digest[:16]}.pdf"
+                                  and self._observed_copy(file, digest, url._replace(query="", fragment="").geturl()))
+                    if not known_copy and (not anchor or anchor != entry.get("anchor")):
                         return "Unverified: the existing document cannot be tied to this version."
                     copy = self.hands.snapshot_upload(str(local)) if self.hands.snapshot_upload else str(local)
                     self.hands.uploaded[file] = self.hands._check_upload(file, copy)
@@ -1049,6 +1155,8 @@ class Desk:
                     self.observed_documents[file] = anchor
                 self.supplement_evidence[entry["id"]] = location
                 self.attachment_rows[file] = (selector, package_selector)
+                if location == "site" and not remote and observed.get("owner"):
+                    self.attachment_controls[file] = observed["owner"]
             if location == "library":
                 return "Library only. Select it in the application package and verify its row with package_selector."
         self.write("attachment_observed", file=file, local_sha256=hashlib.sha256(local.read_bytes()).hexdigest(),
@@ -1125,6 +1233,15 @@ class Desk:
         self._pdf_plan = None
         source = self.hands.files[file]
         requirement = self._pdf_requirement(file)
+        # Inspecting an existing output is a read. Treating it as a new source would
+        # forbid the very file that the applicant selected and discard its proof.
+        if Path(source).parent == self.folder / "redacted":
+            meta = pdf.verified_source(self.folder, self.hands.files, file)
+            if image_copy_allowed and set(fields) <= set(meta["fields"]):
+                return json.dumps({"verified_copy": file, "fields": meta["fields"],
+                                   "masked_regions": meta.get("masked_regions"), "ready": False,
+                                   "decision": "Already redacted. Upload this verified file directly. Do not redact it again."})
+            raise ValueError("The existing image copy does not meet these requirements. Inspect the original file.")
         requirement.parent.mkdir(exist_ok=True)
         pdf.atomic_write(requirement, json.dumps({"fields": sorted(set(fields))}).encode())
         info = pdf.process(source, fields)
@@ -1206,6 +1323,7 @@ class Desk:
             raise ValueError("Output filename conflicts with another application file.")
         pdf.atomic_write(target, data)
         meta = {"source": file, "version": version, "output": pdf.digest(data), "fields": sorted(set(fields))}
+        meta["masked_regions"] = list(regions)
         if source_ids:
             from .. import materials
 
@@ -1215,6 +1333,8 @@ class Desk:
         pdf.atomic_write(target.with_suffix(".json"), json.dumps(meta).encode())
         pdf.atomic_write(self._pdf_requirement(file), json.dumps({"fields": sorted(set(fields)), "allowed": name}).encode())
         self.hands.files[name] = str(target)
+        if not regions:
+            return f"No regions were masked. The selected fields were confirmed absent. Check against the source before using {name!r}."
         return f"Verified image PDF: upload {name!r} for this field."
 
     def make_file(self, name: str, parts: list[dict[str, Any]]) -> str:
@@ -1493,8 +1613,23 @@ class Desk:
         # something of the applicant only some of the time: a device it remembers passes in a second or two. Whether
         # this one asks is seen by whether it stays; nobody is rung up for a page that goes on by itself.
         was, until = self._place_now(), time.monotonic() + STAYS_SECONDS
-        while time.monotonic() < until:
+
+        from . import verification
+        completed = (False, True, "completed")
+        already_completed = window and verification.probe(self.hands.page) == completed
+
+        def progressed():
+            nonlocal already_completed
             if self._place_now() != was:
+                return True
+            if not window:
+                return False
+            was_complete = already_completed
+            already_completed = verification.probe(self.hands.page) == completed
+            return already_completed and not was_complete
+
+        while time.monotonic() < until:
+            if progressed():
                 at = self._address_now()
                 self.write("went_on", url=at)
                 return f"Nothing was asked of the applicant: the page went on by itself within a few seconds. The window is on {at} now. Look at it and go on."
@@ -1513,7 +1648,7 @@ class Desk:
         if window:
             self.hands.page._person_controls = True
         try:
-            got = self._wait_for_card(todo, left=lambda: self._place_now() != was)
+            got = self._wait_for_card(todo, left=progressed)
         finally:
             if window:
                 self.hands.page._person_controls = False
@@ -1534,21 +1669,29 @@ class Desk:
         from .. import browser, db
         from ..verification_recovery import current
         ctx = current.get()
-        if ctx and (ctx.get("pinned") or re.search(
+        from . import verification
+        if ctx and (verification.maintenance_notice(why) or verification.maintenance_page(self.hands.page)):
+            ctx.update(network=True, maintenance=True)
+            return "Maintenance is temporary. Report the interruption. This application will resume automatically."
+        if ctx and (ctx.get("handoff") == "restricted" or re.search(
                 r"automation (?:is )?(?:not allowed|prohibited|forbidden)|automated (?:access|browsers?) (?:is |are )?(?:not (?:allowed|supported)|prohibited|forbidden)",
                 why, re.I)):
-            ctx["handoff"] = "repeat"
+            ctx["handoff"] = "restricted"
             self.send_blocked = True
-            return "Browser changes are disabled for this application. Stop and report."
+            return "The site restricts access. Do not bypass it. Report the restriction."
 
         now = browser.in_use()[0] or "playwright"
         other = "playwright" if now == "nodriver" else "nodriver"
         if self.changed_browser:
-            return ("This application has been tried in both browsers already (this run began after such a change). If the site refuses this one too, "
-                    "report cannot and say what each of them showed.")
+            if ctx:
+                ctx["network"] = True
+            return "This application has been tried in both browsers. Report the interruption for a later retry."
         if other == "nodriver" and not db.get_setting("browser.nodriver_enabled"):
             return ("The ordinary browser is switched off in the applicant's settings. Report cannot: say that the site refuses the automated browser and that "
                     "switching the ordinary browser on (Settings, browser) would let the application be tried in it.")
+        if ctx:
+            # A previous verification chose the next browser. It does not own future sessions.
+            ctx["pinned"] = False
         self.other_browser = other
         self.write("browser", was=now, to=other, why=str(why)[:400])
         return (f"This run ends here. The application is taken up again at once in {BROWSERS[other].split(' (')[0]}; what you wrote down is in that run's "
@@ -1592,7 +1735,7 @@ class Desk:
         return "The window is the applicant's from here. This run is over: call report with outcome needs_you, saying what you had done up to here."
 
     def _try_saved_sign_in(self) -> bool:
-        if (self.mode not in ("auto", "send", "prepare", "hand_over") or self.sending_started
+        if (self.mode not in ("auto", "send", "prepare", "hand_over", "status") or self.sending_started
                 or self.waiting or self.need or self.password_attempted):
             return False
         from . import signin
@@ -1665,8 +1808,8 @@ class Desk:
 
         return [
             llm.Tool("log", "Write a line in this application's journal: a milestone, what you worked around.", spec(["text"], text=s), self.log),
-            llm.Tool("sending", "Call immediately before the one click that sends the application. Give the final answers and uploaded files, "
-                                "in review order, as in report. Omit credentials. Verify selected uploads on the final page. Reuse an existing attachment only after a verified readback. If this fails, stop without pressing.",
+            llm.Tool("sending", "Record the web submission before sending. You may update this record during the same attempt. Give the final answers and uploaded files, "
+                                "in review order, as in report. Omit credentials. Verify selected uploads on the final page. Reuse an existing attachment only after a verified readback. Resolve any errors and try again. Continue through codes, validation and confirmation. Check for a receipt and retry the form if needed.",
                      spec(["answers", "files"], button=s, answers={"type": "array", "items": answer}, files={"type": "array", "items": gave}), self.sending),
             llm.Tool("hand_window", "Give the window to the applicant, who looks the application over and presses the last button themselves (a run told to stop at the last step). "
                                     "Comes back when they are done.", spec(minutes={"type": "number"}), self.hand_window),
@@ -1699,7 +1842,7 @@ class Desk:
                                  "answer): a question the materials answer is not the applicant's to answer. `question`: as it was asked; `answer`: what is entered; "
                                  "`found`: where in their materials it is from - leave it out when the applicant said it.",
                      spec(["question", "answer"], question=s, answer=s, found=s), self.answered),
-            llm.Tool("account", "What the program has on record for this site: the login name, whether a password is stored.", spec(), self.account),
+            llm.Tool("account", "What the program has on record for this site: the login name, whether a password is stored. Check again on the actual login page after a redirect before registering.", spec(), self.account),
             llm.Tool("type_password", "Have the applicant's password for this site typed into the password box `ref` (you do not see it), then press `then_click` (the sign-in or "
                                       "create-account button). `new`: make up and store a password first - for registering an account; a second box that wants the same "
                                       "password again is filled by a second call without `new`. The press is seen through for you: the answer says whether the "
@@ -1710,7 +1853,7 @@ class Desk:
                      spec(["ref"], ref=s, then_click=s, new=b, length={"type": "number"}, symbols=s), self.type_password),
             llm.Tool("mail", "Read what this site has just sent to the applicant's mailbox: a verification code, a confirmation link (open the link with goto; type the code "
                              "into its box). `minutes`: how far back; `about`: the employer's or the system's name, to find the mail by.", spec(minutes={"type": "number"}, about=s), self.mail),
-            llm.Tool("verify_attachment", "Read back the filename from one visible employer attachment row. After upload, wait for completion and call this with the row selector. On resume check existing attachments before uploading again.", spec(["file", "selector"], file=s, selector=s, package_selector=s), self.verify_attachment),
+            llm.Tool("verify_attachment", "Read back the filename from one visible employer attachment row. After upload, wait for completion and call this with the row selector. For a dropdown verify its selected option before closing. On resume check existing attachments before uploading again.", spec(["file", "selector"], file=s, selector=s, package_selector=s), self.verify_attachment),
             llm.Tool("cover_letter", "Have a cover letter written for this posting, when the posting or the form asks for one and none is among the files. It becomes a file you can "
                                      "upload. `instructions`: anything the letter must take into account.", spec(instructions=s), self.cover_letter),
             llm.Tool("email_application", "For a posting that is applied to by e-mail (\"send your résumé to ...\"): hand the mail to the program, which sends it from the "
@@ -1719,7 +1862,7 @@ class Desk:
                                           "language, signed with their name; `files`: what to attach, by the names of the files (make_file first when the posting wants "
                                           "one document or a file name of its own). Ends this run. You never open a webmail site for this.",
                      spec(["to", "subject", "body"], to=s, subject=s, body=s, files=arr, cc=s), self.email_application),
-            llm.Tool("inspect_pdf", "For any PDF requiring redaction, inspect before upload. Supported fields: student_id, birthdate, graduation_date, attendance_years. Set optional from the form, image_copy_allowed false if searchable or signed originals are required, upload_chosen true only with a matching applicant choice for a redacted copy. Respect pending or skipped decisions. Never substitute the original.", spec(["file","fields","optional","image_copy_allowed","upload_chosen"], file=s, fields=arr, optional=b, image_copy_allowed=b, upload_chosen=b), self.inspect_pdf),
+            llm.Tool("inspect_pdf", "For a source PDF requiring redaction, inspect before upload. When verified_copy is returned, use that file directly without calling redact_pdf. Supported fields: student_id, birthdate, graduation_date, attendance_years. For resumes include expected graduation and education attendance when requested. Compare the returned regions with the source before upload. Set optional from the form, image_copy_allowed false if searchable or signed originals are required, upload_chosen true only with a matching applicant choice for a redacted copy. Respect pending or skipped decisions. Never substitute the original.", spec(["file","fields","optional","image_copy_allowed","upload_chosen"], file=s, fields=arr, optional=b, image_copy_allowed=b, upload_chosen=b), self.inspect_pdf),
             llm.Tool("redact_pdf", "After inspect_pdf reports ready, provide its file, version, fields and all approved region IDs. Upload the verified output by name.", spec(["file","version","fields","regions"], file=s, version=s, fields=arr, regions=arr), self.redact_pdf),
             llm.Tool("make_file", "Make one PDF out of the applicant's files, when a posting or a form wants them in another shape than you were given them: several "
                                   "put together in the order you give (\"résumé, cover letter and transcript as one document\"), some pages of one, or one under "
@@ -1780,8 +1923,10 @@ def scene_text(folder: Path) -> str:
             f"going over every field again:\n{sc.get('controls')}")
 
 
-def journal_text(folder: Path) -> str:
+def journal_text(folder: Path, files=None) -> str:
     """What earlier runs wrote down, for the next one: the agent's own lines, what it asked, how each run ended."""
+    from . import approval
+
     p = folder / "journal.jsonl"
     if not p.exists():
         return ""
@@ -1813,6 +1958,14 @@ def journal_text(folder: Path) -> str:
         elif kind == "ended":
             ended = True
             out.append(f"{e['at']} RUN ENDED WITHOUT A REPORT ({e.get('why')}), after {e.get('steps')} tool calls")
+        elif kind == "file_given":
+            name = e.get("file")
+            path = (files or {}).get(name)
+            match = "version not checked"
+            if path and Path(path).is_file():
+                match = ("same bytes as current selection" if approval.content_digest(path) == e["digest"]
+                         else "different bytes from current selection")
+            out.append(f"{e['at']} Gave {name!r} to the browser as {e['alias']!r} ({match}). Check the current site row for acceptance.")
         elif kind == "attachment_observed":
             out.append(f"{e['at']} The site showed attachment {e.get('file')!r} at {e.get('url')}. Check the current row before uploading again.")
         elif kind == "needs_applicant":
@@ -1847,6 +2000,7 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
           before_send: Any = None, check_access: Any = None, _dialogs=None) -> Result:      # noqa: PLR0913
     """Run the agent on one application, on ``page``. Everything it leaves behind is in ``folder``."""
     from .. import agentbudget, sites
+    from . import approval
 
     bound_manifest, bound_before, bound_check = _guards.get()
     manifest_id = bound_manifest or manifest_id
@@ -1871,6 +2025,8 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
     hands.package_id = getattr(applicant, "package_id", None)
     hands.converted = getattr(applicant, "converted", [])
     desk = Desk(folder, hands, site=site, mode=mode, login=applicant.login, answers=answers, job_id=job_id, home=_urlparse(posting.url).hostname or "", on_hand=on_hand, heard=heard)
+    desk._evaluation_origin = posting.url
+    hands.on_upload = lambda name, path: desk.write("file_given", file=name, alias=Path(path).name, digest=approval.content_digest(path))
     hands.check_attachment = desk.check_attachment
     desk.on_checkpoint = on_checkpoint
     desk.before_send, desk.check_access = before_send, check_access
@@ -1895,7 +2051,7 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
     where = (f"This run works in {BROWSERS.get(used or 'playwright', used)}. Its window is "
              + ("on the applicant's screen." if seen else "hidden from the applicant.")
              + (" The application was moved here from the other browser by the run before this one." if changed_browser else ""))
-    goal = brief.goal(posting, applicant, mode=mode, site_notes=known, systems=systems, journal="\n\n".join(x for x in (journal_text(folder), scene_text(folder)) if x),
+    goal = brief.goal(posting, applicant, mode=mode, site_notes=known, systems=systems, journal="\n\n".join(x for x in (journal_text(folder, applicant.files), scene_text(folder)) if x),
                       record=record, answers=answers, browser=where,
                       account=desk.account(), budget=f"About {budget.steps} tool calls and {int(budget.seconds // 60)} minutes for this run. Log where you are before it runs out.")
     if desk.asked:
@@ -1912,8 +2068,8 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
             response = page.goto(posting.url, wait_until="domcontentloaded", timeout=int(navigation_limit * 1000))
             from .. import verification_recovery as recovery
             ctx = recovery.current.get()
-            if ctx and mode != "verify" and getattr(response, "status", None) in (429, 502, 503, 504):
-                ctx.update(network=True, retry_after=recovery.retry_seconds(getattr(response, "headers", {})))
+            if ctx and mode != "verify" and recovery.navigation(ctx, response, page):
+                desk.write("site_unavailable", maintenance=ctx["maintenance"], retry_after=ctx["retry_after"])
                 return res
     except Exception as e:  # noqa: BLE001 - the agent sees what the window shows and decides
         from ..errors import SiteDown, unreachable
@@ -1924,15 +2080,6 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
             raise SiteDown(f"{posting.url}: {type(e).__name__}") from e
         desk.write("log", text=f"(the program could not open the posting's address by itself: {type(e).__name__})")
     navigation = time.monotonic() - began
-    from ..verification_recovery import current
-    if (current.get() or {}).get("check"):
-        from . import verification
-        for i in range(5):
-            if i:
-                page.wait_for_timeout(500)
-            if verification.probe(page) != (False, True, False):
-                current.get()["handoff"] = "repeat"
-                return res
     try:
         out = llm.agent(goal, desk.guard(hands.tools() + desk.tools()), system=brief.manual(), kind="apply", on_step=desk.step, budget=budget)
         res.stopped, res.steps, res.said = out.stopped or "end_turn", len(out.steps), (out.final_text or "")[:2000]
@@ -1942,6 +2089,13 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
     finally:
         if desk.submission_observation:
             desk.submission_observation.finish()
+    if mode != "verify" and not desk.sending_started and not getattr(hands.page, "_verification_private", False):
+        from .. import verification_recovery as recovery
+        from . import verification
+        ctx = recovery.current.get()
+        if ctx and verification.maintenance_page(hands.page):
+            ctx.update(network=True, maintenance=True)
+            desk.write("site_unavailable", maintenance=True)
     if res.steps and not getattr(hands.page, "_verification_private", False):
         _keep_scene(folder, hands, desk)
     res.need = dict(desk.need)

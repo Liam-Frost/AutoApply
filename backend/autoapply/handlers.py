@@ -9,7 +9,7 @@ from typing import Any
 from . import db, discover, knowledge, lifecycle, mail, messages, notify, profile_init, scoring, tasks
 from .errors import NeedsHuman
 from .models import Application, Task
-from .tasks import asked_again, enqueue, handler
+from .tasks import asked_again, bind_profile_revision, enqueue, handler
 
 
 @handler("career_recheck")
@@ -312,12 +312,7 @@ def resume_waiting(*handled: str) -> int:
                 continue
             t.status, t.error = "queued", ""
             asked_again(t)      # (the applicant dealt with what it waited for: it is theirs from here)
-            if t.kind == "profile_init" and not (t.payload or {}).get("expected_revision"):
-                # A task from the version before names no revision of the profile. Taken up now, on the applicant's
-                # word, it is about the profile as it is now. (It ended "428 revision_required".)
-                from . import material_inputs
-
-                t.payload = {**(t.payload or {}), "expected_revision": material_inputs.profile_revision()}
+            bind_profile_revision(t)
             n += 1
             kind, _, num = t.ref.partition(":")
             if kind == "application" and num.split(":")[0].isdigit():

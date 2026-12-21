@@ -160,3 +160,64 @@ def test_the_interface_uses_its_own_drop_down_everywhere():
     native = [f"{p.relative_to(src).as_posix()}:{n}" for p in src.rglob("*.vue") if p.name != "Select.vue"
               for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1) if "<select" in line]
     assert native == []
+
+
+def test_only_mail_owned_logins_finish_with_the_last_message(app_env):
+    from autoapply import db, notify
+    from autoapply.models import Todo
+
+    ref = "account:generic:jobs.example.test"
+
+    def need(**payload):
+        return notify.add_todo("takeover", "Login", ref=ref, payload=payload, push=False)
+
+    first = need(status_mail=["one"])
+    assert need(status_mail=["two"]) == first
+    notify.close_todos("mail_unmatched", "mail:one")
+    with db.session() as s:
+        assert s.get(Todo, first).status == "open"
+    notify.close_todos("mail_unmatched", "mail:two")
+    with db.session() as s:
+        assert s.get(Todo, first).status == "done"
+    second = need(status_mail=["three"])
+    assert need(job_url="https://jobs.example.test/posting") == second
+    notify.close_todos("mail_unmatched", "mail:three")
+    with db.session() as s:
+        assert s.get(Todo, second).status == "open"
+
+
+def test_public_posting_numbers_separate_same_title_applications(app_env, monkeypatch):
+    from autoapply import db, mail, sitestatus
+    from autoapply.models import Application, Job
+
+    with db.session() as s:
+        first, second = _two_sent_applications(s)
+        for i, number in ((first, "6100001"), (second, "6100002")):
+            job = s.get(Application, i).job
+            job.title = "Analyst"
+            job.source_id = "777" + number
+            job.apply_url = f"https://www.amazon.jobs/en/jobs/{number}/analyst"
+            assert mail._numbers(job) == [number]
+    assert mail._numbers(Job(source_id="123456", apply_url="https://notamazon.jobs/en/jobs/999999/x")) == ["123456"]
+
+    def site(key, start, folder, question):
+        assert "job 6100001" in question and "7776100001" not in question
+        return {"signed_in": True, "about": [first, second], "applications": [
+            {"title": "Analyst", "job_id": "6100002", "status": "Assessment pending", "date": ""}]}
+
+    monkeypatch.setattr(sitestatus, "read", site)
+    assert sitestatus.resolve("m1")["linked"] == [second]
+    with db.session() as s:
+        assert "site_status" not in (s.get(Application, first).evidence or {})
+        assert s.get(Application, second).evidence["site_status"]["text"] == "Assessment pending"
+
+
+def test_one_status_cannot_be_copied_to_another_application():
+    from autoapply import sitestatus
+
+    jobs = {1: dict(title="Analyst", job_id="1234567", public=""),
+            2: dict(title="Analyst II", job_id="6100002", public="6100002")}
+    listed = dict(title="Analyst", job_id="6100002")
+    assert sitestatus._matched(jobs, [listed]) == {2: listed}
+    jobs[3] = jobs[2].copy()
+    assert not sitestatus._matched(jobs, [listed])

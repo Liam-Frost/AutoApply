@@ -552,7 +552,7 @@ def open_page(tenant_key: str | None = None, *, headless: bool = True, downloads
             place.__exit__(None, None, None)
             raise
         try:
-            state = None if public_only else with_identities(load_state(tenant_key) if tenant_key else None, tenant_key, "playwright")
+            state = None if public_only or native_profile_only else with_identities(load_state(tenant_key) if tenant_key else None, tenant_key, "playwright")
             # The page is as large as its window wherever there is one - on a virtual screen (as large as that screen),
             # and on this computer's screen, where the window is the person's to size. A page of a fixed size there did
             # not follow the window: with the screen scaled (150%), 1366 x 900 was larger than the screen, and a site's

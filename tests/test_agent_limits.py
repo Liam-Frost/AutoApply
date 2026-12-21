@@ -681,3 +681,103 @@ def test_a_question_the_materials_answer_is_closed_by_the_agent_and_no_longer_st
     assert again.answers["Separate each skill with a comma."] == "Python, SQL, Linux"
     assert Desk(folder, None, site="generic:careers.acme.example", mode="auto").asked == []      # closed for the runs after it, too
 
+
+def test_window_can_return_after_verification_without_navigation(desk, monkeypatch, tmp_path):
+    from autoapply.agent import run
+    from autoapply import browser
+    from autoapply.models import Todo
+
+    agent = _carded(desk.make())
+    monkeypatch.setattr(browser, "in_use", lambda: ("playwright", True))
+    monkeypatch.setattr(browser, "show_window", lambda page: None)
+    monkeypatch.setattr(run, "STAYS_SECONDS", 0)
+    monkeypatch.setattr(run, "WAIT_MINUTES", 0.1)
+    _show(desk.page, tmp_path, """<form><input type=email><div class="h-captcha"><iframe title="hCaptcha"></iframe>
+        <textarea hidden name="h-captcha-response"></textarea></div><button>Continue</button></form>
+        <script>setTimeout(()=>document.querySelector('textarea').value='synthetic', 500)</script>""")
+    assert "has gone on" in agent.wait_for_applicant("Human verification", window=True)
+    with db.session() as s:
+        assert not s.query(Todo).filter_by(status="open").count()
+
+
+def test_renamed_upload_history_distinguishes_a_changed_selection(tmp_path):
+    import json
+    from autoapply.agent import approval, run
+
+    path = tmp_path / "local.pdf"
+    path.write_bytes(b"first version")
+    event = dict(kind="file_given", at="12:00", file=path.name, alias="short.pdf", digest=approval.content_digest(path))
+    (tmp_path / "journal.jsonl").write_text(json.dumps(event), encoding="utf-8")
+    selected = {path.name: str(path)}
+    history = run.journal_text(tmp_path, selected)
+    assert "same bytes" in history and "short.pdf" in history and event["digest"] not in history
+    path.write_bytes(b"new version")
+    assert "different bytes" in run.journal_text(tmp_path, selected)
+    assert "version not checked" in run.journal_text(tmp_path, {})
+
+@pytest.mark.parametrize("mode", ["prepare", "hand_over"])
+def test_refused_submission_stops_direct_and_batched_presses(desk, mode):
+    d = desk.make(mode)
+    tools = {t.name: t.fn for t in d.guard(desk.hands.tools())}
+    assert "does not send" in d.sending("Submit")
+    for name, kw in [("click", {"selector": "#go"}), ("press", {"keys": "Enter"}),
+                     ("steps", {"actions": [{"do": "click", "selector": "#go"}]})]:
+        with pytest.raises(ValueError, match="not authorized"):
+            tools[name](**kw)
+    assert not desk.page.evaluate("window.sent")
+
+
+def test_retry_uses_another_observation_including_batches(desk, monkeypatch):
+    from autoapply.agent import submission
+    d = desk.make("send")
+    observed = []
+    monkeypatch.setattr(submission.Observation, "start", lambda self: observed.append(self))
+    monkeypatch.setattr(submission.Observation, "arm", lambda *a: None)
+    monkeypatch.setattr(submission.Observation, "wait", lambda self: setattr(self, "result", {"done": True}))
+    tools = {t.name: t.fn for t in d.guard(desk.hands.tools())}
+    d.sending("Submit")
+    tools["click"](selector="#go")
+    tools["steps"](actions=[{"do": "click", "selector": "#go"}])
+    assert len(observed) == 2 and observed[0] is not observed[1]
+
+
+def test_existing_checkmark_does_not_complete_another_wait(desk, monkeypatch):
+    from autoapply.agent import verification, run
+    d = desk.make()
+    monkeypatch.setattr(run, "STAYS_SECONDS", 0.05)
+    monkeypatch.setattr(verification, "probe", lambda page: (False, True, "completed"))
+    assert "went on by itself" not in d.wait_for_applicant("Phone approval", window=True)
+
+
+def test_receipt_navigation_does_not_require_the_previous_form(desk, monkeypatch):
+    from autoapply.agent import submission
+    d = desk.make("send")
+    tools = {t.name: t.fn for t in d.guard(desk.hands.tools())}
+    monkeypatch.setattr(submission.Observation, "start", lambda self: None)
+    monkeypatch.setattr(submission.Observation, "arm", lambda *a: None)
+    monkeypatch.setattr(submission.Observation, "wait", lambda self: setattr(self, "result", {"done": True}))
+    d.sending("Submit")
+    tools["click"](selector="#go")
+    monkeypatch.setattr(d, "_attachments_ready", lambda: False)
+    d.submission_observation.clicked = True
+    with pytest.raises(ValueError, match="attachment changed"):
+        tools["click"](selector="#go")
+    d.submission_observation.receipt_seen = True
+    _show(desk.page, desk.folder, '<button id="track" onclick="this.textContent=123">Track application</button>')
+    tools["click"](selector="#track")
+    assert desk.page.locator("#track").inner_text() == "123"
+    assert "Missing documents" in d.sending("Submit")
+
+
+def test_missing_document_allows_correcting_the_page_before_a_send(desk, monkeypatch):
+    d = desk.make("send")
+    _show(desk.page, desk.folder, '<button id="choose" onclick="this.textContent=123">Choose a file</button>')
+    tools = {t.name: t.fn for t in d.guard(desk.hands.tools())}
+    monkeypatch.setattr(d, "_attachments_ready", lambda: False)
+    assert "Missing documents" in d.sending("Submit")
+    assert not d.sending_started and not d.send_requested
+    tools["click"](selector="#choose")
+    assert desk.page.locator("#choose").inner_text() == "123"
+    monkeypatch.setattr(d, "_attachments_ready", lambda: True)
+    assert "noted" in d.sending("Submit")
+    assert d.sending_started and d.send_requested

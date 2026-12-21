@@ -16,7 +16,7 @@ for (const language of ['en', 'fr', 'zh']) {
     const { recovery } = JSON.parse(readFileSync(new URL('../src/locales/' + language + '.json', import.meta.url)))
     const draw = (phase, can_continue = false) => {
       const app = createSSRApp({ render: () => h({ props: ['state', 'posting'], render }, {
-        state: { phase, can_continue, approved: true, next_backend: 'nodriver' }
+        posting: 'https://example.test/jobs/1', state: { phase, can_continue, approved: true, next_backend: 'nodriver' }
       }) })
       app.config.globalProperties.$t = key => recovery[key.split('.')[1]]
       return renderToString(app)
@@ -27,5 +27,8 @@ for (const language of ['en', 'fr', 'zh']) {
     expect(await draw('cooldown')).toContain(recovery.pause)
     expect(await draw('ready', true)).toContain(recovery.continue)
     expect(await draw('blocked')).toContain(recovery.remind)
+    expect(await draw('blocked', true)).toContain(recovery.continue)
+    expect(await draw('blocked')).not.toContain('href=')
+    expect(await draw('network')).toContain(recovery.pause)
   })
 }

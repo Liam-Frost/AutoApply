@@ -759,6 +759,15 @@ def reserve(s: Any, m: ApplicationManifest, channel: str) -> int:
     return attempt.id
 
 
+def interrupted_mail(s: Any, m: ApplicationManifest) -> None:
+    """Preserve the channel for legacy application mail. A site check cannot settle a mailbox send."""
+    if not m.application_id or m.body_json.get("kind") != "application":
+        return
+    app = s.get(Application, m.application_id)
+    if app and app.status == UNKNOWN and not _pending(s, app.id):
+        finish(s, reserve(s, m, "mail"), "unknown", "recovery")
+
+
 def _sendable_copy(s: Any, name: str, version: MaterialVersion) -> bool:
     try:
         data(s, _items(s, [{"name": name, "version_id": version.id}])[0])

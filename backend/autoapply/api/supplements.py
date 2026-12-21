@@ -54,17 +54,28 @@ def view(s, aid):
     if phase == "empty":
         items = []
     docs = [] if locked or phase == "queued" or not items else s.query(Document).filter(Document.active == 1, Document.job_id.is_(None)).order_by(Document.id.desc()).all()
+    if docs and any(sup.resume_request(i) for i in items):
+        from ..agent import work
+        folder = work.folder_of(aid) / "redacted"
+        copies = s.query(Document).filter_by(job_id=app.job_id, active=1, kind="made")
+        docs = [doc for doc in copies if Path(doc.path).parent == folder] + docs
     available = [(doc, sup.versions.current(s, doc.id)) for doc in docs]
     for item in items:
+        if sup.resume_request(item):
+            item["kind"] = "resume"
         item["candidates"] = []
         if item.get("building"):
             t = s.get(Task, item["building"])
             item["failed"] = not t or t.status not in ("running", "queued", "held")
         for doc, v in available:
+            if doc.job_id and item["kind"] != "resume":
+                continue
             try:
                 sup.candidate(s, app, item, v.id)
                 reason = ""
             except review.Conflict as exc:
+                if doc.job_id:
+                    continue
                 reason = exc.reason
             item["candidates"].append({"name": doc.name, "kind": doc.kind, "id": doc.id, "version_id": v.id,
                                        "format": v.format, "revision": v.revision, "reason": reason})
@@ -138,6 +149,7 @@ def change(s, app, d, sheet, cmd, upload):
         raise review.Conflict("version_changed")
     if cmd.action == "correct":
         item.setdefault("original_label", item["label"])
+        item["corrected"] = True
         revised = sup.requirement(cmd.label or item["label"], item["source"], level=cmd.level, kind=cmd.kind)
         if item["kind"] in ("official", "proof", "link"):
             revised["kind"] = item["kind"]
@@ -196,7 +208,7 @@ def change(s, app, d, sheet, cmd, upload):
     return sheet
 
 
-def apply(aid, cmd, upload=None):
+def apply(aid, cmd, upload=None, *, prepare_only=False):
     scope = f"supplements:{aid}"
     with db.session() as s:
         review.writer(s)
@@ -223,7 +235,9 @@ def apply(aid, cmd, upload=None):
             s.flush()
             from ..agent import work
             approved = d.review_status == "approved"
-            prepare = not approved and work.policy(app.job.company) != "auto"
+            if prepare_only and approved:
+                raise review.Conflict("version_changed")
+            prepare = prepare_only or (not approved and work.policy(app.job.company) != "auto")
             tid = drafts._again(app.job_id, tasks.deadline_priority(app.job.deadline), m, cmd.model_dump(),
                                 review_only=prepare, continuation=not prepare and not approved, session=s, scope=scope)
             task = s.get(Task, tid)

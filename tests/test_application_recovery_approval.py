@@ -25,7 +25,8 @@ def test_receiver_gets_one_submission_after_concurrent_approval(agent, monkeypat
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.end_headers()
-            self.wfile.write(b'<form method="post"><label>Degree<input value="Bachelor of Engineering"></label><button>Submit</button></form>')
+            self.wfile.write(b"""<form method="post"><label>Degree<input value="Bachelor of Engineering"></label>
+                <button type="button" onclick="this.outerHTML='&lt;input autocomplete=one-time-code&gt;&lt;button&gt;Confirm&lt;/button&gt;'">Submit</button></form>""")
 
         def do_POST(self):
             received.append(self.path)
@@ -69,11 +70,12 @@ def test_receiver_gets_one_submission_after_concurrent_approval(agent, monkeypat
             assert desk.sending().startswith("noted")
             click = next(tool for tool in desk.guard(desk.hands.tools()) if tool.name == "click")
             click.fn(selector="button")
+            assert desk.submission_observation.outcome == "input_requested"
+            tab.fill("input[autocomplete=one-time-code]", "testcode")
+            assert desk.sending().startswith("noted")
+            click.fn(selector="button")
+            tab.wait_for_selector("text=Application received")
             assert "Application received" in tab.inner_text("body")
-            with pytest.raises(ValueError):
-                click.fn()
-            with pytest.raises(ValueError):
-                desk.sending()
 
         monkeypatch.setattr(run, "apply", drive)
         tasks.drain()

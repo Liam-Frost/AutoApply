@@ -86,7 +86,8 @@
     "portfolioHow": "Agent 会依据你的个人资料和简历撰写一页概述。可按顺序勾选要附上的原作 PDF（可不选）。",
     "merge": "Agent 会依据你的个人资料和简历撰写这份文件。可按顺序勾选要附上的 PDF（可不选）。",
     "confirm": "依据我的个人资料和简历为本次申请撰写。",
-    "make": "生成 PDF 预览"
+    "make": "生成 PDF 预览",
+    "resume": "简历"
   },
   "recovery": {
     "next": "下次检查或提醒 · {time}",
@@ -98,7 +99,6 @@
     "backend": "浏览器 · {name}",
     "later": "下次使用 · {name}",
     "unknown": "截止时间或时区未知",
-    "help": "打开岗位页寻求帮助",
     "updated": "恢复安排已更新",
     "detail": "查看恢复安排"
   },
@@ -5983,7 +5983,8 @@
     "request_reused": "页面已过期，请刷新后再试。",
     "revision_required": "页面已过期，请刷新后再试。",
     "version_changed": "页面已过期，请刷新后再试。",
-    "version_required": "页面已过期，请刷新后再试。"
+    "version_required": "页面已过期，请刷新后再试。",
+    "redaction_required": "本次申请需要脱敏副本，原件未改动。"
   },
   "careers": {
     "manage": "管理站点",

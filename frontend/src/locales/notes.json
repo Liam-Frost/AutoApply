@@ -95,7 +95,6 @@
   "recovery.backend": "Application verification recovery status or action.",
   "recovery.later": "Application verification recovery status or action.",
   "recovery.unknown": "Application verification recovery status or action.",
-  "recovery.help": "Application verification recovery status or action.",
   "recovery.updated": "Application verification recovery status or action.",
   "recovery.detail": "Application verification recovery status or action.",
   "remote.takeControl": "On the verification handoff screen.",
@@ -5437,5 +5436,7 @@
   "application.followed": "Confirmation after following; {p0} is the employer's name.",
   "postings.do.follow": "Action in a posting's menu: adds its employer to the followed employers.",
   "postings.addFollow": "Checkbox in the form that adds a posting by its link: follow the posting's employer as well.",
-  "application.followedAlready": "Greyed-out menu entry in place of \"Follow this employer\" when the employer is already followed; {p0} is the employer's name."
+  "application.followedAlready": "Greyed-out menu entry in place of \"Follow this employer\" when the employer is already followed; {p0} is the employer's name.",
+  "supplement.resume": "Type of document requested on the application form.",
+  "refusal.redaction_required": "The original document requires redaction before use in this application."
 }

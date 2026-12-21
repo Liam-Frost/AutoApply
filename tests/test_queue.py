@@ -860,6 +860,92 @@ def test_every_task_kind_has_a_name_in_the_task_list(app_env):
     assert humanize.task_label("careers", {"operation": "something new"}) == humanize.task_label("careers")
 
 
+
+def test_a_run_going_on_by_itself_is_the_applicant_s_and_not_their_word_again(app_env):
+    """The task a by-hand run queues to go on carried the mark of the request, so each one counted as the applicant
+    asking anew: the budget was given again and "the same place again" was forgotten, every time - an application the
+    agent could not finish went on for ever. It stays theirs (taken while paused); it is their word only when they ask."""
+    from autoapply import tasks
+    from autoapply.models import Task
+
+    seen = []
+
+    def go_on(t):
+        seen.append((tasks.running_by_hand(), tasks.asked_now()))
+        if len(seen) < 3:
+            tasks.enqueue_later("recon", ref="job:1", payload={**t.payload}, minutes=0)
+
+    token = tasks.by_hand.set(True)
+    try:
+        first = tasks.enqueue("recon", ref="job:1", payload={"job_id": 1})
+    finally:
+        tasks.by_hand.reset(token)
+    for _ in range(3):
+        with db.session() as s:
+            t = s.query(Task).filter_by(status="queued").order_by(Task.id.desc()).first()
+            t.status = "running"
+            s.flush()
+            s.expunge(t)
+        token, going = tasks._started_by_hand.set(bool(t.payload.get("_by_hand"))), tasks._goes_on.set(bool(t.payload.get(tasks.GOES_ON)))
+        try:
+            go_on(t)
+        finally:
+            tasks._goes_on.reset(going)
+            tasks._started_by_hand.reset(token)
+        with db.session() as s:
+            s.get(Task, t.id).status = "done"
+    assert first and seen == [(True, True), (True, False), (True, False)]
+    # the one that waits, asked for by the applicant: their word again
+    with db.session() as s:
+        s.add(Task(kind="recon", ref="job:2", status="queued", payload={"job_id": 2, "_by_hand": True, tasks.GOES_ON: True}))
+    token = tasks.by_hand.set(True)
+    try:
+        again = tasks.enqueue("recon", ref="job:2", payload={"job_id": 2})
+    finally:
+        tasks.by_hand.reset(token)
+    with db.session() as s:
+        assert s.get(Task, again).payload == {"job_id": 2, "_by_hand": True}
+
+
+def test_the_same_task_taken_up_again_is_not_the_applicant_s_word_again(app_env, monkeypatch):
+    """Only a task the run queued anew was marked as going on. The row itself put back in the queue - a wait for a
+    cover letter, a checkpoint, the recovery at a start - and a retry queued after the run had failed still read as
+    the applicant asking, and were given the budget again."""
+    from autoapply import handlers, tasks
+    from autoapply.models import Task
+
+    seen = []
+
+    def run(t):
+        seen.append(tasks.asked_now())
+        if len(seen) == 3:
+            raise ConnectionError("net::ERR_CONNECTION_TIMED_OUT")      # (queued again later, by the queue itself)
+        return {}
+
+    monkeypatch.setitem(tasks._handlers, "apply", run)
+    token = tasks.by_hand.set(True)
+    try:
+        tid = tasks.enqueue("apply", ref="job:1", payload={"job_id": 1})
+    finally:
+        tasks.by_hand.reset(token)
+    assert tasks.drain() == 1
+    with db.session() as s:
+        s.get(Task, tid).status = "queued"                # put back, as a wait or a recovery does
+    assert tasks.drain() == 1 and seen == [True, False]
+    with db.session() as s:
+        t = s.get(Task, tid)
+        t.status = "waiting_human"
+        t.payload = {**t.payload, "waits_for": "job:1"}
+    token = tasks.by_hand.set(True)                       # the applicant dealt with it: their word again
+    try:
+        assert handlers.resume_waiting("job:1") == 1
+    finally:
+        tasks.by_hand.reset(token)
+    assert tasks.drain() == 1 and seen == [True, False, True]
+    with db.session() as s:
+        later = s.query(Task).filter(Task.kind == "apply", Task.id != tid).one()
+        assert later.payload.get("_by_hand") and later.payload.get(tasks.GOES_ON) and later.payload.get("_down_retries") == 1
+
 def test_a_task_interrupted_by_the_upgrade_waits_for_the_applicant_s_word_and_is_then_about_the_profile_as_it_is(app_env):
     """Held at the upgrade (material_migration), it is not put back because something else was dealt with; put back on
     "try them again", a profile task of the version before - which names no revision - does not end "428"."""

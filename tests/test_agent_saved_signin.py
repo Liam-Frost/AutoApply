@@ -81,3 +81,139 @@ def test_credential_routing_requires_the_employers_exact_recorded_login_host(app
     assert account_for_page(SOURCE, POSTING_HOST, URL.replace("https://", "http://")) is None
     auth.upsert_account(SOURCE, host=LOGIN_HOST, status="register")
     assert account_for_page(SOURCE, POSTING_HOST, URL) is None
+
+
+@pytest.mark.parametrize(("site", "home", "url", "key"), [
+    ("generic:careers.example.test", "careers.example.test", URL, "workday:example.wd5"),
+    ("icims:example", "example.icims.com", "https://login.icims.ca/u/login/password?state=mock", "icims:example"),
+])
+def test_password_tools_use_the_same_tenant_after_redirect(app_env, tmp_path, site, home, url, key):
+    import re
+    from autoapply import secrets
+
+    auth.upsert_account(key, host=key.split(":")[1], email=EMAIL, password=PASSWORD, status="pending")
+    if key != site:
+        assert account_for_page(site, home, url)[0] == key
+        sites.set_fact(site, "sign_in_hosts", [LOGIN_HOST])
+        auth.upsert_account(site, host=home, email="other@example.test", password="old-shadow", status="pending")
+    assert account_for_page(site, home, url)[0] == key
+    with browser.open_page(None, backend="playwright") as page:
+        page.route(url, lambda route: route.fulfill(
+            content_type="text/html", body=FORM.format(email="", autocomplete="current-password", action="")))
+        page.goto(url)
+        desk = Desk(tmp_path / "attempt", Hands(page), site=site, mode="prepare", home=home)
+        assert EMAIL in desk.account()
+        ref = re.search(r"\[(\d+)\] password", desk.hands.controls()).group(1)
+        assert "already saved" in desk.type_password(ref, new=True)
+        assert secrets.get_password(key) == PASSWORD
+        desk.type_password(ref)
+        assert page.locator("#pw").input_value() == PASSWORD
+        assert PASSWORD in desk.hidden
+        # a password this run made itself is made again when the site refuses it (the account was never created)
+        desk.made_passwords.add(key)
+        assert "typed" in desk.type_password(ref, new=True, length=12, symbols="")
+        again = secrets.get_password(key)
+        assert again != PASSWORD and len(again) == 12 and again.isalnum()
+        # ... for the same account: the address chosen for it is not replaced by the applicant's ordinary one
+        assert auth.account(key)["login_email"] == EMAIL and desk.login != EMAIL
+
+
+def test_shared_identity_is_scoped_to_original_tenant_and_login(app_env):
+    site, home = "icims:example", "example.icims.com"
+    url = "https://login.icims.ca/u/login/identifier"
+    auth.upsert_account(site, host="example", email=EMAIL, password=PASSWORD, status="ok")
+    assert account_for_page(site, home, url)[0] == site
+    assert account_for_page(site, "other.icims.com", url) is None
+    for wrong in ("http://login.icims.ca", "https://login.icims.ca.evil.test", "https://other.icims.com",
+                  "https://example@login.icims.ca", "https://login.icims.ca:8443"):
+        assert account_for_page(site, home, wrong + "/u/login/password") is None
+    assert account_for_page(site, home, "https://login.icims.ca/u/signup") is None
+    sites.set_fact(site, "sign_in_via", "google")
+    assert account_for_page(site, home, url) is None
+
+
+def test_new_branded_site_cannot_select_an_unrelated_tenant(app_env):
+    key = sites.key_of(URL)
+    auth.upsert_account(key, host=LOGIN_HOST, email=EMAIL, password=PASSWORD, status="ok")
+    assert account_for_page("generic:other.test", "other.test", URL) is None
+    assert account_for_page("generic:examplecareers.test", "examplecareers.test", URL)[0] == key
+
+def test_registration_on_linked_tenant_uses_chosen_email(app_env, tmp_path):
+    from types import SimpleNamespace
+    auth.upsert_account(SOURCE, host=POSTING_HOST, email=EMAIL, status="register")
+    sites.set_fact(SOURCE, "sign_in_hosts", [LOGIN_HOST])
+    desk = Desk(tmp_path, Hands(SimpleNamespace(url=URL)), site=SOURCE, mode="prepare", home=POSTING_HOST)
+    assert desk._credential_key(typing=True, new=True) == SOURCE
+    assert desk._login() == EMAIL
+    desk.hands.page.url = URL.replace("example.wd5", "another.wd5")
+    with pytest.raises(PermissionError):
+        desk._credential_key(typing=True, new=True)
+
+
+def test_http_login_only_on_the_isolated_eval_origin(app_env, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from autoapply import secrets
+    origin = "http://127.0.0.1:8765/form"
+    desk = Desk(tmp_path, Hands(SimpleNamespace(url=origin)), site="generic:127.0.0.1", mode="prepare", home="127.0.0.1")
+    desk._evaluation_origin = origin
+    with pytest.raises(PermissionError):
+        desk._credential_key(typing=True)
+    monkeypatch.setattr(secrets, "SERVICE", "autoapply-eval")
+    assert desk._credential_key(typing=True) == desk.site
+    desk.hands.page.url = origin.replace("8765", "8766")
+    with pytest.raises(PermissionError):
+        desk._credential_key(typing=True)
+
+
+def test_status_lookup_uses_employer_login_over_failed_registration(app_env, tmp_path):
+    home, host = "careers.example.test", "signin.other.test"
+    site, redirect = "generic:" + home, "generic:" + host
+    url = f"https://{host}/login"
+    auth.upsert_account(site, host=home, email=EMAIL, password=PASSWORD, status="ok")
+    auth.upsert_account(redirect, host=host, status="needs_human", error="registration failed: no form")
+    assert account_for_page(site, home, url) is None
+    sites.set_fact(site, "sign_in_hosts", [host])
+    assert account_for_page(site, home, url)[0] == site
+    assert account_for_page(site, home, url.replace("https:", "http:")) is None
+    with browser.open_page(None, backend="playwright") as page:
+        page.route(url, lambda route: route.fulfill(
+            content_type="text/html", body=FORM.format(email="", autocomplete="current-password", action="")))
+        page.goto(url)
+        desk = Desk(tmp_path, Hands(page), site=site, mode="status", home=home)
+        assert "password stored" in desk.account()
+        assert "tried the saved" in desk.sign_in_by_hand("No login")
+        assert not desk.waiting and page.evaluate("window.attempts.length") == 1
+    auth.upsert_account(redirect, host=host, status="needs_human", error="")
+    assert account_for_page(site, home, url) is None
+    auth.upsert_account(redirect, host=host, email=EMAIL, password=PASSWORD, status="ok")
+    assert account_for_page(site, home, url)[0] == redirect
+
+
+def test_manual_login_applies_to_the_account_tool_on_a_linked_host(app_env, tmp_path):
+    from types import SimpleNamespace
+
+    home, host = "work.example.org", "login.example.org"
+    site, redirect = "generic:" + home, "generic:" + host
+    sites.set_fact(site, "sign_in_hosts", [host])
+    auth.upsert_account(site, host=home, status="needs_human")
+    auth.upsert_account(redirect, host=host, email=EMAIL, password=PASSWORD, status="ok")
+    page = SimpleNamespace(url=f"https://{host}/login")
+    desk = Desk(tmp_path, Hands(page), site=site, mode="status", home=home)
+    assert desk._credential_key(typing=True) == site
+    assert account_for_page(site, home, page.url) is None
+
+
+def test_new_registration_stays_on_the_chosen_account_after_password_creation(app_env, tmp_path):
+    from types import SimpleNamespace
+
+    home, host = "work.example.org", "login.example.org"
+    site, redirect = "generic:" + home, "generic:" + host
+    sites.set_fact(site, "sign_in_hosts", [host])
+    auth.upsert_account(site, host=home, email=EMAIL, status="register")
+    auth.upsert_account(redirect, host=host, email="old@example.org", password=PASSWORD, status="ok")
+    page = SimpleNamespace(url=f"https://{host}/login")
+    desk = Desk(tmp_path, Hands(page), site=site, mode="prepare", home=home)
+    assert desk._credential_key(typing=True, new=True) == site
+    auth.upsert_account(site, host=host, email=EMAIL, password=PASSWORD, status="pending", created_by="agent")
+    assert desk._credential_key(typing=True) == site
+    assert account_for_page(site, home, page.url)[:2] == (site, EMAIL)

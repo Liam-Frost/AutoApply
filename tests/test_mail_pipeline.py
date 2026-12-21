@@ -541,6 +541,50 @@ def _card(mid: str, subject: str = "Thank you for applying") -> None:
     mail.ask_which(mid, subject, "confirmation", "new", "收到申请", push=False)
 
 
+def test_forwarded_invitation_identifies_the_same_title_posting_by_its_public_number(app_env, monkeypatch):
+    from autoapply import db, mail
+    from autoapply.models import Application, MailEvent
+
+    for number in ("6100001", "6100002"):
+        target = _sent("Amazon", "Backend Engineer", "777" + number, datetime(2026, 10, 1))
+        with db.session() as s:
+            s.get(Application, target).job.apply_url = f"https://www.amazon.jobs/en/jobs/{number}/engineer"
+    body = "Please see below.\nBegin forwarded message:\n> Interview for Job ID 6100002."
+    triaged = {"category": "interview", "event": "new", "company": "Amazon", "job_title": "", "summary": "Interview",
+               "recruitment": {"kind": "invitation", "round_type": "interview", "evidence": "Interview for Job ID 6100002."},
+               "facts": _facts("Amazon", ids=("6100002",))}
+    _reader(monkeypatch, {"Fwd: Interview": triaged}, [_msg("forward", "staff@example.invalid", "Fwd: Interview", body, 4)])
+    assert mail.track()["unmatched"] == 0
+    with db.session() as s:
+        event = s.query(MailEvent).filter_by(message_id="forward").one()
+        assert event.application_id == target
+        assert event.facts["identifiers"] == [{"kind": "requisition", "value": "6100002"}]
+        assert event.recruitment_signal["evidence"] == "Interview for Job ID 6100002."
+
+
+def test_a_reply_does_not_borrow_a_posting_title_or_number_from_old_headers_or_a_quoted_forward(app_env, monkeypatch):
+    from autoapply import db, mail
+    from autoapply.models import MailEvent
+
+    backend = _sent("Acme Example", "Backend Developer", "887001", datetime(2026, 10, 1))
+    _sent("Acme Example", "Frontend Developer", "887002", datetime(2026, 10, 2))
+    _stored("first", backend, "Interview", datetime(2026, 11, 1), category="interview", company="Acme Example", thread="interview")
+    triaged = {"category": "interview", "event": "changed", "company": "Acme Example", "job_title": "Frontend Developer",
+               "summary": "Reschedule", "facts": _facts("Acme Example", titles=("Frontend Developer",), ids=("887002",))}
+    sender = "Recruiting <recruiting@acme.example>"
+    body = "Could we reschedule?\nFrom: staff@example.invalid\nSent: Monday\nFrontend Developer 887002"
+    quoted = "Thanks!\n> ---------- Forwarded message ----------\n> Frontend Developer 887002"
+    _reader(monkeypatch, {"Re: Interview": triaged, "Re: Fwd: Interview": triaged},
+            [_msg("reply", sender, "Re: Interview", body, 4, "interview"),
+             _msg("quoted", sender, "Re: Fwd: Interview", quoted, 5, "interview")])
+    assert mail.track()["unmatched"] == 0
+    with db.session() as s:
+        for mid in ("reply", "quoted"):
+            event = s.query(MailEvent).filter_by(message_id=mid).one()
+            assert event.application_id == backend
+            assert not event.facts["job_titles"] and not event.facts["identifiers"]
+
+
 def test_an_employers_code_before_its_name_is_not_part_of_the_name():
     from autoapply.mail_identity import same_employer
 

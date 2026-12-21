@@ -38,7 +38,7 @@ log = logging.getLogger("autoapply.agent")
 
 SURE = {"yes": "high", "fairly": "medium", "no": "low"}
 MODE_OF_POLICY = {"hand_over": "hand_over", "approve": "prepare", "auto": "auto"}
-SAME_PLACE = 3          # runs in a row that ended at the same place without a report, before the applicant is asked
+
 
 
 def folder_of(application_id: int) -> Path:
@@ -278,23 +278,25 @@ def _unconfirmed_attempt(app_id: int, attempt_id: int, title: str) -> dict:
 
 def _press_unanswered(app_id: int, job_id: int, title: str, attempt_id: int | None, folder: Path, rec: dict,
                       task_payload: dict | None, *, steps: int = 0) -> dict[str, Any]:
-    """The run pressed the button that sends a web application and no confirmation came (or the run was cut off
-    after it). On a form that is far more often a press the site did not take - a browser it does not trust, a session
-    that ran out - than an application that went out unseen, and resubmitting a web application costs nothing: it is
-    settled as not sent and taken up again in a few minutes (a confirmation mail that comes meanwhile settles it), up
-    to PRESSES times in a row. Only after that, or for an application sent by e-mail, is the outcome "not known"."""
+    """Return an unanswered form to the agent with backoff. Only mail needs duplicate protection."""
     from .. import delivery_review, tasks
     from . import approval
 
-    if _by_mail(job_id) or _handoff_risk(folder) or _unanswered(folder) >= PRESSES:
+    if _by_mail(job_id):
         if attempt_id:
             return _unconfirmed_attempt(app_id, attempt_id, title)
         lifecycle.outcome_unknown(app_id, title, T("server.agent.work.theAgentWasAbout"))
         if not (task_payload or {}).get("single_run"):
             tasks.enqueue_later("apply", ref=f"job:{job_id}", payload={**(task_payload or {}), "job_id": job_id}, minutes=3, priority=30)
         return {"status": UNKNOWN, "steps": steps}
+    ctx = recovery.current.get()
+    if ctx and ctx.get("phase") in ("running", "handoff"):
+        if not recovery.remember("idle", intent=False):
+            return {"skipped": "recovery superseded"}
     single = bool((task_payload or {}).get("single_run"))
-    _unanswered(folder, add=1)
+    delay = min(60, 3 * _unanswered(folder, add=1))
+    if ctx:
+        delay = max(delay, recovery.evidence(ctx.get("diagnostic", {}))[2] / 60, ctx.get("retry_after", 0) / 60)
     with db.session() as s:
         delivery_review.writer(s)
         app = s.get(Application, app_id)
@@ -320,7 +322,7 @@ def _press_unanswered(app_id: int, job_id: int, title: str, attempt_id: int | No
         return {"status": "pressed_no_answer", "steps": steps}
     payload = {k: v for k, v in (task_payload or {}).items() if k != "_recovery"}
     tasks.enqueue_later("apply", ref=f"job:{job_id}", payload={**payload, "job_id": job_id, "after": "a press that got no answer"},
-                        minutes=3, priority=30)
+                        minutes=delay, priority=30)
     return {"status": "pressed_no_answer", "steps": steps}
 
 
@@ -421,16 +423,18 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
             lifecycle.move(app, "executing" if mode == "send" else "recon", source="run")
         app_id, title, channel = app.id, f"{job.company} · {job.title}", job.channel or ""
         about_job = {"id": job.id, "score": job.score, "portal": job.channel == "PD Portal" or job.ats == "pdportal"}
+        from ..mail import _posting_number
+        posting_number = _posting_number(job) or job.source_id
         posting = brief.Posting(company=job.company, title=job.title, url=job.apply_url, text=job.jd_text or job.summary or "", deadline=job.deadline or "",
                                 extra=" · ".join(x for x in (f"Term: {job.term} {job.months}".strip() if (job.term or job.months) else "", f"Place: {job.location or job.work_type}" if (job.location or job.work_type) else "",
                                                              f"Documents asked for: {job.docs_required}" if job.docs_required else "",
-                                                             f"Found on {job.source} as posting {job.source_id}" if job.source_id and (job.channel or job.ats) else "",
+                                                             f"Found on {job.source} as posting {posting_number}" if posting_number and (job.channel or job.ats) else "",
                                                              f"How it is applied for: {job.channel}" if job.channel else "") if x))
     folder, site = folder_of(app_id), brief.site_key(posting.url)
     ctx["prior"] = mode == "verify" or recovery.history(folder, ctx.get("settled")) or bool(draft and draft.schema.get("prior_submission"))
-    if ctx["prior"] and ctx.get("pinned"):
-        recovery.remember("unknown")
-        return {"status": UNKNOWN}
+    if mode in ("send", "auto") and not email_delivery and (ctx["prior"] or task_payload.get("after")):
+        instructions += (" Check the site and mail for an earlier receipt for this exact job. If none, complete the web application. "
+                         "A prior press or emailed code does not prove receipt. Continue through the form and confirm as needed.")
     from .. import tasks
 
     instructions_on_file = _instructions(folder, instructions)
@@ -438,15 +442,15 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
     for n, said in enumerate(instructions_on_file, 1):
         answers[f"(what the applicant said about this application, {n})"] = said
 
-    if tasks.running_by_hand():      # the applicant asked for it: what counted "the same place again" starts anew
+    if tasks.asked_now():      # the applicant asked for it: what counted "the same place again" starts anew
         (folder / "places.json").unlink(missing_ok=True)
         (folder / "unanswered.json").unlink(missing_ok=True)
     left = _left(folder)
-    if (left["steps"] < 20 or left["seconds"] < 120) and tasks.running_by_hand():
+    if (left["steps"] < 20 or left["seconds"] < 120) and tasks.asked_now():
         # The applicant pressed to go on: that is the word that grants another round. A press of "continue" on an
         # application whose budget was spent started a run that ended at once on the same budget - four seconds, and
         # the card was back.
-        grant(app_id, f"by-hand:{task_id}")
+        grant(app_id, f"by-hand:{tasks.request_task_id() or task_id}")
         left = _left(folder)
     if left["steps"] < 20 or left["seconds"] < 120:
         return _budget_used(app_id, title, folder)
@@ -539,6 +543,7 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
     import contextlib
 
     attempt_id = None
+    sending_desk = None
 
     def check_access():
         if mode == "verify":
@@ -562,7 +567,7 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
                 delivery_review.require_approved(session, session.get(Draft, draft.id), approved.id)
 
     def before_send(desk):
-        nonlocal attempt_id
+        nonlocal attempt_id, sending_desk
         if attempt_id or mode not in ("auto", "send") or email_delivery:
             raise delivery_review.Conflict("approval_required")
         check_access()
@@ -574,30 +579,44 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
                 manifest = delivery_review.auto_manifest(session, app_id, desk.reported, desk.hands.files)
         attempt_id = delivery_review.start_web(app_id, manifest.id, uploaded=desk.hands.uploaded,
                                                preflight=desk.hands.page, notes=getattr(desk, "send_notes", None))
+        sending_desk = desk
 
     check_access()
     # A pinned check runs in a real background Chrome. A manual Playwright run still needs a window.
     pinned = bool(ctx.get("pinned"))
     background = (pinned and ctx.get("scheduled")) or (mode != "hand_over" and not wanted and not db.get_setting("agent.show_window"))
-    background = background or bool(task_payload.get("background_only"))
-    opened = contextlib.nullcontext(page) if kept else browser.open_page(
-        site, headless=background, url=posting.url, native_profile_only=pinned,
-        **({"background_only": True} if task_payload.get("background_only") else {}))
+    # A one-run window preference was copied to recovery payloads by older workers.
+    background_only = bool(task_payload.get("background_only") and not task_payload.get("_recovery"))
+    background = background or background_only
     from .. import browser_policy
     from ..errors import SiteDown
     with contextlib.ExitStack() as stack:
-        if pinned and not kept:
-            stack.enter_context(browser_policy.task_backend("nodriver"))
-        try:
-            page = stack.enter_context(opened)
-        except Exception:
-            if not ctx.get("pinned") or kept:
-                raise
-            ctx["unavailable"] = True
-            return recovery.finish() or {"skipped": "browser unavailable"}
+        if not kept:
+            first = "nodriver" if pinned else browser_policy.select(site, posting.url).backend
+            backends = [first]
+            if first == "nodriver":
+                backends.append("playwright")
+            elif db.get_setting("browser.nodriver_enabled"):
+                backends.append("nodriver")
+            for index, backend in enumerate(backends):
+                # Only engine startup is retried. Once a page exists, its decisions belong to the agent.
+                try:
+                    with browser_policy.task_backend(backend):
+                        page = stack.enter_context(browser.open_page(
+                            site, headless=background, url=posting.url, native_profile_only=pinned,
+                            **({"background_only": True} if background_only else {})))
+                except Exception as exc:
+                    log.warning("Browser startup failed (%s, %s)", backend, type(exc).__name__)
+                    continue
+                if index:
+                    ctx["pinned"] = False
+                break
+            else:
+                ctx["network"] = True
+                return recovery.finish() or {"skipped": "browser unavailable"}
         if not kept:
             (folder / run.WINDOW).unlink(missing_ok=True)
-        if task_payload.get("background_only"):
+        if background_only:
             page.context._background_only = True
         used = browser.in_use()[0]
         ctx["backend"] = used
@@ -605,23 +624,30 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
             with run.guards(manifest_id=approved.id if approved else None, before_send=before_send, check_access=check_access):
                 result = run.apply(page, posting, applicant, folder, mode=mode, answers=answers or None, job_id=job_id, record=record, budget=left, on_hand=handed, heard=heard, on_checkpoint=checkpoint, email_delivery=email_delivery,
                                    card=card, changed_browser=changed, mail_out=mail_out)
-        except SiteDown:
-            if attempt_id:
-                # (the site stopped answering after the press: as a press that got no answer - looked at and tried again)
-                return _press_unanswered(app_id, job_id, title, attempt_id, folder, {}, task_payload)
-            if not ctx.get("network") or mode == "verify":
+        except Exception as exc:
+            if not attempt_id:
+                if isinstance(exc, SiteDown) and ctx.get("network") and mode != "verify":
+                    return recovery.finish()
                 raise
-            return recovery.finish()
-        except Exception:
-            if attempt_id:
-                _press_unanswered(app_id, job_id, title, attempt_id, folder, {}, task_payload)
-            raise
+            # After a reservation the attempt owns the retry. Propagating the error as well
+            # would let the generic queue retry compete with the site's recovery schedule.
+            log.warning("Interrupted web attempt %s (%s)", attempt_id, type(exc).__name__)
+            result = run.Result(stopped=type(exc).__name__)
+            budget = getattr(sending_desk, "budget", None)
+            if budget:
+                result.usage = budget.summary()
+                result.seconds = min(budget.seconds, max(0, result.usage["seconds"] - sending_desk.human_seconds))
+        # A model error can also return a partial result without the tool calls already made.
+        if sending_desk and getattr(sending_desk, "budget", None):
+            result.steps = max(result.steps, sending_desk.budget.used)
+        # Charge exactly once before a rejection, an unanswered press or a receipt can return.
+        _spent(folder, result)
         if attempt_id:
             conf = (result.record or {}).get("confirmation") or {}
             confirmed = result.outcome == "submitted" and all(str(conf.get(k) or "").strip() for k in ("url", "words", "ties_to_posting"))
             if not confirmed:
                 interrupted = recovery.finish(attempt_id=attempt_id)
-                if interrupted and interrupted.get("status"):
+                if interrupted:
                     return interrupted
                 return _press_unanswered(app_id, job_id, title, attempt_id, folder, result.record or {}, task_payload,
                                          steps=result.steps)
@@ -634,7 +660,7 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
 
             browser_policy.remember(site, used)
         try:      # what the agent signed in to, or registered, is there for the next run on this site
-            if not ctx.get("pinned"):
+            if not pinned and not ctx.get("pinned"):
                 browser.save_state(site, page.context)
         except Exception as e:  # noqa: BLE001 - the window is gone (the applicant closed it): the run's outcome stands
             log.info("the session of %s was not kept after the run (%s)", site, type(e).__name__)
@@ -651,7 +677,8 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
             # record is sent from where it is - no new browser, no way back to the form, no second look at every field.
             resumed = _keep_for_approval(task_id, app_id, int(settled.get("draft_id") or 0), page, folder)
             if resumed:
-                with material_inputs.running(resumed):
+                active, approval_task = resumed
+                with tasks.request_context(approval_task), material_inputs.running(active):
                     return work(job_id, task_id=task_id, page=page)
         return settled
 
@@ -663,9 +690,12 @@ def _after(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
 
     task_payload = task_payload or {}
     notify.close_todos("submit", f"application:{app_id}")      # the window is done with: the card that pointed at it has nothing left to point at
-    _spent(folder, result)
     ctx = recovery.current.get()
     if ctx and result.outcome != "submitted":
+        if result.stopped == "stopped" and not ctx.get("intent"):
+            if ctx.get("generation"):
+                recovery.remember("idle", intent=False)
+            return _without_report(app_id, job_id, title, result, folder, payload=task_payload)
         interrupted = recovery.finish()
         if interrupted:
             return interrupted
@@ -704,7 +734,7 @@ def _after(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
     return settled
 
 
-def _keep_for_approval(task_id: int, app_id: int, draft_id: int, page: Any, folder: Path) -> Task | None:
+def _keep_for_approval(task_id: int, app_id: int, draft_id: int, page: Any, folder: Path) -> tuple[Task, Task] | None:
     """Reuse the window for its own approval only. The approval owns the input versions and grants."""
     import threading
     import time
@@ -748,9 +778,11 @@ def _keep_for_approval(task_id: int, app_id: int, draft_id: int, page: Any, fold
                             or (t.payload.get("consent_ids") or {}).get("web") == -1
                             or policy(d.application.job.company) == "hand_over"):
                         return None
-                    active.payload = t.payload
+                    # The approval is a new request even when preparation was automatic. Only its first
+                    # run gets that grant. A restart resumes the original execution as a continuation.
+                    active.payload = {**t.payload, tasks.GOES_ON: True}
                     t.status, t.finished_at, t.result = "cancelled", now(), {"skipped": "sent from the window that was kept for the approval"}
-                    return active
+                    return active, t
             try:
                 browser.idle(page, 2)
             except Exception:  # noqa: BLE001 - the window is gone (the applicant closed it)
@@ -1109,9 +1141,7 @@ def settle(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
         _sign_in_not_needed(site)
         return {"status": "submitted", "steps": result.steps, "seconds": result.seconds}
     if _was_sending(folder, began) and mode != "verify":
-        # The run said it was about to send, and did not say what came of it. A form: taken up again (every source,
-        # every sending mode). An application sent by e-mail, or a form pressed several times without an answer: the
-        # outcome is not known, and it is looked for before anything else (_press_unanswered).
+        # Resume web work even when the previous browser lost its response.
         return _press_unanswered(app_id, job_id, title, attempt_id, folder, rec, payload, steps=result.steps)
     if payload.get("single_run") and (result.outcome in ("upgrade_checkpoint", "material_pending")
                                       or (not result.outcome and result.stopped != "stopped")):
@@ -1350,9 +1380,6 @@ def _same_form(app_id: int) -> bool:
     return app_id in same_forms(only=app_id)
 
 
-PRESSES = 3      # presses that got no answer, one run after another, before the applicant is asked to look
-
-
 def _by_mail(job_id: int) -> bool:
     with db.session() as s:
         job = s.get(Job, job_id)
@@ -1386,7 +1413,7 @@ def _handoff_risk(folder: Path, *, through_checks: bool = False) -> bool:
             if through_checks and event.get("mode") in ("verify", "status"):
                 continue
             break
-        if event.get("kind") == "verification_handoff" and (event.get("pressed") or event.get("state") == "native_control"):
+        if event.get("kind") == "verification_handoff" and (event.get("pressed") or event.get("state") == "check_result"):
             return True
     return False
 
@@ -1456,9 +1483,6 @@ def _verified(app_id: int, job_id: int, title: str, result: run.Result, *, began
     if result.outcome == "ready":      # it is not out: the site shows it as not sent. It may be worked again.
         from .. import delivery_review
 
-        if _handoff_risk(folder_of(app_id), through_checks=True):
-            return {"status": UNKNOWN, "note": str(result.record.get("summary") or result.stopped)[:400]}
-
         with db.session() as s:
             delivery_review.writer(s)
             app = s.get(Application, app_id)
@@ -1492,10 +1516,7 @@ def _verified(app_id: int, job_id: int, title: str, result: run.Result, *, began
 
 
 def _without_report(app_id: int, job_id: int, title: str, result: run.Result, folder: Path, *, payload: dict) -> dict[str, Any]:
-    """The run ended and the agent did not say how. Three different things, three different answers:
-    the model's allowance ran out (raised: the queue tries again when it is back); this run's share of the budget ran
-    out (the next run goes on from the journal, while the application has budget left); it stopped at the same place
-    several times (the applicant is asked)."""
+    """Preserve a user stop. A repeated URL alone cannot show whether a form progressed."""
     from .. import llm, tasks
 
     if result.stopped.startswith("LLMUnavailable"):
@@ -1508,18 +1529,9 @@ def _without_report(app_id: int, job_id: int, title: str, result: run.Result, fo
         notify.add_todo("failed", T("server.agent.work.stoppedAsYouAsked", p0=title), ref=f"application:{app_id}", payload={"application_id": app_id, "job_id": job_id}, push=False,
                         body=T("server.agent.work.theAgentStoppedBefore"))
         return {"status": "stopped", "steps": result.steps}
-    place = _place(folder)
-    same = _same_place(folder, place)
-    with db.session() as s:
-        app = s.get(Application, app_id)
-        if same >= SAME_PLACE:
-            lifecycle.move(app, "failed", source="run")
-            app.last_event = T("server.agent.work.stoppedAtTheSame")
-    if same >= SAME_PLACE:
-        notify.add_todo("failed", T("server.agent.work.stoppedAtTheSame2", p0=title, p1=same), ref=f"application:{app_id}", payload={"application_id": app_id, "job_id": job_id},
-                        body=T("server.agent.work.stoppedAt", p0=place[:200], p1=run.journal_text(folder)[-900:]))
-        return {"status": "stuck", "at": place[:200], "steps": result.steps}
-    tasks.enqueue_later("apply", ref=f"job:{job_id}", payload=payload, minutes=1, priority=60)
+    same = _same_place(folder, _place(folder))
+    delay = min(60, 2 ** max(0, same - 1))
+    tasks.enqueue_later("apply", ref=f"job:{job_id}", payload=payload, minutes=delay, priority=60)
     return {"status": "goes_on", "stopped": result.stopped, "steps": result.steps}
 
 
@@ -1543,6 +1555,9 @@ def _same_place(folder: Path, place: str) -> int:
         seen = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         seen = []
+    if place:
+        import hashlib
+        place = hashlib.sha256(place.encode()).hexdigest()
     seen = [*seen, place][-8:]
     p.write_text(json.dumps(seen), encoding="utf-8")
     n = 0

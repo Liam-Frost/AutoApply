@@ -143,8 +143,9 @@ class Did(str):
     """What an action did, in words for the assistant - and in numbers for whoever answers the applicant."""
     done = failed = 0
 
-    def __new__(cls, text: str, done: int = 0, failed: int = 0):
-        out = super().__new__(cls, text)
+    def __new__(cls, text: str, done: int = 0, failed: int = 0, waiting: str = ""):
+        out = super().__new__(cls, text + ("\n" + waiting if waiting else ""))
+        out.waiting = waiting
         out.done, out.failed = done, failed
         return out
 
@@ -168,42 +169,48 @@ def perform(what: str, ids: list[int]) -> str:
         finally:
             tasks.by_hand.reset(asked)
         return "a scan for new postings was started"
-    if what == "apply":
+    if what in ("apply", "retry"):
         from fastapi import HTTPException
         from . import delivery_review
 
-        got = {"done": 0, "skipped": 0}
-        for jid in ids:
+        done, waits = [], []
+        for item in ids:
+            jid = item
+            if what == "retry":
+                with db.session() as s:
+                    a = s.get(Application, item)
+                    if not a:
+                        continue
+                    jid = a.job_id
             try:
-                api.draft_now(jid)
-                got["done"] += 1
+                result = api.draft_now(jid)
             except (HTTPException, delivery_review.Conflict):
-                got["skipped"] += 1
-        return Did(f"{what}: {got['done']} done, {got['skipped']} could not be (already sent, offline, or no link to apply)", got["done"], got["skipped"])
+                continue
+            if result.get("waiting"):
+                waits.append(_t(result["waiting"]))
+            else:
+                done.append(item)
+        failed = len(ids) - len(done)
+        if what == "apply":
+            text = f"{what}: {len(done)} done, {failed} could not be"
+            if not waits:
+                text += " (already sent, offline, or no link to apply)"
+        else:
+            text = f"{what}: applications {done}" + (f"; {failed} could not be" if failed else "")
+        return Did(text, len(done), failed, "\n".join(dict.fromkeys(waits)))
     if what == "not_applying":
         got = api.bulk_jobs({"action": "skip", "ids": ids})
         return Did(f"{what}: {got.get('done', 0)} done, {got.get('skipped', 0)} could not be (already sent, offline, or no link to apply)",
                    got.get("done", 0), got.get("skipped", 0))
-    if what in ("retry", "stop"):
+    if what == "stop":
+        from .agent import work as _work
+
         done = []
         for aid in ids:
             with db.session() as s:
-                a = s.get(Application, aid)
-                job_id = a.job_id if a else 0
-            if not job_id:
-                continue
-            if what == "retry":
-                from fastapi import HTTPException
-                from . import delivery_review
-
-                try:
-                    api.draft_now(job_id)
-                except (HTTPException, delivery_review.Conflict):
+                if not s.get(Application, aid):
                     continue
-            else:
-                from .agent import work as _work
-
-                _work.stop(aid)
+            _work.stop(aid)
             done.append(aid)
         return Did(f"{what}: applications {done}" + (f"; {len(ids) - len(done)} could not be" if len(done) < len(ids) else ""), len(done), len(ids) - len(done))
     if what in ("snooze", "done"):
@@ -236,6 +243,10 @@ def confirm(token: str) -> str:
         raise Done(_t(T("server.chat.thisButtonHasExpired")))
     did = perform(p["what"], list(p.get("ids") or []))
     done, failed = getattr(did, "done", 0), getattr(did, "failed", 0)
+    if waiting := getattr(did, "waiting", ""):
+        if len(p["ids"]) == 1:
+            return waiting
+        return _t(T("server.chat.someDone", p0=done, p1=failed)) + "\n" + waiting
     if failed and not done:
         # (it said "done" whatever happened: an "apply" that every posting refused was answered "done as asked")
         from .actions import Done

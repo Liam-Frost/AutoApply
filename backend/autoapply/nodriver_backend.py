@@ -114,6 +114,9 @@ class Worker:
 AWAKE_ARGS = ["--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling"]
 
 
+BEHIND_WAIT = 10      # seconds to find the browser's window after it starts
+
+
 def _behind(pid):
     """Put the windows of the browser process ``pid`` back on the screen behind every other window, as large as the
     screen's work area, without making them the active window (Windows only: elsewhere nothing is done). Returns how many."""
@@ -252,12 +255,15 @@ class Page:
         put(states.MINIMIZED)
         if state == "away" and os.name == "nt":
             process = getattr(self.context.browser, "_process", None)
-            deadline = time.monotonic() + 3
+            deadline = time.monotonic() + BEHIND_WAIT
             while process is not None and time.monotonic() < deadline:
                 if _behind(process.pid):
                     return
                 time.sleep(0.05)
-            raise RuntimeError("Could not position the Chrome window in the background")
+            # Its window was not found in time (a slow start, a machine that is busy): it is brought back the
+            # ordinary way, where it may come up in front once - and the work goes on, as before. (It was an error:
+            # the browser "could not be opened" and the application stopped, for a window in the wrong place.)
+            logging.getLogger("autoapply.nodriver").info("the window was not found to put behind; restored in place")
         put(states.NORMAL)
         if state == "away":
             return
@@ -349,6 +355,38 @@ class Page:
         if error:
             raise RuntimeError(error.exception.description if error.exception else error.text)
         return result.value
+
+    def verification_restricted(self, pattern):
+        """Check only visible verification frames for the site's access restriction notice."""
+        from nodriver import cdp
+
+        async def inspect():
+            for frame in await self.tab.get_frames():
+                if frame.target.type_ != "iframe":
+                    continue
+                try:
+                    node, _ = await self.tab.send(cdp.dom.get_frame_owner(cdp.page.FrameId(frame.target.target_id)))
+                    owner = await self.tab.send(cdp.dom.resolve_node(backend_node_id=node))
+                    shown, _ = await self.tab.send(cdp.runtime.call_function_on(
+                        "function(){return this.hasAttribute('data-aa-verification') && this.getClientRects().length > 0}",
+                        object_id=owner.object_id, return_by_value=True))
+                    if not shown.value:
+                        continue
+                    restricted, _ = await frame.send(cdp.runtime.evaluate(
+                        f"{pattern}.test(document.body?.innerText||'')", return_by_value=True))
+                    if restricted.value:
+                        return True
+                except Exception:
+                    continue  # The iframe may have navigated or closed.
+                finally:
+                    await frame.aclose()
+            return False
+
+        try:
+            return self.context.worker.call(inspect(), timeout=3)
+        except Exception:
+            # Keep the top-level challenge visible if the frame tree changed during inspection.
+            return False
 
     def on_request(self, callback):
         """Call ``callback(url, method, body)`` for every request of this page that carries a body - a form being

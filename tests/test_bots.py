@@ -440,3 +440,142 @@ def test_an_old_card_s_button_is_not_taken_once_the_record_has_changed(tg):
     actions.answer(did, "No", todo_id=tid)                 # in words, to the question they were told
     with db.session() as s:
         assert {a["id"]: a["value"] for a in s.get(Draft, did).answers}["o1"] == "No"
+
+
+@pytest.mark.parametrize("edit", [{"source": "profile", "basis": "edited by user", "value": "Yes"},
+                                  {"source": "user", "value": "Yes"}, {"source": "profile", "dropped": True}])
+def test_a_question_answered_before_upgrade_does_not_retarget_a_phone_button(tg, edit):
+    from autoapply import actions, delivery_review
+    from autoapply.models import Draft, Todo
+
+    _, _, did = _posting("needs_input", questions=[("Eligible?", ["Yes", "No"], "Yes"), ("Sponsorship?", ["Yes", "No"], "No")])
+    with db.session() as s:
+        draft = s.get(Draft, did)
+        draft.answers = [{**a, **edit} if a["id"] == "o0" else a for a in draft.answers]
+        draft.unresolved = [{"id": "o1"}]
+        assert delivery_review.record(s, draft, legacy=True).previous_id is None
+        todo = Todo(kind="answer", title="Acme", ref=f"draft:{did}", payload={"draft_id": did})
+        s.add(todo)
+        s.flush()
+        tid = todo.id
+    assert actions.for_todo(tid) == []
+    for button in ("opt:0", "sug"):
+        with pytest.raises(actions.Done, match="Sponsorship"):
+            actions.run(f"t:{tid}:{button}")
+    with db.session() as s:
+        assert not next(a["value"] for a in s.get(Draft, did).answers if a["id"] == "o1")
+    actions.answer(did, "No", todo_id=tid)
+    with db.session() as s:
+        assert next(a["value"] for a in s.get(Draft, did).answers if a["id"] == "o1") == "No"
+
+
+@pytest.mark.parametrize("entry", ["phone", "retry", "apply"])
+@pytest.mark.parametrize("server_wait", [False, True])
+def test_retry_from_chat_or_phone_advances_the_existing_recovery_but_honors_retry_after(tg, entry, server_wait):
+    from datetime import timedelta
+
+    from autoapply import actions, chat, i18n, notify, tasks, verification_recovery as recovery
+    from autoapply.models import Application, Task, Todo, VerificationRecovery, now
+
+    db.set_setting("schedule.paused", True)
+    jid, aid, _ = _posting("failed")
+    server_due = (now() + timedelta(minutes=5)).isoformat() if server_wait else None
+    with db.session() as s:
+        a = s.get(Application, aid)
+        row = VerificationRecovery(application_id=aid, phase="idle")
+        s.add(row)
+        s.flush()
+        recovery.transition(s, a, row, "network", 900, snapshot=recovery.signature(a), server_due=server_due)
+        s.flush()
+        task_id = recovery.queued(s, a)
+        expected = i18n.tr(recovery.message(row))
+    tid = notify.add_todo("failed", "It stopped", ref=f"application:{aid}", payload={"application_id": aid, "job_id": jid})
+    if entry == "phone":
+        answer = actions.run(f"t:{tid}:retry")
+    else:
+        confirmation = chat._propose(entry, [jid if entry == "apply" else aid], "x")
+        answer = chat.confirm(confirmation["data"].split(":")[-1])
+    with db.session() as s:
+        task = s.query(Task).filter_by(kind="apply", status="queued").one()
+        assert task.id == task_id and task.payload["_by_hand"]
+        if server_wait:
+            assert answer == expected
+            assert s.get(Todo, tid).status == "open"
+            assert s.get(VerificationRecovery, aid).state["due"] == server_due
+        else:
+            assert task.due_at is None
+            if entry == "phone":
+                assert s.get(Todo, tid).status != "open"
+    claimed = tasks._claim("forms", only_by_hand=True)
+    if server_wait:
+        assert claimed is None
+    else:
+        assert claimed.id == task_id
+        token = recovery.current.set({})
+        try:
+            with db.session() as s:
+                assert recovery.claim(s, s.get(Application, aid), claimed, "prepare")
+        finally:
+            recovery.current.reset(token)
+
+
+@pytest.mark.parametrize("phase, entry", [("paused", "phone"), ("ready", "retry"),
+                                          ("blocked", "apply"), ("unavailable", "phone")])
+def test_an_explicit_retry_resumes_the_same_record_from_a_card_or_chat(tg, phase, entry):
+    from autoapply import actions, chat, tasks, verification_recovery as recovery
+    from autoapply.models import Application, Draft, Task, Todo, VerificationRecovery
+
+    db.set_setting("schedule.paused", True)
+    jid, aid, did = _posting("failed")
+    with db.session() as s:
+        a = s.get(Application, aid)
+        s.get(Draft, did).review_status = "approved"
+        owner = Task(kind="apply", ref=f"job:{jid}", status="failed", payload={"job_id": jid, "approved_draft": did})
+        row = VerificationRecovery(application_id=aid, phase="idle")
+        s.add_all([owner, row])
+        s.flush()
+        recovery.transition(s, a, row, phase, snapshot=recovery.signature(a), owner=owner.id)
+        s.flush()
+        tid = s.query(Todo).filter_by(ref=f"recovery:{aid}").one().id
+        assert recovery.view(s, a)["can_continue"] and recovery.queued(s, a) is None
+    if entry == "phone":
+        actions.run(f"t:{tid}:retry")
+    else:
+        assert chat.perform(entry, [jid if entry == "apply" else aid]).done == 1
+    with db.session() as s:
+        task = s.query(Task).filter_by(kind="apply", status="queued").one()
+        row = s.get(VerificationRecovery, aid)
+        assert row.phase == "resume" and task.payload["_recovery"] == row.generation
+        assert task.payload["approved_draft"] == did and task.payload["_by_hand"]
+        assert s.get(Todo, tid).status != "open"
+    assert tasks._claim("forms", only_by_hand=True).id == task.id
+
+
+def test_retry_keeps_pending_review_and_obeys_the_site_wait_until_it_expires(tg, monkeypatch):
+    from datetime import timedelta
+
+    from autoapply import chat, verification_recovery as recovery
+    from autoapply.models import Application, Draft, Task, VerificationRecovery, now
+
+    _, aid, did = _posting("failed")
+    clock = now()
+    monkeypatch.setattr(recovery, "now", lambda: clock)
+    with db.session() as s:
+        a = s.get(Application, aid)
+        row = VerificationRecovery(application_id=aid, phase="idle")
+        s.add(row)
+        s.flush()
+        recovery.transition(s, a, row, "paused", snapshot=recovery.signature(a))
+    assert chat.perform("retry", [aid]).done == 0
+    with db.session() as s:
+        a = s.get(Application, aid)
+        s.get(Draft, did).review_status = "approved"
+        row = s.get(VerificationRecovery, aid)
+        recovery.transition(s, a, row, "blocked", snapshot=recovery.signature(a),
+                            server_due=(clock + timedelta(minutes=5)).isoformat(),
+                            earliest=(clock + timedelta(minutes=15)).isoformat())
+    assert chat.perform("retry", [aid]).done == 0
+    with db.session() as s:
+        assert not s.query(Task).filter_by(kind="apply", status="queued").count()
+    clock += timedelta(minutes=5)
+    assert chat.perform("retry", [aid]).done == 1

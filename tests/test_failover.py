@@ -257,3 +257,39 @@ def test_a_stored_token_can_be_removed(app_env):
     assert secrets.get(secrets.CLAUDE_OAUTH_TOKEN) == "sk-not-a-token" and client.get("/api/settings").json()["secrets"]["claude_oauth_token"] is True
     assert client.put("/api/settings", json={"settings": {}, "secrets": {"claude_oauth_token": ""}}).status_code == 200
     assert secrets.get(secrets.CLAUDE_OAUTH_TOKEN) is None and client.get("/api/settings").json()["secrets"]["claude_oauth_token"] is False
+
+
+def test_one_alert_across_worker_restarts_until_primary_recovers(two_services, monkeypatch):
+    from autoapply import db, llm
+
+    t = two_services
+    primary = "claude_subscription"
+    error = llm.LLMUnavailable("login expired: private detail")
+    t["behaviour"][primary] = error
+    assert llm.text("hi") == "reply from deepseek"
+    assert len(t["sent"]) == 1
+    assert "重新登录" in t["sent"][0].hint
+    assert "private detail" not in str(db.get_setting(llm._OUTAGES))
+    until = llm._down[primary + "|"][0]
+
+    def restart():
+        llm._down.clear()
+        llm._announced.clear()
+        llm._last_outages.clear()
+
+    restart()
+    assert llm.failover_status()[0]["kind"] == "login"
+    t["asked"].clear()
+    llm.text("hi")
+    assert [p for p, _ in t["asked"]] == ["deepseek"]
+    restart()
+    monkeypatch.setattr(llm.time, "time", lambda: until + 1)
+    llm.text("hi")
+    assert len(t["sent"]) == 1
+    t["behaviour"][primary] = None
+    monkeypatch.setattr(llm.time, "time", lambda: until + 700)
+    assert llm.text("hi") == "reply from claude_subscription"
+    restart()
+    t["behaviour"][primary] = error
+    llm.text("hi")
+    assert len(t["sent"]) == 2

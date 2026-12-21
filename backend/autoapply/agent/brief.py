@@ -139,7 +139,10 @@ def goal(posting: Posting, applicant: Applicant, *, mode: str, site_notes: str =
                  "of the applicant's files fits. Never ask for a filename as a text answer. "
                  "For a selected document use only the named version in its own slot, then call verify_attachment. "
                  "A portal library upload alone is insufficient: verify the selected row using package_selector "
-                 "on the application package showing this posting ID. Never overwrite an occupied slot.")
+                 "on the application package showing this posting ID. For an employer that renames uploads, compare "
+                 "the upload history, parsed details and current attachment row. A filename mismatch alone does not "
+                 "prove failure. Describe the evidence accurately. Replace an occupied slot only when the applicant "
+                 "has selected a replacement for it. Leave optional questions blank when no answer is available.")
     if applicant.login:
         parts.append(f"The e-mail address accounts are made and signed in with: {applicant.login}")
     parts += ["# This site", account or "The program has no account on record for this site."]

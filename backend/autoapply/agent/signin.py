@@ -76,28 +76,96 @@ CLEAR = """() => {
 }"""
 
 
-def account_for_page(site: str, posting_host: str, url: str) -> tuple[str, str, str] | None:
-    """The application's credential, or an account on a login host already linked to it."""
-    u = urlsplit(url)
-    host = u.hostname
-    if u.scheme != "https" or not host or u.username is not None or u.port not in (None, 443):
+def credential_key(site: str, posting_host: str, url: str) -> str | None:
+    """Resolve the credential owner from the actual HTTPS destination, without moving any secrets."""
+    try:
+        u = urlsplit(url)
+        host = u.hostname
+        if u.scheme != "https" or not host or u.username is not None or u.port not in (None, 443):
+            return None
+    except ValueError:
         return None
     site = sites.account(site)
     if site.startswith(EXTERNAL_LOGIN) or sites.fact(site, "sign_in_via"):
         return None
     primary = auth.account(site) or {}
-    recorded_host = str(primary.get("host") or "").lower()
-    linked_hosts = {str(h).lower() for h in sites.fact(site, "sign_in_hosts") or []}
-    if host not in linked_hosts | {recorded_host or posting_host} or primary.get("status") in MANUAL:
+    recorded = str(primary.get("host") or "").lower()
+    linked = {str(h).lower() for h in sites.fact(site, "sign_in_hosts") or []}
+    known = host in linked | {recorded, posting_host.lower()}
+    destination = auth.tenant_key_for_url(f"https://{host}{u.path}")
+    if host in ("login.icims.ca", "login.icims.com"):
+        # The central identity page serves many employers. Never use a shared account key.
+        if (site.startswith("icims:") and site != "icims:login"
+                and auth.tenant_key_for_url("https://" + posting_host) == site
+                and u.path.rstrip("/") in ("/u/login", "/u/login/identifier", "/u/login/password")):
+            return site
         return None
-    destination = sites.account(sites.key_of(url))
-    for key in dict.fromkeys((site, destination)):
-        account = primary if key == site else auth.account(key) or {}
-        if key != site and (key.startswith(EXTERNAL_LOGIN) or str(account.get("host") or "").lower() != host
-                            or sites.fact(key, "sign_in_via")):
-            continue
-        if account.get("status") not in MANUAL and account.get("has_password") and account.get("login_email"):
-            return key, account["login_email"], f"https://{host}"
+    if destination and destination != site:
+        # Branded careers pages hand off to an employer-specific ATS. A different ATS
+        # tenant must never receive a credential from the originating employer.
+        if site.partition(":")[0] == destination.partition(":")[0]:
+            return None
+        registering = primary.get("status") == "register"
+        if primary.get("status") in MANUAL and not registering:
+            return None
+        # On first contact, match the employer domain to the ATS tenant. Otherwise
+        # require the actual login host already recorded for this posting site.
+        tenant = destination.split(":", 1)[1].split(".")[0]
+        employer = auth._site(posting_host).split(".")[0]
+        first_match = (site == "generic:" + posting_host.lower() and not linked and not primary.get("has_password")
+                       and tenant and employer in (tenant, tenant + "careers", tenant + "jobs"))
+        if not known and not first_match:
+            return None
+        if sites.fact(destination, "sign_in_via"):
+            return None
+        target = auth.account(destination) or {}
+        if target and str(target.get("host") or "").lower() not in (host, destination.split(":", 1)[1]):
+            return None
+        if registering:
+            # Keep the chosen registration email and its new password on the originating account.
+            return site if known and target.get("status") not in MANUAL else None
+        if recorded == host and primary.get("has_password") and primary.get("status") == "pending":
+            return site
+        if target or not primary.get("has_password"):
+            return destination
+        return site if known else None
+    if not destination and host in linked:
+        # A different record at the redirect host cannot override the applicant's
+        # sign-in choice or supply a password for a newly requested registration.
+        key = sites.account(sites.key_of(url))
+        if key.startswith(EXTERNAL_LOGIN) or sites.fact(key, "sign_in_via"):
+            return None
+        target = auth.account(key) or {}
+        if primary.get("status") in MANUAL:
+            if primary["status"] == "register" and target.get("status") in MANUAL and key != site:
+                return None
+            return site
+        if recorded == host and primary.get("has_password") and primary.get("status") == "pending":
+            return site
+        if key != site and target and target.get("host") == host:
+            # Older registration failures left an empty record on the redirect host.
+            # It is not a second identity. Keep actual destination accounts and explicit choices.
+            failed_registration = (target.get("status") == "needs_human"
+                                   and not any(target.get(k) for k in ("login_email", "has_password", "created_by", "last_login_ok"))
+                                   and str(target.get("last_error") or "").startswith("registration failed:"))
+            if failed_registration and primary.get("status") == "ok" and primary.get("has_password"):
+                return site
+            return key
+    if known or destination == site:
+        return site
+    if site.startswith("generic:") and posting_host and host.endswith("." + posting_host.lower()):
+        return site
+    return None
+
+
+def account_for_page(site: str, posting_host: str, url: str) -> tuple[str, str, str] | None:
+    """The password helper and automatic handoff use the same account as the agent's account tool."""
+    key = credential_key(site, posting_host, url)
+    if not key or (auth.account(sites.account(site)) or {}).get("status") in MANUAL:
+        return None
+    account = auth.account(key) or {}
+    if account.get("status") not in MANUAL and account.get("has_password") and account.get("login_email"):
+        return key, account["login_email"], f"https://{urlsplit(url).hostname}"
     return None
 
 

@@ -86,7 +86,8 @@
     "portfolioHow": "The agent writes a summary page from your profile and résumé. Tick original PDFs to append, in order (optional).",
     "merge": "The agent writes this document from your profile and résumé. Tick PDFs to append, in order (optional).",
     "confirm": "Write it from my profile and résumé for this application.",
-    "make": "Create PDF preview"
+    "make": "Create PDF preview",
+    "resume": "Résumé"
   },
   "recovery": {
     "next": "Next check · {time}",
@@ -98,7 +99,6 @@
     "backend": "Browser · {name}",
     "later": "Next browser · {name}",
     "unknown": "Deadline or time zone unknown",
-    "help": "Open posting for help",
     "updated": "Recovery updated",
     "detail": "View recovery"
   },
@@ -5983,7 +5983,8 @@
     "request_reused": "This page is out of date. Reload it and try again.",
     "revision_required": "This page is out of date. Reload it and try again.",
     "version_changed": "This page is out of date. Reload it and try again.",
-    "version_required": "This page is out of date. Reload it and try again."
+    "version_required": "This page is out of date. Reload it and try again.",
+    "redaction_required": "This application requires a redacted copy. The original is unchanged."
   },
   "careers": {
     "manage": "Manage sites",

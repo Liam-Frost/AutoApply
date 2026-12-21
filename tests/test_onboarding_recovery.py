@@ -307,3 +307,26 @@ def test_a_copy_made_while_a_task_ran_is_restored(app_env):
         # applicant's word (what it did after the copy was made is not in the copy: run again, it sent a second reply)
         assert {t.kind: (t.status, (t.payload or {}).get("waits_for")) for t in s.query(Task)} == {
             "mail": ("running", None), "mail_reply": ("waiting_human", "interrupted")}
+
+
+def test_restore_does_not_resend_an_email_application_that_was_running_in_the_copy(app_env):
+    from autoapply import backup, db, tasks
+    from autoapply.models import Job, Task
+
+    with db.session() as s:
+        for channel in ("email", "web"):
+            job = Job(source="manual", source_id=channel, channel=channel)
+            s.add(job)
+            s.flush()
+            s.add(Task(kind="apply", ref=f"job:{job.id}", status="running", payload={"job_id": job.id}))
+    exported = backup.export()
+    with db.session() as s:
+        s.query(Task).update({"status": "done"})
+    db.reset_engine()
+    backup.restore(exported["path"])
+    db.init_db()
+    tasks.recover()
+    with db.session() as s:
+        assert {s.get(Job, t.payload["job_id"]).channel: (t.status, t.payload.get("waits_for"))
+                for t in s.query(Task).filter_by(kind="apply")} == {
+                    "email": ("waiting_human", "interrupted"), "web": ("queued", None)}

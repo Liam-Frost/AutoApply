@@ -6,7 +6,7 @@ import hashlib
 import re
 import xml.etree.ElementTree as ET
 from typing import Any, Callable, Iterator
-from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlparse, urlsplit
 
 import httpx
 from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTimeout
@@ -31,7 +31,8 @@ SYSTEM = ("You are given the links found on an employer's careers page. Pick the
 
 
 # (a whole step of the address: "application-engineer" is a title)
-_APPLYING = re.compile(r"apply|application|candidature|postuler|login|log-in|signin|sign-in|register|start", re.I)
+_APPLYING = re.compile(r"apply(?:-now|-online)?|application(?:-form)?|candidature|postuler|log-?in|sign-?in|sign-?up|"
+                       r"register|start(?:-application)?", re.I)
 
 
 def _same_posting_page(asked: str, landed: str) -> bool:
@@ -41,24 +42,34 @@ def _same_posting_page(asked: str, landed: str) -> bool:
     the same. On a site whose pages are told apart after the "#", it is that part that is compared. (Only the very
     same address counted: a posting whose address is rewritten was kept with no description, never scored, and
     visited again at every scan.)"""
-    from urllib.parse import urlsplit
+    def identity(query: str):
+        return [(k, v) for k, v in parse_qsl(query, keep_blank_values=True) if not _TRACKING.fullmatch(k)]
 
-    if asked.rstrip("/") == landed.rstrip("/"):
-        return True
     a, b = urlsplit(asked), urlsplit(landed)
-    if a.hostname != b.hostname or (a.query and a.query != b.query):
+    if (a.scheme, a.netloc.lower(), identity(a.query)) != (b.scheme, b.netloc.lower(), identity(b.query)):
         return False
 
     def within(part: str, whole: str) -> bool:
         # What may follow the address asked for is the posting's title: in the same part ("123-software-intern") or
         # as one more part ("123/software-intern"). Not a step of applying - a posting that sends on to its form
         # ("/jobs/123/apply") had the form's text kept as its description - and nothing deeper.
-        part = part.rstrip("/")
-        m = re.search(re.escape(part) + r"(?:[-_][^/]*)?(?:/([^/]*))?/?$", whole) if part.strip("/") else None
-        return m is not None and not any(_APPLYING.fullmatch(step) for step in whole[m.start() + len(part):].split("/"))
+        part, whole = part.rstrip("/"), whole.rstrip("/")
+        if part == whole:
+            return True
+        if not part:
+            return False
+        # Only a locale can precede the original route. Another tenant may reuse a posting number.
+        match = re.fullmatch(r"(?:/[a-zA-Z]{2}(?:-[a-zA-Z]{2})?)?" + re.escape(part) + r"(?:[-_/]([^/]+))?", whole)
+        if not match:
+            return False
+        title = unquote(match[1] or "").replace("_", "-")
+        return "/" not in title and not _APPLYING.fullmatch(title) and not _id_like(title)
 
     if "/" in a.fragment:      # (a hash route: the path is the site's one page)
-        return a.path.rstrip("/") == b.path.rstrip("/") and within(a.fragment, b.fragment)
+        path, _, query = a.fragment.partition("?")
+        target, _, changed = b.fragment.partition("?")
+        return (a.path.rstrip("/") == b.path.rstrip("/") and identity(query) == identity(changed)
+                and within(path, target))
     return within(a.path, b.path) and a.fragment == b.fragment
 
 
@@ -458,6 +469,18 @@ def _visit(page, url):
         httpx.Response(response.status, request=request).raise_for_status()
 
 
+def _measurement_request(url: str) -> bool:
+    """Only known telemetry endpoints. Unknown requests can carry listings, even off-site."""
+    target = urlsplit(url)
+    host, path = target.hostname or "", target.path.rstrip("/")
+    if host == "google-analytics.com" or host.endswith(".google-analytics.com"):
+        return path in ("/collect", "/g/collect", "/j/collect", "/analytics.js", "/ga.js")
+    if host == "www.googletagmanager.com":
+        return path in ("/gtm.js", "/gtag/js")
+    return ((host == "www.facebook.com" and path == "/tr")
+            or (host.endswith(".clarity.ms") and path == "/collect"))
+
+
 def scan(employer: dict[str, Any], keep: Callable[..., bool] = lambda *a: True) -> Iterator[dict[str, Any]]:
     from .careers_readers import public_page
     from .public import _text
@@ -492,7 +515,7 @@ def scan(employer: dict[str, Any], keep: Callable[..., bool] = lambda *a: True) 
                 if len(entries) >= MAX_LINKS:
                     employer["partial"] = True
                     break
-        if blocked:
+        if any(not _measurement_request(request) for request in blocked):
             # A page that could not load what it asked for may show "no jobs" or half a list: it is neither.
             empty = False
             employer["partial"] = True

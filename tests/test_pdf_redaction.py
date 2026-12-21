@@ -246,3 +246,59 @@ def test_session_column_and_unlocated_field_review(tmp_path):
         pdf.process(source, fields, info["version"], [region["id"]])
     assert pdf.process(source, fields, info["version"], [region["id"]],
                        confirmed_absent=["birthdate"]).startswith(b"%PDF")
+
+
+def test_resume_dates_are_separate_from_employment_and_projects(tmp_path):
+    path = tmp_path / "resume.pdf"
+    transcript(path)
+    writer = PdfWriter(path)
+    del writer.pages[1]
+    page = writer.pages[0]
+    stream = DecodedStreamObject()
+    stream.set_data(b"BT /F 9 Tf 10 165 Td (EDUCATION) Tj 0 -18 Td "
+                    b"(Example University | Expected May 2031   Sept 2027 - Present) Tj "
+                    b"0 -18 Td (WORK EXPERIENCE) Tj 0 -18 Td (University Lab Jan 2029 - Present) Tj "
+                    b"0 -18 Td (Projects) Tj 0 -18 Td (Sample May 2031 - Present) Tj ET")
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    writer.write(path)
+    fields = ["attendance_years", "graduation_date", "birthdate"]
+    info = pdf.process(path, fields)
+    assert info["missing"] == ["birthdate"]
+    hits = info["regions"]
+    assert sorted(h["field"] for h in hits) == ["attendance_years", "graduation_date"]
+    assert all(h["box"][1] > 140 and not h["review"] for h in hits)
+    assert pdf.process(path, fields, info["version"], [h["id"] for h in hits],
+                       confirmed_absent=["birthdate"]).startswith(b"%PDF")
+
+
+def test_resume_slot_preserves_manual_kind_and_not_an_extra_posting_item():
+    from autoapply import supplements as sup
+
+    label = "Upload your resume (please remove graduation dates)"
+    assert sup.requirement(label, "form")["kind"] == "resume"
+    legacy = {"kind": "other", "source": "form", "label": label}
+    assert sup.resume_request(legacy)
+    assert not sup.resume_request(dict(legacy, corrected=True))
+    assert not sup.posting_items(SimpleNamespace(docs_required="Resume"))
+
+def test_rechecking_selected_redacted_copy_never_marks_it_as_an_original(tmp_path):
+    import json
+    source = tmp_path / "sample.pdf"
+    transcript(source)
+    obj = desk(tmp_path)
+    obj.job_id = None
+    fields = ["graduation_date"]
+    info = json.loads(obj.inspect_pdf(source.name, fields, False, True, True))
+    obj.redact_pdf(source.name, info["version"], fields, [h["id"] for h in info["regions"]])
+    copy, = pdf.restored(tmp_path, {source.name: str(source)})
+    inspected = json.loads(obj.inspect_pdf(copy, fields, False, True, True))
+    assert inspected["verified_copy"] == copy and not obj.asked
+    assert not obj._pdf_requirement(copy).exists()
+    assert obj.check_attachment(copy)[copy]["masked_regions"]
+    with pytest.raises(ValueError, match="original"):
+        obj.inspect_pdf(copy, ["student_id"], False, True, True)
+    with pytest.raises(ValueError, match="original"):
+        obj.inspect_pdf(copy, fields, False, False, True)
+    source.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="changed"):
+        obj.inspect_pdf(copy, fields, False, True, True)

@@ -235,7 +235,7 @@ def test_three_kinds_of_stop(agent, monkeypatch):
     assert tasks.drain() == 1 and _state(agent.job)[0] == "draft_ready" and [c for c in _state(agent.job)[2] if c[0] != "config"] == []
 
 
-def test_the_same_place_three_times_is_brought_to_the_applicant(agent):
+def test_the_same_url_can_still_progress_after_three_runs(agent):
     from autoapply import tasks
     from autoapply.models import Task
 
@@ -244,13 +244,16 @@ def test_the_same_place_three_times_is_brought_to_the_applicant(agent):
     tasks.enqueue("apply", ref=f"job:{agent.job}", payload={"job_id": agent.job})
     for n in range(3):
         assert tasks.drain() == 1
+        if n == 2:
+            break
         with db.session() as s:
             for t in s.query(Task).filter_by(status="queued"):
                 t.due_at = None
     status, _, cards, _ = _state(agent.job)
-    assert status == "failed" and len(agent.seen) == 3 and [k for k, _ in cards] == ["failed"]
+    assert status != "failed" and len(agent.seen) == 3 and not cards
     with db.session() as s:
-        assert s.query(Task).filter_by(status="queued").count() == 0            # not a fourth time by itself
+        retry = s.query(Task).filter_by(status="queued").one()
+        assert retry.ref == f"job:{agent.job}" and retry.due_at is not None
 
 
 def _app(job_id):
@@ -965,22 +968,24 @@ def test_a_form_whose_press_got_no_answer_is_sent_again_and_the_applicant_is_ask
     assert _state(agent.job)[0] == "submitted"
 
 
-def test_a_form_pressed_several_times_without_an_answer_is_the_applicants_to_look_at(agent):
+def test_a_form_pressed_several_times_without_an_answer_stays_with_the_agent(agent):
     from autoapply import tasks
-    from autoapply.agent import work
-    from autoapply.models import UNKNOWN, Task
+    from autoapply.models import Task
 
     db.set_setting("submit.policy", "auto")
     pressed = {"outcome": "cannot", "journal": [{"kind": "sending", "button": "Submit application"}], "record": {"summary": "No answer."}}
-    agent.ends += [pressed] * (work.PRESSES + 1)
+    agent.ends += [pressed] * 5
     tasks.enqueue("apply", ref=f"job:{agent.job}", payload={"job_id": agent.job})
-    for _ in range(work.PRESSES + 1):
+    for _ in range(5):
         assert tasks.drain() == 1
         with db.session() as s:
             for t in s.query(Task).filter_by(status="queued", kind="apply"):
                 t.due_at = None
     status, _, cards, _ = _state(agent.job)
-    assert status == UNKNOWN and [k for k, _ in cards] == ["submit"]
+    assert status == "draft_ready" and not [k for k, _ in cards if k == "submit"]
+    with db.session() as s:
+        assert s.query(Task).filter_by(kind="apply", status="queued").count() == 1
+
 
 
 

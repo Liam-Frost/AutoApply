@@ -20,10 +20,12 @@ import base64
 import io
 import json as _json
 import logging
+import os
 import re
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -234,6 +236,8 @@ def _classify(err: Exception) -> tuple[bool, float]:
 
 def why_kind(why: str) -> str:
     """credit | limit | rate | login | connection: what kind of failure took a service out, for the words the applicant reads."""
+    if why in ("credit", "limit", "rate", "login", "connection"):
+        return why
     if re.search(r"credit|insufficient balance", why, re.I):
         return "credit"
     if re.search(r"usage limit|limit reached|额度|quota|欠费|billing", why, re.I):
@@ -243,9 +247,45 @@ def why_kind(why: str) -> str:
     return "login" if re.search(r"login|key|authenticat|拒绝", why, re.I) else "connection"
 
 
+_OUTAGES = "runtime.llm_outages"
+_last_outages = {}
+
+
+@contextmanager
+def _outages(*, write=False):
+    """Serialize notification claims across overlapping workers. Keep raw service errors in memory only."""
+    from sqlalchemy import text
+    from .models import Setting
+
+    global _last_outages
+    with _lock, db.session() as session:
+        if write:
+            session.execute(text("BEGIN IMMEDIATE"))
+        row = session.get(Setting, _OUTAGES)
+        shared = _json.loads(row.value) if row else {}
+        for key in _last_outages.keys() - shared.keys():
+            _down.pop(key, None)
+            _announced.discard(key)
+        for key, (until, reason, announced) in shared.items():
+            if key not in _down or shared[key] != _last_outages.get(key):
+                _down[key] = (until, reason)
+            if announced:
+                _announced.add(key)
+            else:
+                _announced.discard(key)
+        _last_outages = shared
+        yield
+        if write:
+            saved = {k: [until, why_kind(why), k in _announced] for k, (until, why) in _down.items()}
+            if shared != saved:
+                session.merge(Setting(key=_OUTAGES, value=_json.dumps(saved)))
+                session.commit()
+                _last_outages = saved
+
+
 def rest(provider: str, until: float, why: str) -> None:
     """Leave a service alone until ``until`` (epoch seconds): its allowance is known to be used up."""
-    with _lock:
+    with _outages(write=True):
         for e in chain():
             if e["provider"] == provider:
                 _down[_key(e)] = (max(until, _down.get(_key(e), (0.0, ""))[0]), why[:300])
@@ -267,7 +307,7 @@ def _rest_minutes(e: dict[str, str], err: Exception, minutes: float) -> float:
 
 
 def reset_failover() -> None:
-    with _lock:
+    with _outages(write=True):
         _down.clear()
         _announced.clear()
 
@@ -276,8 +316,10 @@ def failover_status() -> list[dict[str, Any]]:
     """The chain as the settings page shows it."""
     now_ = time.time()
     out = []
+    with _outages():
+        current = _down.copy()
     for i, e in enumerate(chain()):
-        until, why = _down.get(_key(e), (0.0, ""))
+        until, why = current.get(_key(e), (0.0, ""))
         main, small = _models_of(e)
         out.append({"provider": e["provider"], "name": label(e["provider"]), "role": "primary" if i == 0 else "backup", "model": main, "small_model": small,
                     "set_model": e["model"], "set_small_model": e["small_model"], "state": "cooling" if until > now_ else "ok",
@@ -289,7 +331,9 @@ def failover_status() -> list[dict[str, Any]]:
 def _announce(frm: dict[str, str], to: dict[str, str], why: str) -> None:
     """Tell the user once that the work moved to a backup."""
     k = _key(frm)
-    with _lock:
+    if k in _announced:
+        return
+    with _outages(write=True):
         if k in _announced:
             return
         _announced.add(k)
@@ -311,7 +355,8 @@ def _failover(call: Callable[[], Any]) -> Any:
     if len(entries) == 1:              # no backups: exactly the behaviour and the errors of before
         return call()
     now_ = time.time()
-    ready = [e for e in entries if _down.get(_key(e), (0.0, ""))[0] <= now_]
+    with _outages():
+        ready = [e for e in entries if _down.get(_key(e), (0.0, ""))[0] <= now_]
     order = ready + [e for e in entries if e not in ready]     # a resting service is still tried last: better than giving up
     failed: list[tuple[dict[str, str], LLMError]] = []
     for n, e in enumerate(order):
@@ -326,15 +371,16 @@ def _failover(call: Callable[[], Any]) -> Any:
             failed.append((e, err))
             if minutes:
                 minutes = _rest_minutes(e, err, minutes)
-                with _lock:
+                with _outages(write=True):
                     _down[_key(e)] = (time.time() + minutes * 60, str(err)[:300])
             continue
         finally:
             _tls.entry = None
-        with _lock:
-            if _key(e) in _down and _down[_key(e)][0] <= time.time():
-                _down.pop(_key(e), None)          # it works again
-                _announced.discard(_key(e))
+        if _key(e) in _down:
+            with _outages(write=True):
+                if _key(e) in _down and _down[_key(e)][0] <= time.time():
+                    _down.pop(_key(e), None)          # it works again
+                    _announced.discard(_key(e))
         if e is not entries[0]:
             why = next((str(x) for ent, x in failed if ent is entries[0]), "") or _down.get(_key(entries[0]), (0.0, ""))[1]
             _announce(entries[0], e, why)
@@ -381,6 +427,17 @@ def _oa(fn: Callable[[llm_openai.Client, str], Any], *, small: bool = False) -> 
         raise LLMError(str(e)) from e
 
 
+def _tool_bridge_url() -> str:
+    # Each worker holds its own tool registry. During a rolling restart the primary
+    # URL still points to the retiring worker, which cannot serve the new tokens.
+    port = os.environ.get("AUTOAPPLY_LISTENING_PORT")
+    host = os.environ.get("AUTOAPPLY_LISTENING_HOST")
+    if port and host in ("127.0.0.1", "localhost", "0.0.0.0", "::1", "::"):
+        local = "[::1]" if host in ("::1", "::") else "127.0.0.1"
+        return f"http://{local}:{port}"
+    return str(db.get_setting("app.base_url") or "http://127.0.0.1:8000")
+
+
 def _codex(prompt: Any, *, small: bool, system: str | None, schema: dict[str, Any] | None = None, tools: list[Any] | None = None,
            on_step: Callable[[dict[str, Any]], None] | None = None, budget: agentbudget.Budget | None = None) -> tuple[str, list[dict[str, Any]], str]:
     cfg, model = _other(small)
@@ -392,7 +449,7 @@ def _codex(prompt: Any, *, small: bool, system: str | None, schema: dict[str, An
     try:
         out, steps, used, stopped = llm_codex.run(prompt, system=system, model=model, schema=schema, tools=tools, on_step=on_step, budget=budget,
                                                   effort="" if small else str(cfg.get("effort") or ""),
-                                                  base_url=str(db.get_setting("app.base_url") or "http://127.0.0.1:8000"))
+                                                  base_url=_tool_bridge_url())
     except (llm_codex.Unavailable, llm_codex.Failed) as e:
         err = (LLMUnavailable if isinstance(e, llm_codex.Unavailable) else LLMError)(str(e))
         _failed(model, t0, err)       # the command line reports usage only with an answer: what a failed turn used is not known

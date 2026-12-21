@@ -563,6 +563,43 @@ def test_same_category_slot_and_fresh_evidence_before_send(agent, tmp_path):
         hands.upload("Certificate.pdf", selector="#cert")
         assert "Unverified" in desk.verify_attachment("Proof.pdf", "#bad")
         desk.verify_attachment("Proof.pdf", "#ok")
+        # a row that keeps an empty, hidden place for a message it may show is not a row with an error ...
+        page.locator("#second").evaluate("e => e.insertAdjacentHTML('beforeend', '<span role=alert hidden></span><span class=error></span>')")
+        # ... and one whose own box is not ticked lists the file without attaching it
+        page.locator("#second").evaluate("e => e.insertAdjacentHTML('afterbegin', '<input type=checkbox id=tick>')")
+        assert "not selected" in desk.verify_attachment("Certificate.pdf", "#second")
+        assert cert["id"] not in desk.supplement_evidence
+        page.locator("#tick").check()
+        desk.verify_attachment("Certificate.pdf", "#second")
+        assert desk._attachments_ready()
+        # the file's line inside the entry that is ticked: the box is the entry's, outside the line named
+        page.locator("#second").evaluate("""e => e.insertAdjacentHTML('afterend',
+            '<ul><li id=outer><input type=checkbox id=around><ul><li id=inner>Certificate Certificate.pdf</li></ul></li></ul>')""")
+        assert "not selected" in desk.verify_attachment("Certificate.pdf", "#inner")
+        page.locator("#around").check()
+        assert "Unverified" not in desk.verify_attachment("Certificate.pdf", "#inner")
+        # a failed upload shown as a sign with no words is an error the row shows
+        page.locator("#inner").evaluate("e => e.insertAdjacentHTML('beforeend', '<span role=alert id=sign style=\"display:inline-block\"><svg width=12 height=12></svg></span>')")
+        assert "Unverified" in desk.verify_attachment("Certificate.pdf", "#inner")
+        page.locator("#outer").evaluate("e => e.parentElement.remove()")
+        # The filename has its own ID but the box and errors belong to its containing row.
+        probe = run.Desk(tmp_path, hands, site="synthetic", mode="send", job_id=agent.job)
+        page.locator("#second").evaluate("""e => e.insertAdjacentHTML('afterend',
+            '<ul id=uploads><li><div><input type=checkbox id=choose><span data-document-id=b id=deep>Certificate Certificate.pdf</span></div>' +
+            '<div id=message></div></li><li><input type=checkbox><span role=alert>Other file failed</span></li></ul>')""")
+        assert "not selected" in probe.verify_attachment("Certificate.pdf", "#deep")
+        page.locator("#choose").check()
+        probe.verify_attachment("Proof.pdf", "#ok")
+        assert "Unverified" not in probe.verify_attachment("Certificate.pdf", "#deep")
+        assert probe._attachments_ready()
+        for error in ('<img class=error alt="Upload failed" width=20 height=20>',
+                      '<svg class=error width=12 height=12></svg>', '<span role=alert>Upload failed</span>'):
+            page.locator("#message").evaluate("(e, html) => e.innerHTML = html", error)
+            assert "Unverified" in probe.verify_attachment("Certificate.pdf", "#deep")
+            assert not probe._attachments_ready()
+        page.locator("#message").evaluate("e => e.style.visibility='hidden'")
+        assert "Unverified" not in probe.verify_attachment("Certificate.pdf", "#deep")
+        page.locator("#uploads").evaluate("e => e.remove()")
         desk.verify_attachment("Certificate.pdf", "#second")
         assert desk._attachments_ready()
         page.locator("#ok").evaluate("e => e.dataset.documentId='b'")
@@ -715,3 +752,97 @@ def test_open_shadow_roots_for_request_upload_and_readback(agent, tmp_path):
         assert "Unverified" in desk.verify_attachment("Proof.pdf", "#file", "#package")
         assert key not in desk.supplement_evidence
         chrome.close()
+
+def test_explicit_preparation_does_not_inherit_auto_submission(agent, tmp_path):
+    aid = start(agent, docs="Proof of enrollment", policy="auto")
+    item = api.get(aid)["items"][0]
+    choose(aid, tmp_path, item["id"])
+    api.apply(aid, command(aid, "continue"), prepare_only=True)
+    with db.session() as s:
+        task = s.query(Task).filter_by(kind="apply", status="queued").one()
+        assert task.payload["review_only"] and not task.payload.get("continuation")
+        assert not task.payload.get("approved_draft")
+
+def test_choose_application_redaction_and_recheck_on_resume(agent, tmp_path):
+    import json
+    from types import SimpleNamespace
+    from autoapply import material_versions, supplements
+    from autoapply.agent import work
+    from autoapply.agent.hands import Hands
+    from autoapply.agent.run import Desk
+    from autoapply.models import SupplementSheet
+    from test_pdf_redaction import transcript
+
+    aid = start(agent, "Work History")
+    source = tmp_path / "sample.pdf"
+    transcript(source)
+    with db.session() as s:
+        doc = Document(kind="resume_site", name=source.name, path=str(source), active=1, meta={})
+        s.add(doc)
+        s.flush()
+        material_versions.ensure(s, doc)
+        sheet = s.get(SupplementSheet, aid)
+        sheet.items = [supplements.requirement("Upload your resume", "form", kind="other")]
+    desk = Desk(work.folder_of(aid), Hands(SimpleNamespace(), files={source.name: str(source)}),
+                site="generic:example.test", mode="prepare", job_id=agent.job)
+    fields = ["graduation_date"]
+    info = json.loads(desk.inspect_pdf(source.name, fields, False, True, True))
+    desk.redact_pdf(source.name, info["version"], fields, [x["id"] for x in info["regions"]])
+    row = api.get(aid)["items"][0]
+    assert row["kind"] == "resume"
+    assert any(c["name"] == source.name and c["reason"] == "redaction_required" for c in row["candidates"])
+    copy, = [c for c in row["candidates"] if c["kind"] == "made" and not c["reason"]]
+    do(aid, "choose", item=row["id"], version_id=copy["version_id"])
+    desk.inspect_pdf(source.name, ["student_id"], False, True, True)
+    with pytest.raises(delivery_review.Conflict):
+        do(aid, "continue")
+
+
+def test_verified_dropdown_attachment_survives_close_and_restart(agent, tmp_path):
+    import hashlib
+    from playwright.sync_api import sync_playwright
+    from autoapply.agent import run
+    from autoapply.agent.hands import Hands
+
+    from autoapply import supplements
+    from autoapply.agent.brief import Applicant
+
+    aid = start(agent, "Reference letter")
+    source = tmp_path / "proof.pdf"
+    _pdf(source)
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    name = f"Redacted-{digest[:16]}.pdf"
+    item = api.get(aid)["items"][0]
+    chosen = api.apply(aid, command(aid, "choose", item=item["id"]), (name, source.read_bytes(), False))
+    applicant = Applicant()
+    with db.session() as s:
+        supplements.supply(s, s.get(Application, aid), chosen["items"], applicant, {})
+    path = applicant.files[name]
+
+    def session(page):
+        hands = Hands(page, files=applicant.files)
+        hands.package_id = None
+        hands.supplement_targets = applicant.supplement_targets
+        return run.Desk(tmp_path, hands, site="synthetic", mode="send", job_id=agent.job)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        page = browser.new_page(offline=True)
+        page.set_content(f"""<form><input id="choice" role="combobox" aria-controls="list"
+            aria-expanded="true" value="{name}"></form><div id="list" role="listbox">
+            <button id="option" role="option" aria-selected="true">{name}</button></div>""")
+        desk = session(page)
+        assert "Unverified" in desk.verify_attachment(name, "#option")
+        desk.hands.uploaded[name] = str(path)
+        assert "Recorded" in desk.verify_attachment(name, "#option")
+        desk = session(page)
+        assert "Recorded" in desk.verify_attachment(name, "#option")
+        page.evaluate("""() => {
+            document.querySelector('#list').remove();
+            document.querySelector('#choice').setAttribute('aria-expanded','false');
+        }""")
+        assert desk._attachments_ready()
+        assert desk._attachments_ready()
+        page.locator("#choice").fill("another.pdf")
+        assert not desk._attachments_ready()
+        browser.close()

@@ -43,7 +43,7 @@ def take(ctx):
         return True
 
 
-def test_network_limits_and_restart(scenario):
+def test_network_retries_survive_restart(scenario):
     ctx, clock = scenario
     for seconds in (900, 3600):
         assert r.remember("network")
@@ -57,10 +57,11 @@ def test_network_limits_and_restart(scenario):
         clock[0] = due
         assert take(ctx)
     r.remember("network")
-    assert state()["phase"] == "paused"
+    assert state()["phase"] == "network"
+    assert state()["due"] == (clock[0] + timedelta(hours=1)).isoformat()
 
 
-def test_timeout_recheck_once_and_pinned(scenario):
+def test_timeout_before_submission_can_resume_verification(scenario):
     ctx, clock = scenario
     assert r.handoff(False, False)
     ctx.update(handoff="timeout")
@@ -69,9 +70,11 @@ def test_timeout_recheck_once_and_pinned(scenario):
     clock[0] += timedelta(hours=1)
     assert take(ctx)
     assert ctx["check"]
-    assert not r.handoff(False, False)
-    assert r.finish()["status"] == "blocked"
-    assert not state()["can_continue"]
+    assert r.handoff(False, False)
+    ctx.update(handoff="timeout", prior=True, exposed=True)
+    assert r.finish()["status"] == "cooldown"
+    clock[0] += timedelta(hours=1)
+    assert take(ctx)
 
 
 def test_disabled_driver_never_falls_back(scenario):
@@ -107,6 +110,14 @@ def test_deadline(scenario):
     with db.session() as s:
         s.get(Application, ctx["app_id"]).job.deadline = (clock[0] + timedelta(minutes=80)).isoformat()
     r.remember("cooldown", 3600)
+    clock[0] += timedelta(minutes=60)
+    assert take(ctx)
+    ctx.update(network=True, retry_after=1200)
+    assert r.finish()["status"] == "deadline"
+    with db.session() as s:
+        job = s.get(Application, ctx["app_id"]).job
+        assert r.unsafe(job, clock[0] + timedelta(minutes=20))
+        assert not r.unsafe(job, clock[0] + timedelta(minutes=19))
     assert state()["phase"] == "deadline"
     assert state()["due"] is None
 
@@ -117,7 +128,7 @@ def rejection():
 
 
 @pytest.mark.parametrize("risk", ["prior", "exposed", "missing", "mixed", "partial"])
-def test_uncertain_never_replays(scenario, risk):
+def test_verification_evidence_distinguishes_rejection_from_uncertainty(scenario, risk):
     ctx, _ = scenario
     writes = [rejection()]
     if risk == "mixed":
@@ -126,6 +137,10 @@ def test_uncertain_never_replays(scenario, risk):
         writes[0].pop("error_code")
     ctx.update(intent=True, diagnostic=dict(click_seen=True, writes=writes))
     ctx[risk] = True
+    if risk == "prior":
+        assert r.finish()["status"] == "rejected"
+        assert state()["due"] is not None
+        return
     assert r.finish()["status"] == "unknown"
     assert not r.action(ctx["app_id"], state()["generation"], "continue")
     with db.session() as s:
@@ -149,6 +164,9 @@ def test_complete_rejection_is_tried_again_after_the_cool_down(scenario):
     with db.session() as s:
         assert not s.get(Draft, ctx["snapshot"]["draft"]).schema["submission_authorization"]["pressed"]
         assert s.query(Task).filter_by(kind="mail", ref=f"confirm:{ctx['app_id']}").count() == 1
+        retry = s.query(Task).filter_by(kind="apply", status="queued").one()
+        with tasks.request_context(retry):
+            assert not tasks.asked_now()
     assert take(ctx)
     approval.reserve(token, {})
     with pytest.raises(ValueError):
@@ -330,9 +348,9 @@ def test_verification_wait_credits_budget_on_both_sides_of_click(app_env, tmp_pa
 @pytest.mark.parametrize("path,visible,status,body,expected", [
     ("/api/jobs/123/apply", False, 200, "{}", "awaiting_receipt"),
     ("/api/jobs/123/apply", True, 200, "{}", "visible_challenge"),
-    ("/api/jobs/123/apply", False, 401, "{}", "stalled_challenge"),
-    ("/api/jobs/123/apply", False, 200, '{"error":"verification failed"}', "stalled_challenge"),
-    ("/api/application/save", False, 200, "{}", "stalled_challenge"),
+    ("/api/jobs/123/apply", False, 401, "{}", "inspect_page"),
+    ("/api/jobs/123/apply", False, 200, '{"error":"verification failed"}', "inspect_page"),
+    ("/api/application/save", False, 200, "{}", "inspect_page"),
 ])
 def test_background_challenge_after_application_response(scenario, monkeypatch, path, visible, status, body, expected):
     from autoapply.agent import submission, verification
@@ -368,8 +386,10 @@ def test_background_challenge_after_application_response(scenario, monkeypatch, 
             assert s.get(Application, ctx["app_id"]).status == UNKNOWN
             assert s.query(Task).filter_by(kind="mail", ref=f"confirm:{ctx['app_id']}").count() == 1
             assert not s.query(Task).filter_by(kind="apply", status="queued").count()
-    else:
+    elif visible:
         assert len(calls) == 1 and calls[0]["pressed"]
+    else:
+        assert not calls
 
 
 def test_real_handoff_timeout(scenario, monkeypatch):
@@ -423,9 +443,9 @@ def test_direct_native_control_without_card_click(scenario, monkeypatch, already
     context = SimpleNamespace(_native_handoff=True, _native_shown=already_shown,
                               browser=SimpleNamespace(_process=SimpleNamespace(pid=123)))
     page = SimpleNamespace(context=context, is_closed=lambda: False, wait_for_timeout=give_back)
-    assert verification.handoff(page, Writer().write, pressed=False, seconds=5) == "check_result"
-    assert events == ["waiting", "native_control", "check_result"]
-    assert r.finish()["status"] == "unknown"
+    assert verification.handoff(page, Writer().write, pressed=False, seconds=5) == "recheck"
+    assert events == ["waiting", "native_control", "recheck"]
+    assert r.finish() is None and not ctx.get("exposed")
     with db.session() as s:
         assert not s.query(Task).filter_by(kind="apply", status="queued").count()
 
@@ -665,7 +685,7 @@ def test_card_and_detail_share_recovery(scenario):
     from autoapply.api.main import list_todos, get_application, recovery_action
     from fastapi import HTTPException
     ctx, _ = scenario
-    r.remember("network")
+    r.remember("cooldown", 3600)
     card = next(t for t in list_todos() if t.get("recovery"))
     data = get_application(ctx["app_id"])["recovery"]
     assert data == card["recovery"]
@@ -832,3 +852,262 @@ def test_a_receipt_naming_a_longer_number_does_not_settle(scenario):
         ties_to_posting="The list shows Job Req R-00001234567 with status Application Received")})
     work.settle(ctx["app_id"], jid, "", "", "send", result, work.folder_of(ctx["app_id"]))
     assert state()["phase"] == "unknown"
+
+def isolated_verification_page(test):
+    # UI tests keep a Playwright loop on the main thread. Preserve the recovery context in the worker.
+    from contextvars import copy_context
+    from functools import wraps
+
+    @wraps(test)
+    def run(*args, **kwargs):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(copy_context().run, test, *args, **kwargs).result()
+    return run
+
+
+@isolated_verification_page
+def test_restriction_in_verification_frame_is_not_a_human_task(scenario):
+    from playwright.sync_api import sync_playwright
+    from autoapply.agent import verification
+
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_content('<iframe title="captcha" sandbox="allow-scripts" srcdoc="Verify you are human"></iframe>')
+        assert verification.probe(page)[0] is True
+        page.frames[1].evaluate("document.body.textContent='Access is temporarily restricted'")
+        assert verification.probe(page) == verification.RESTRICTED
+        page.set_content("<h1>Access is temporarily restricted</h1>")
+        assert verification.probe(page) == verification.RESTRICTED
+        page.set_content('<p>Enter the verification code to confirm you are human</p><input autocomplete="one-time-code">')
+        assert verification.probe(page) == (False, True, False)
+        browser.close()
+
+    ctx, _ = scenario
+    ctx.update(handoff="restricted", exposed=True, prior=True)
+    assert r.finish()["status"] == "cooldown"
+    assert state()["due"] is not None
+
+@isolated_verification_page
+def test_completed_widget_returns_original_login_to_agent(scenario, monkeypatch):
+    from playwright.sync_api import sync_playwright
+    from autoapply import remote
+    from autoapply.agent import verification, work
+    ctx, _ = scenario
+    events = []
+
+    class Writer:
+        folder = work.folder_of(ctx["app_id"])
+
+        def write(self, kind, **event):
+            events.append(event["state"])
+
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_content("""<form><input type=email><div class="h-captcha"><iframe title="hCaptcha"></iframe>
+            <textarea hidden name="h-captcha-response"></textarea></div><button>Continue</button></form>""")
+        assert verification.probe(page)[0]
+        page.context._native_handoff = page.context._native_shown = True
+        monkeypatch.setattr(remote, "announce", lambda w: page.evaluate("document.querySelector('textarea').value='synthetic'"))
+        assert verification.handoff(page, Writer().write, pressed=False, seconds=6) == "recheck"
+        assert events == ["waiting", "native_control", "recheck"]
+        assert r.finish() is None
+        assert not verification.probe(page)[0] and not page._verification_private
+        page.evaluate("document.querySelector('textarea').value=''")
+        assert verification.probe(page)[0]
+        browser.close()
+
+
+def test_maintenance_after_verification_resumes_without_contact_or_failed_card(scenario, tmp_path):
+    from types import SimpleNamespace
+    from autoapply.agent import run
+    from autoapply.agent.hands import Hands
+    from autoapply.models import Todo
+
+    ctx, clock = scenario
+    with db.session() as s:
+        app = s.get(Application, ctx["app_id"])
+        task = Task(kind="apply", ref=f"job:{app.job_id}", status="running",
+                    payload={"job_id": app.job_id, "input_id": 23, "consent_ids": {"web": 55}})
+        s.add(task)
+        s.flush()
+        ctx.update(pinned=True, check=True, task=task.id)
+    page = SimpleNamespace(evaluate=lambda *_: "Sorry, we are currently undergoing maintenance. Please wait...")
+    desk = run.Desk(tmp_path, Hands(page), site="icims:example", mode="send")
+    assert "resume automatically" in desk.change_browser("Try another browser")
+    assert not desk.other_browser and not desk.send_blocked
+    assert r.finish()["status"] == "network"
+    assert state()["due"] == (clock[0] + timedelta(minutes=15)).isoformat()
+    assert state()["message"] == r.T("server.recovery.maintenance")
+    with db.session() as s:
+        assert not s.query(Todo).filter_by(ref=f"recovery:{ctx['app_id']}", status="open").count()
+        retry = s.query(Task).filter_by(kind="apply", status="queued").one()
+        assert retry.payload["input_id"] == 23 and retry.payload["consent_ids"] == {"web": 55}
+    db.reset_engine()
+    clock[0] += timedelta(minutes=15)
+    app_id = ctx["app_id"]
+    ctx.clear()
+    ctx["app_id"] = app_id
+    assert take(ctx)
+    assert not r.navigation(ctx, SimpleNamespace(status=200), SimpleNamespace(evaluate=lambda *_: "Apply now"))
+    assert r.finish() is None
+    assert r.remember("idle")
+    assert state() is None
+
+
+def test_scheduled_outage_respects_retry_after_and_explicit_pause(scenario):
+    from autoapply.models import Todo
+    from types import SimpleNamespace
+
+    ctx, clock = scenario
+    ctx.update(check=True, pinned=True)
+    assert r.navigation(ctx, SimpleNamespace(status=503, headers={"Retry-After": "7200"}),
+                        SimpleNamespace(evaluate=lambda *_: "Service unavailable"))
+    assert r.finish()["status"] == "network"
+    assert not ctx.get("alert")
+    with db.session() as s:
+        assert s.get(r.Application, ctx["app_id"]).status == "recon"
+        assert not s.query(Todo).filter_by(ref=f"recovery:{ctx['app_id']}", status="open").count()
+        tid = s.query(Task).filter_by(kind="apply", status="queued").one().id
+    tasks.first(tid)
+    assert state()["due"] == (clock[0] + timedelta(hours=2)).isoformat()
+    assert not take(ctx)
+    assert r.action(ctx["app_id"], state()["generation"], "pause")
+    clock[0] += timedelta(hours=3)
+    assert state()["phase"] == "paused"
+    assert state()["due"] is None
+
+
+def test_previous_handoff_allows_an_ordinary_browser_change(scenario, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from autoapply import browser
+    from autoapply.agent import run
+    from autoapply.agent.hands import Hands
+
+    ctx, _ = scenario
+    ctx.update(pinned=True, check=True)
+    monkeypatch.setattr(browser, "in_use", lambda: ("nodriver", None))
+    desk = run.Desk(tmp_path, Hands(SimpleNamespace(evaluate=lambda *_: "")), site="generic:example.test", mode="auto")
+    assert "ends here" in desk.change_browser("The form does not render correctly")
+    assert desk.other_browser == "playwright" and not ctx["pinned"]
+    assert not ctx.get("handoff")
+
+
+@isolated_verification_page
+def test_maintenance_page_excludes_working_forms_and_job_descriptions(app_env):
+    from autoapply import browser
+    from autoapply.agent import verification
+
+    with browser.open_page(None, backend="playwright") as page:
+        page.set_content("<h1>Sorry, we are currently undergoing maintenance. Please wait...</h1>")
+        assert verification.maintenance_page(page)
+        page.set_content("<h1>Maintenance engineer</h1><p>Support systems during scheduled maintenance.</p>")
+        assert not verification.maintenance_page(page)
+        page.set_content("<p>The site is under maintenance</p><input type=email>")
+        assert not verification.maintenance_page(page)
+
+
+def test_legacy_blocked_can_resume_without_changing_delivery_mode(scenario):
+    ctx, _ = scenario
+    assert r.remember("blocked")
+    assert state()["can_continue"]
+    assert r.action(ctx["app_id"], state()["generation"], "continue")
+    assert take(ctx)
+
+@pytest.mark.parametrize("both_down", [False, True])
+def test_pinned_startup_failure_needs_no_user_action(scenario, monkeypatch, both_down):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from autoapply import browser, browser_policy
+    from autoapply.agent import work, run
+    from autoapply.models import Todo
+    ctx, clock = scenario
+    ctx["pinned"] = True
+    assert r.remember("network")
+    clock[0] += timedelta(minutes=15)
+    with db.session() as s:
+        jid = s.get(Application, ctx["app_id"]).job_id
+        task = s.query(Task).filter_by(kind="apply", status="queued").one()
+        task.status = "running"
+        tid = task.id
+    calls = []
+
+    @contextmanager
+    def opened(site, **options):
+        calls.append((browser_policy.select(site).backend, options["native_profile_only"]))
+        if len(calls) == 1 or both_down:
+            raise RuntimeError("mock startup failure")
+        yield SimpleNamespace(context=object())
+
+    monkeypatch.setattr(browser, "open_page", opened)
+    monkeypatch.setattr(run, "apply", lambda *args, **kwargs: run.Result(stopped="timeout"))
+    monkeypatch.setattr(work, "_after", lambda *args: {"status": "tested"})
+    result = work.work(jid, task_id=tid)
+    assert calls == [("nodriver", True), ("playwright", True)]
+    assert result["status"] == ("network" if both_down else "tested")
+    if both_down:
+        assert state()["due"]
+        with db.session() as s:
+            assert not s.query(Todo).filter_by(ref=f"recovery:{ctx['app_id']}", status="open").count()
+
+
+def test_retry_keeps_review_scope_without_inheriting_headless_window(scenario):
+    ctx, _ = scenario
+    with db.session() as s:
+        app = s.get(Application, ctx["app_id"])
+        task = Task(kind="apply", ref=f"job:{app.job_id}", status="running",
+                    payload={"background_only": True, "instructions": "review"})
+        s.add(task)
+        s.flush()
+        ctx["task"] = task.id
+    assert r.remember("network")
+    with db.session() as s:
+        retry = s.query(Task).filter_by(kind="apply", status="queued").one()
+        assert retry.payload["instructions"] == "review"
+        assert "background_only" not in retry.payload
+
+
+def test_nodriver_restricted_frame(app_env):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+    from autoapply import browser, nodriver_backend
+    from autoapply.agent import verification
+
+    chrome = browser.find_chrome()
+    if not chrome:
+        pytest.skip("Chrome unavailable")
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = (f'<iframe title="captcha" src="http://localhost:{self.server.server_port}/challenge"></iframe>'
+                    if self.path == "/" else "Access is temporarily restricted")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with nodriver_backend.open_page(None, headless=True, executable=chrome, args=["--site-per-process"]) as page:
+                page.goto(f"http://127.0.0.1:{server.server_port}/")
+                page.wait_for_timeout(500)
+                assert verification.probe(page) == verification.RESTRICTED
+                page.evaluate("() => document.querySelector('iframe').remove()")
+                assert verification.probe(page) != verification.RESTRICTED
+        finally:
+            server.shutdown()
+
+
+@pytest.mark.parametrize("status", [429, 502, 503, 504])
+def test_transient_http_retry_starts_soon_and_backs_off(scenario, status):
+    from types import SimpleNamespace
+
+    ctx, clock = scenario
+    for seconds in (60, 120, 240):
+        assert r.navigation(ctx, SimpleNamespace(status=status, headers={}), SimpleNamespace(evaluate=lambda *_: ""))
+        assert r.finish()["status"] == "network"
+        clock[0] += timedelta(seconds=seconds)
+        assert state()["due"] == clock[0].isoformat()
+        assert take(ctx)
