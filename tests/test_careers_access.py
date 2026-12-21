@@ -913,6 +913,10 @@ def test_what_was_read_before_only_https_and_exact_addresses_is_still_read(monke
     assert not same("https://example.test/jobs/123", "https://example.test/jobs")          # sent back to the list
     assert not same("https://example.test/jobs/123", "https://another.test/jobs/123")
     assert not same("https://example.test/jobs?id=123", "https://example.test/jobs?id=456")
+    assert not same("https://example.test/jobs/12", "https://example.test/jobs/123")       # another posting
+    assert same("https://example.test/#/jobs/123", "https://example.test/#/jobs/123")     # a site of one page
+    assert same("https://example.test/careers#/jobs/123", "https://example.test/careers#/jobs/123-intern")
+    assert not same("https://example.test/careers#/jobs/123", "https://example.test/careers#/jobs")
 
     def serve(req):
         if req.url.host == "example.test":

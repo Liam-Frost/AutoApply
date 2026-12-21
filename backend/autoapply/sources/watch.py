@@ -33,13 +33,25 @@ SYSTEM = ("You are given the links found on an employer's careers page. Pick the
 def _same_posting_page(asked: str, landed: str) -> bool:
     """The page that opened is the posting's own: the address asked for, or that address with more to it - the
     title added after the number ("/jobs/123" -> "/jobs/123-software-intern"), a language put before the path. Not
-    another page of the site (the list a closed posting sends back to). (Only the very same address counted: a posting
-    whose address is rewritten was kept with no description, never scored, and visited again at every scan.)"""
+    another page of the site (the list a closed posting sends back to), and not another posting whose number begins
+    the same. On a site whose pages are told apart after the "#", it is that part that is compared. (Only the very
+    same address counted: a posting whose address is rewritten was kept with no description, never scored, and
+    visited again at every scan.)"""
     from urllib.parse import urlsplit
 
+    if asked.rstrip("/") == landed.rstrip("/"):
+        return True
     a, b = urlsplit(asked), urlsplit(landed)
-    path = a.path.rstrip("/")
-    return a.hostname == b.hostname and bool(path) and path in b.path and (not a.query or a.query == b.query)
+    if a.hostname != b.hostname or (a.query and a.query != b.query):
+        return False
+
+    def within(part: str, whole: str) -> bool:
+        part = part.rstrip("/")
+        return bool(part.strip("/")) and re.search(re.escape(part) + r"(?![A-Za-z0-9])", whole) is not None
+
+    if "/" in a.fragment:      # (a hash route: the path is the site's one page)
+        return a.path.rstrip("/") == b.path.rstrip("/") and within(a.fragment, b.fragment)
+    return within(a.path, b.path) and a.fragment == b.fragment
 
 
 def _sid(url: str) -> str:
