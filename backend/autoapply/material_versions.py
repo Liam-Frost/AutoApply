@@ -241,6 +241,9 @@ def update(s, doc: Document, body: dict) -> None:
         raise HTTPException(422, "invalid_entry")
     if state == "active" and old.state != state and not valid(s, v.id):
         raise HTTPException(409, "document_changed")
+    if "default" in body and (doc.meta or {}).get("default_by"):
+        # (whoever sets or takes the default here chose it: it is no longer the mark the newest upload carries)
+        doc.meta = {k: v for k, v in doc.meta.items() if k != "default_by"}
     if old.state != state or opts != old.allowed_for_json or [role] != old.roles_json or "kind" in body:
         s.add(MaterialPermission(material_version_id=v.id, revision=old.revision + 1, state=state,
                                  roles_json=[role], allowed_for_json=opts))

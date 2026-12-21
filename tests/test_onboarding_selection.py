@@ -249,3 +249,9 @@ def test_a_pdf_is_sent_before_the_word_file_and_a_new_upload_is_the_one_used(app
         ids.append(r.json()["id"])
     rows = {d["id"]: d for d in c.get("/api/documents").json()}
     assert rows[ids[1]]["default"] is True and not rows[ids[0]].get("default") and rows[ids[0]]["active"]
+    # a default they chose themselves is not taken by the next upload
+    chosen = rows[ids[0]]
+    assert c.patch(f"/api/documents/{ids[0]}", json={"default": True, "expected_revision": chosen["revision"], "request_id": "choose"}).status_code == 200
+    r = c.post("/api/documents", data={"kind": "transcript", "profile_init": "off"}, files={"file": ("cv-2027.txt", b"courses and grades 2027", "text/plain")})
+    rows = {d["id"]: d for d in c.get("/api/documents").json()}
+    assert rows[ids[0]]["default"] is True and not rows[r.json()["id"]].get("default")

@@ -3130,7 +3130,7 @@ def upload_document(kind: str = Form(...), file: UploadFile = File(...), profile
                 material_versions.check(s, d, expected_revision)
                 if d.job_id or d.kind != kind:
                     raise HTTPException(409, "document_kind_changed")
-                d.name, d.path, d.active, d.meta = name, str(dest), 1, {}
+                d.name, d.path, d.active, d.meta = name, str(dest), 1, {k: v for k, v in (d.meta or {}).items() if k == "default_by"}
             else:
                 d = Document(kind=kind, name=name, path=str(dest))
                 s.add(d)
@@ -3143,10 +3143,14 @@ def upload_document(kind: str = Form(...), file: UploadFile = File(...), profile
                 # it becomes the kind's default, and the one before stays in the library, no longer the default.
                 # (It used to switch the old one off. With several kept, the choice went by the words a posting
                 # shares with each - and an older résumé that shared more was sent in place of the new one.)
-                for other in s.query(Document).filter(Document.kind == kind, Document.id != d.id, Document.job_id.is_(None)):
-                    if material_versions.describe(s, other).get("default"):
+                # Not over a default the applicant chose themselves: that one stays until they choose another.
+                held = [o for o in s.query(Document).filter(Document.kind == kind, Document.id != d.id, Document.job_id.is_(None))
+                        if material_versions.describe(s, o).get("default")]
+                if all((o.meta or {}).get("default_by") == "upload" for o in held):
+                    for other in held:
                         material_versions.update(s, other, {"default": False})
-                material_versions.update(s, d, {"default": True})
+                    material_versions.update(s, d, {"default": True})
+                    d.meta = {**(d.meta or {}), "default_by": "upload"}      # (after update: a default set there is a chosen one)
             out = {"id": d.id, "name": name, **material_versions.describe(s, d)}
     except Exception:
         dest.unlink(missing_ok=True)
