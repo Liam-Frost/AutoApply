@@ -1059,3 +1059,21 @@ def test_the_mail_forwarded_or_answered_is_read_with_the_sender_s_words_and_is_n
     assert signal["evidence"] == ""      # (a refusal inside the forwarded mail is not this sender's decision)
     mail.triage(SUBJECT, "staff@example.invalid", "Thank you for applying.", AT)
     assert "Below the message" not in got["text"]
+
+
+def test_an_invitation_read_back_from_before_the_applicant_closed_it_does_not_open_it_again(app_env):
+    """Refused by mail, invited after all, then closed by the applicant: the invitation, read back later, is older
+    than their word. (Only the refusal mail's time was looked at: it opened the application again.)"""
+    with db.session() as s:
+        app = record(s, "rejected")
+        s.add(stored(app, mid="refusal", disposition="applied"))                       # the refusal mail, at AT
+        s.add(ApplicationEvent(application_id=app.id, old="submitted", new="rejected", source="mail", at=AT + timedelta(days=30)))
+        s.flush()
+        invited = AT + timedelta(days=3)
+        # (a refusal recorded from a mail counts as the mail's time, not as the day the mail was read)
+        assert mail.reopen_after_rejection(s, app, "interview", invited) is True
+        app.status = "rejected"
+        s.add(ApplicationEvent(application_id=app.id, old="interview", new="rejected", source="user", at=AT + timedelta(days=9)))
+        s.flush()
+        assert mail.reopen_after_rejection(s, app, "interview", invited) is False
+        assert mail.reopen_after_rejection(s, app, "interview", AT + timedelta(days=12)) is True
