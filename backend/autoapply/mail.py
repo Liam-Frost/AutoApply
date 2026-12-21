@@ -677,6 +677,14 @@ def _sent_line(received: datetime | None) -> str:
 
 def triage(subject: str, sender: str, body: str, received: datetime | None = None) -> dict[str, Any]:
     numbered = "\n".join(f"[{i}] {line}" for i, line in enumerate(mail_recruitment.sentences(subject, body), 1))
+    # The forwarded or answered mail below the sender's words is read with them, apart and without numbers: it is
+    # what "please see below" and "confirmed" are about - the kind of mail and its date come from there - and it is
+    # not the sender's to be cited as their decision. (Only the numbered sentences were sent: a recruiter forwarding
+    # the manager's invitation reached the model as one line, and the interview was filed as "other", with no date.)
+    below = mail_recruitment.earlier(body)
+    if below:
+        numbered += ("\n\nBelow the message, the mail it forwards or answers (context for what the sender's words are about: "
+                     "the kind of mail, names, dates, links. Not sentences to cite):\n" + below[:4000])
     return llm.json(
         f"From: {sender}\nSubject: {subject}\n{_sent_line(received)}\n\n{numbered}",
         TRIAGE_SCHEMA, small=True, max_tokens=2400, system=prompts.get("mail_triage"),     # (the facts are part of the answer)

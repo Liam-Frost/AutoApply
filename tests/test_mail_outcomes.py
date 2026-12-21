@@ -1019,3 +1019,43 @@ def test_undoing_an_automatic_rejection_restores_what_closing_it_stopped(app_env
         todo = s.get(Todo, todo_id)
         assert todo.status == "open" and not (todo.payload or {}).get("recruitment_inactive")
         assert s.get(Task, task_id).status == "queued" and s.get(PrepSession, prep_id).research["state"] == "queued"
+
+
+@pytest.mark.parametrize("others", [0, 1])
+def test_a_decision_that_names_no_posting_closes_the_only_application_it_can_be_about(app_env, monkeypatch, others):
+    """"We will not proceed with your application", with the employer's name and no title - most refusals. With one
+    application at the employer it is that one's (it stayed "submitted" and nobody was told); with two, the applicant
+    says which."""
+    with db.session() as s:
+        app_id = record(s).id
+        for i in range(others):
+            record(s, title="Field Operations Planner", ref=f"other{i}")
+    message = mailbox.Message("plain", "staff@example.invalid", "Your application to " + COMPANY, "Thank you for your interest in "
+                              + COMPANY + ". " + "After review we will not be proceeding with your application.", AT)
+    monkeypatch.setattr(mailbox, "fetch", lambda *a, **kw: [message])
+    monkeypatch.setattr(mail, "triage", lambda *a, **kw: fields(job_title=""))
+    sent = []
+    monkeypatch.setattr(notify, "send", lambda *a, **kw: sent.append(a))
+    mail.track()
+    with db.session() as s:
+        assert s.get(Application, app_id).status == ("submitted" if others else "rejected")
+    assert len(sent) == 1      # (told of the decision - or, with two, asked which application it is about)
+
+
+def test_the_mail_forwarded_or_answered_is_read_with_the_sender_s_words_and_is_not_theirs_to_cite(monkeypatch, app_env):
+    """A recruiter forwarding the manager's invitation ("please see below") reached the model as that one line, and
+    the interview was filed as "other" with no date. What stands below is read as context; a decision is still only
+    one the sender wrote themselves."""
+    got = {}
+    monkeypatch.setattr(mail.llm, "json", lambda prompt, schema, **kw: got.update(text=prompt) or fields(category="other"))
+    body = ("Please see the details below and confirm.\n\n---------- Forwarded message ---------\n"
+            "From: Dana <dana@example.invalid>\n> Your interview is on 12 May at 10:00.\n> " + REJECTION)
+    mail.triage("Fwd: Interview", "staff@example.invalid", body, AT)
+    numbered, _, below = got["text"].partition("Below the message")
+    assert "[1] Please see the details below and confirm." in numbered and "[2]" not in numbered
+    assert "Your interview is on 12 May at 10:00." in below and "> " not in below
+    assert mail_recruitment.sentences("Fwd: Interview", body) == ["Please see the details below and confirm."]
+    signal = mail_recruitment.extract(fields(recruitment={"kind": "outcome", "evidence": REJECTION}), "Fwd: Interview", body, [])
+    assert signal["evidence"] == ""      # (a refusal inside the forwarded mail is not this sender's decision)
+    mail.triage(SUBJECT, "staff@example.invalid", "Thank you for applying.", AT)
+    assert "Below the message" not in got["text"]
