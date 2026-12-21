@@ -389,7 +389,8 @@ def test_a_question_card_from_before_cards_named_their_record_is_still_answered(
     from autoapply import actions
     from autoapply.models import Draft, Todo
 
-    job, app, did = _posting("needs_input", questions=[("Are you legally entitled to work in Canada?", ["Yes", "No"], "Yes")])
+    job, app, did = _posting("needs_input", questions=[("Are you legally entitled to work in Canada?", ["Yes", "No"], "Yes"),
+                                                       ("Do you need sponsorship?", ["Yes", "No"], "No")])
     with db.session() as s:
         from autoapply import delivery_review
         delivery_review.current(s, s.get(Draft, did))      # (the record the upgrade gives every draft)
@@ -401,3 +402,8 @@ def test_a_question_card_from_before_cards_named_their_record_is_still_answered(
     actions.run(f"t:{tid}:opt:1")
     with db.session() as s:
         assert {a["id"]: a["value"] for a in s.get(Draft, did).answers}["o0"] == "No"
+    # the same button pressed again (the card sent again, its copy elsewhere) is not an answer to the next question
+    with pytest.raises(actions.Done):
+        actions.run(f"t:{tid}:opt:1")
+    with db.session() as s:
+        assert not {a["id"]: a.get("value") for a in s.get(Draft, did).answers}.get("o1")

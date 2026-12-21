@@ -257,7 +257,11 @@ def answer(draft_id: int, text: str, *, option: int | None = None, suggested: bo
         if p.get("draft_id") != draft_id or not draft:
             raise Done(_t(T("server.actions.thisRecordIsNo")))
         if not seen.get("manifest_id") and (current := review.latest(s, draft)) is not None:
-            seen = {**seen, **review.reference(current)}      # a card from before cards named their record: the record as it is
+            # A card from before cards named their record asks about the record as it is - and names it from here
+            # on, as a card made now does: its buttons are that question's, and a second press of one (the card
+            # sent again, its copy on another channel) is not an answer to the next question.
+            todo.payload = p = {**p, **review.reference(current)}
+            seen = p
         try:
             review.check(review.latest(s, draft), seen)
         except review.Conflict as e:
