@@ -12,7 +12,7 @@
   "dependencies": {
     "@codemirror/commands": "6.11.2",
     "@codemirror/lang-cpp": "6.0.3",
-    "@codemirror/lang-java": "6.0.2",
+    "@codemirror/lang-java": "6.0.3",
     "@codemirror/lang-javascript": "6.2.5",
     "@codemirror/lang-python": "6.2.1",
     "@codemirror/lang-sql": "6.10.0",
@@ -22,13 +22,13 @@
     "@lezer/highlight": "1.2.5",
     "@novnc/novnc": "1.7.0",
     "pdfjs-dist": "^6.5.438",
-    "vue": "^3.5.47",
-    "vue-i18n": "11.4.29",
-    "vue-router": "^5.7.0"
+    "vue": "^3.5.48",
+    "vue-i18n": "11.5.2",
+    "vue-router": "^5.7.5"
   },
   "devDependencies": {
-    "@vitejs/plugin-vue": "^6.1.1",
-    "vite": "^8.4.2",
+    "@vitejs/plugin-vue": "^6.1.2",
+    "vite": "^8.4.4",
     "vitest": "^5.1.2"
   },
   "overrides": {
