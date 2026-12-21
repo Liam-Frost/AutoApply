@@ -444,7 +444,9 @@ def dated_asks(asks: dict[str, Any], subject: str, body: str, received: datetime
     result = dict(asks)
     result.pop("due", None)
     result.pop("due_end", None)
-    phrase = _literal(asks.get("due_text"), stated(subject, body)).lower()
+    # ("within 7 days of this e-mail" in a mail passed on counts from that mail, whose time is not known here: no date
+    # is made from the day the forward came)
+    phrase = _literal(asks.get("due_text"), latest_text(subject, body)).lower()
     found = re.search(r"(\d{1,3}|one|a|an|un|une|一|两)\s*(business[ -]+)?(days?|jours?|weeks?|semaines?|hours?|heures?|天|周|週|小时)", phrase)
     if not found or found.group(2):
         return result

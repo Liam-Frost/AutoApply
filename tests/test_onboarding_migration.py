@@ -106,12 +106,11 @@ def test_interrupted_inventory_resumes_after_last_committed_batch(legacy, monkey
         assert s.query(MaterialVersion).count() == 3 and s.query(MaterialVersion).filter_by(document_id=2).count() == 1
 
 
-@pytest.mark.parametrize("table,status,after", [("tasks", "running", "waiting_human"), ("outgoing", "sending", "failed"),
+@pytest.mark.parametrize("table,status,after", [("tasks", "running", "running"), ("outgoing", "sending", "failed"),
                                                 ("applications", "submit_unknown", "submit_unknown")])
 def test_what_the_version_before_left_unfinished_is_taken_over(legacy, table, status, after):
     """The program did not start on a library with one task cut off or one outcome not known - ordinary states of
-    the version before. They are taken over: a task that reaches outside the program waits for the applicant's word
-    (run again by itself it sent its mail twice, or ended "428" for what this version asks of a task), the outcome
+    the version before. They are taken over: the task is left for the start's recovery, the outcome
     stays not known, and a mail cut off in the sending is shown as failed, never sent again by itself."""
     from autoapply import db
 
@@ -131,4 +130,18 @@ def test_what_the_version_before_left_unfinished_is_taken_over(legacy, table, st
     held = db.get_setting("migrated.material_guard.v1")["interrupted_tasks"]
     with closing(sqlite3.connect(legacy)) as new:
         waits = [json.loads(p or "{}").get("waits_for") for (p,) in new.execute("SELECT payload FROM tasks WHERE status='waiting_human'")]
-    assert (len(held) >= 1 and "interrupted" in waits) if table == "tasks" else held == []
+    assert held == [] and "interrupted" not in waits      # (a scan, a file being written: taken up by the start's recovery)
+
+
+def test_a_task_that_was_sending_when_the_version_before_stopped_waits_for_the_applicant(legacy):
+    """Run again by the start's recovery, it sent its mail a second time."""
+    from autoapply import db
+
+    with closing(sqlite3.connect(legacy)) as old:
+        old.execute("UPDATE tasks SET status='running', kind='mail_reply'")
+        old.commit()
+    db.init_db()
+    with closing(sqlite3.connect(legacy)) as new:
+        rows = new.execute("SELECT id, status, payload FROM tasks").fetchall()
+    assert rows and all(status == "waiting_human" and json.loads(p)["waits_for"] == "interrupted" for _, status, p in rows)
+    assert db.get_setting("migrated.material_guard.v1")["interrupted_tasks"] == [i for i, _, _ in rows]

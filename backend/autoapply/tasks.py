@@ -671,6 +671,12 @@ def recover(owner: str | None = None) -> None:
             t.status = "queued" if t.attempts < 2 else "failed"
             if t.status == "failed":
                 t.error = "interrupted twice"
+            elif t.kind == "profile_init" and not (t.payload or {}).get("expected_revision"):
+                # (one from the version before names no revision of the profile, and ended "428": taken up now, it
+                # is about the profile as it is now)
+                from . import material_inputs
+
+                t.payload = {**(t.payload or {}), "expected_revision": material_inputs.profile_revision()}
         s.flush()
         # An application whose filling was cut off and will not be taken up again is not "being filled": say so, so that
         # it can be started again instead of showing "filling in" for ever.

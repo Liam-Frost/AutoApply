@@ -73,11 +73,11 @@ LIVE = (("tasks", "status='running'"), ("outgoing", "status IN ('sending','unkno
 SAVED = (("outgoing", "status='sending'"), ("delivery_attempts", "state IN ('sending','reserved')"))
 
 
-# Work that reaches outside the program or needs what this version asks of a task (its consents, the revision it was
-# asked for). One that was running when the version before stopped, or when a copy was made, is not taken up again by
-# the start's recovery as if nothing had happened since: what it did after that moment is not in this database. (It was:
-# a mail task ran again and sent its mail a second time; a profile task from the version before ended "428".)
-OUTWARD = ("apply", "submit", "send", "deliver", "draft", "auto_apply", "discover", "tailor", "cover_letter", "profile_init", "mail_reply")
+# Work whose one step is to send something. One that was running when the version before stopped, or when a copy was
+# made, is not taken up again by the start's recovery as if nothing had happened since: whether it sent is not in this
+# database. (A mail task ran again and sent its mail a second time.) Everything else - a scan, a file being written,
+# an application, whose own recovery asks what was sent - goes on by itself as before.
+OUTWARD = ("submit", "send", "deliver", "mail_reply")
 INTERRUPTED = "interrupted"      # what such a task waits for: the applicant's "try them again", nothing else
 
 
