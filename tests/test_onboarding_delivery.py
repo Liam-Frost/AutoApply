@@ -629,6 +629,28 @@ def test_selected_input_does_not_reuse_another_letter_or_switch_resume(app_env, 
     assert "chosen for it" in desk.tailor_resume()
 
 
+def test_a_reply_that_was_being_sent_when_the_version_before_stopped_is_not_written_and_sent_again(app_env, monkeypatch):
+    """The task that was sending it is taken up again after the upgrade. Whether the reply went is not known: the mail
+    stays on record for the applicant, and the task does not send another."""
+    from autoapply import material_migration
+    from autoapply.models import Outgoing
+
+    aid = _project_answer(app_env, "allowed")
+    _reply_probes(monkeypatch)
+    card = _reply_card(aid)
+    with db.session() as s:
+        old = Outgoing(application_id=aid, kind="reply", in_reply_to="incoming", status="failed", todo_id=card, to="staff@example.test")
+        s.add(old)
+        s.flush()
+        oid = old.id
+    db.set_setting(material_migration.GUARD, {**(db.get_setting(material_migration.GUARD) or {}), "interrupted_mail": [oid]})
+    assert outbox.draft_reply(card) == {"skipped": "outcome_unknown"}
+    with db.session() as s:
+        assert s.query(Outgoing).count() == 1
+        s.get(Outgoing, oid).status = "discarded"      # the applicant looked, and put it away: the card's reply is written
+    assert outbox.draft_reply(card).get("outgoing_id")
+
+
 def _reply_card(aid):
     from autoapply.models import Todo
 

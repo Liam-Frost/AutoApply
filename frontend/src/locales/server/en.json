@@ -751,6 +751,7 @@
  "server.mailbox.turnOnImapIn": "Turn on IMAP in Zoho Mail settings. If you use two-step verification, generate an app password.",
  "server.mailbox.turnOnStepVerification": "Turn on 2-Step Verification first, then generate a 16-character app password at myaccount.google.com/apppasswords and enter it below. It's easier than OAuth, but this password can read all your email.",
  "server.mailbox.yahooMail": "Yahoo Mail",
+ "server.materialMigration.mailInterrupted": "The program was updated while this email was being sent. Check your Sent folder before sending it again.",
  "server.messages.add": "New",
  "server.messages.ahead": "Ahead",
  "server.messages.aiUsageAlmostUsed": "AI usage almost used up",

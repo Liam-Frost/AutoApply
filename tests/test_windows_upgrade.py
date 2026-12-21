@@ -26,8 +26,11 @@ def test_incompatible_rollback_never_requests_a_restart(app_env, monkeypatch):
     (stale / "frontend" / "dist" / "index.html").touch()
     db.set_setting("update.state", {"previous": stale.name})
     db.set_setting("upgrade.sentinel", "written-after-upgrade")
-    with pytest.raises(ValueError, match="incompatible-release"):
+    assert updates.status()["previous"] == ""      # not offered ...
+    with pytest.raises(ValueError, match="no-previous"):
         updates.rollback()
+    with pytest.raises(ValueError, match="incompatible-release"):      # ... and refused when asked for by name
+        updates.switch(stale.name, back=True)
     assert db.get_setting("upgrade.sentinel") == "written-after-upgrade"
     assert not (config.DATA / "run" / "next-release").exists()
     assert not (config.DATA / "run" / "restart-request").exists()
