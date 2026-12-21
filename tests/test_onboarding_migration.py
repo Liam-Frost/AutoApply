@@ -105,14 +105,20 @@ def test_interrupted_inventory_resumes_after_last_committed_batch(legacy, monkey
         assert s.query(MaterialVersion).count() == 3 and s.query(MaterialVersion).filter_by(document_id=2).count() == 1
 
 
-@pytest.mark.parametrize("table,status", [("tasks", "running"), ("outgoing", "sending"), ("applications", "submit_unknown")])
-def test_legacy_in_flight_requires_verification_before_takeover(legacy, table, status):
+@pytest.mark.parametrize("table,status,after", [("tasks", "running", "running"), ("outgoing", "sending", "failed"),
+                                                ("applications", "submit_unknown", "submit_unknown")])
+def test_what_the_version_before_left_unfinished_is_taken_over(legacy, table, status, after):
+    """The program did not start on a library with one task cut off or one outcome not known - ordinary states of
+    the version before. They are taken over: the task is left for the start's recovery, the outcome stays not known,
+    and a mail cut off in the sending is shown as failed, never sent again by itself."""
     from autoapply import db
 
     with closing(sqlite3.connect(legacy)) as old:
         old.execute(f"UPDATE {table} SET status=?", (status,))
         old.commit()
-    with pytest.raises(ValueError, match="verify_before_takeover"):
-        db.init_db()
-    with closing(sqlite3.connect(legacy)) as old:
-        assert old.execute(f"SELECT status FROM {table}").fetchone() == (status,)
+    db.init_db()
+    with closing(sqlite3.connect(legacy)) as new:
+        assert new.execute(f"SELECT status FROM {table}").fetchone() == (after,)
+        if table == "outgoing":
+            assert "Sent folder" in new.execute("SELECT error FROM outgoing").fetchone()[0]
+    assert db.get_setting("migrated.material_guard.v1")["interrupted_mail"] == ([42] if table == "outgoing" else [])

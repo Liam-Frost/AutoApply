@@ -208,3 +208,20 @@ def test_files_of_an_application_that_ended_unsent_are_not_in_preparation(app_en
     assert (rows["Withdrawn Co"]["job_over"], rows["Withdrawn Co"]["job_sent"]) == (True, False)
     assert (rows["Sent Co"]["job_over"], rows["Sent Co"]["job_sent"]) == (False, True)
     assert (rows["Working Co"]["job_over"], rows["Working Co"]["job_sent"]) == (False, False)
+
+
+def test_a_version_that_cannot_write_to_this_library_is_not_offered_to_go_back_to(app_env):
+    """The about page offered "back to 2.2.0" after the upgrade that took the library over; the press was refused
+    with a code nobody had words for. What cannot be switched to is not offered."""
+    from autoapply import config, updates
+
+    old = config.DATA / "releases" / "2.2.0"
+    (old / "frontend" / "dist").mkdir(parents=True)
+    (old / "frontend" / "dist" / "index.html").write_text("<div id=app>", encoding="utf-8")
+    (old / "backend" / "autoapply").mkdir(parents=True)
+    (old / "backend" / "autoapply" / "db.py").write_text("# before the takeover\n", encoding="utf-8")
+    db.set_setting(updates.STATE, {"previous": "2.2.0"})
+    assert updates.status()["previous"] == ""
+    (old / "backend" / "autoapply" / "material_migration.py").write_text((config.ROOT / "backend/autoapply/material_migration.py").read_text(encoding="utf-8"), encoding="utf-8")
+    (old / "backend" / "autoapply" / "db.py").write_text((config.ROOT / "backend/autoapply/db.py").read_text(encoding="utf-8"), encoding="utf-8")
+    assert updates.status()["previous"] == "2.2.0"
