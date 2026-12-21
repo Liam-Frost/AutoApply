@@ -289,6 +289,17 @@ def checkpoint(task_id: int, generation: int, progress: dict[str, Any] | None = 
 def run_one(t: Task) -> None:
     token = _started_by_hand.set(bool((t.payload or {}).get("_by_hand")))
     going = _goes_on.set(bool((t.payload or {}).get(GOES_ON)))
+    if (t.payload or {}).get("_by_hand") and not (t.payload or {}).get(GOES_ON):
+        # The applicant's word is for this run. Whatever takes the task up after it - the same row put back in the
+        # queue (a wait for a cover letter, a checkpoint, the recovery at a start), a copy of its payload queued for
+        # later (a site that did not answer) - is the run going on by itself, until they ask again (asked_again).
+        # (Marked only where the run queued something new: the row put back had the applicant's word a second time,
+        # and with it a new budget.)
+        with db.session() as s:
+            row = s.get(Task, t.id)
+            if row is not None and row.attempts == t.attempts:
+                row.payload = {**(row.payload or {}), GOES_ON: True}
+        t.payload = {**t.payload, GOES_ON: True}
     finished = threading.Event()
 
     def heartbeat() -> None:

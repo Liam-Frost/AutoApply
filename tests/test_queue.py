@@ -904,3 +904,43 @@ def test_a_run_going_on_by_itself_is_the_applicant_s_and_not_their_word_again(ap
         tasks.by_hand.reset(token)
     with db.session() as s:
         assert s.get(Task, again).payload == {"job_id": 2, "_by_hand": True}
+
+
+def test_the_same_task_taken_up_again_is_not_the_applicant_s_word_again(app_env, monkeypatch):
+    """Only a task the run queued anew was marked as going on. The row itself put back in the queue - a wait for a
+    cover letter, a checkpoint, the recovery at a start - and a retry queued after the run had failed still read as
+    the applicant asking, and were given the budget again."""
+    from autoapply import handlers, tasks
+    from autoapply.models import Task
+
+    seen = []
+
+    def run(t):
+        seen.append(tasks.asked_now())
+        if len(seen) == 3:
+            raise ConnectionError("net::ERR_CONNECTION_TIMED_OUT")      # (queued again later, by the queue itself)
+        return {}
+
+    monkeypatch.setitem(tasks._handlers, "apply", run)
+    token = tasks.by_hand.set(True)
+    try:
+        tid = tasks.enqueue("apply", ref="job:1", payload={"job_id": 1})
+    finally:
+        tasks.by_hand.reset(token)
+    assert tasks.drain() == 1
+    with db.session() as s:
+        s.get(Task, tid).status = "queued"                # put back, as a wait or a recovery does
+    assert tasks.drain() == 1 and seen == [True, False]
+    with db.session() as s:
+        t = s.get(Task, tid)
+        t.status = "waiting_human"
+        t.payload = {**t.payload, "waits_for": "job:1"}
+    token = tasks.by_hand.set(True)                       # the applicant dealt with it: their word again
+    try:
+        assert handlers.resume_waiting("job:1") == 1
+    finally:
+        tasks.by_hand.reset(token)
+    assert tasks.drain() == 1 and seen == [True, False, True]
+    with db.session() as s:
+        later = s.query(Task).filter(Task.kind == "apply", Task.id != tid).one()
+        assert later.payload.get("_by_hand") and later.payload.get(tasks.GOES_ON) and later.payload.get("_down_retries") == 1

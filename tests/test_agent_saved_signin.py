@@ -114,6 +114,8 @@ def test_password_tools_use_the_same_tenant_after_redirect(app_env, tmp_path, si
         assert "typed" in desk.type_password(ref, new=True, length=12, symbols="")
         again = secrets.get_password(key)
         assert again != PASSWORD and len(again) == 12 and again.isalnum()
+        # ... for the same account: the address chosen for it is not replaced by the applicant's ordinary one
+        assert auth.account(key)["login_email"] == EMAIL and desk.login != EMAIL
 
 
 def test_shared_identity_is_scoped_to_original_tenant_and_login(app_env):

@@ -572,6 +572,18 @@ def test_same_category_slot_and_fresh_evidence_before_send(agent, tmp_path):
         page.locator("#tick").check()
         desk.verify_attachment("Certificate.pdf", "#second")
         assert desk._attachments_ready()
+        # the file's line inside the entry that is ticked: the box is the entry's, outside the line named
+        page.locator("#second").evaluate("""e => e.insertAdjacentHTML('afterend',
+            '<ul><li id=outer><input type=checkbox id=around><ul><li id=inner>Certificate Certificate.pdf</li></ul></li></ul>')""")
+        assert "not selected" in desk.verify_attachment("Certificate.pdf", "#inner")
+        page.locator("#around").check()
+        assert "Unverified" not in desk.verify_attachment("Certificate.pdf", "#inner")
+        # a failed upload shown as a sign with no words is an error the row shows
+        page.locator("#inner").evaluate("e => e.insertAdjacentHTML('beforeend', '<span role=alert id=sign style=\"display:inline-block\"><svg width=12 height=12></svg></span>')")
+        assert "Unverified" in desk.verify_attachment("Certificate.pdf", "#inner")
+        page.locator("#outer").evaluate("e => e.parentElement.remove()")
+        desk.verify_attachment("Certificate.pdf", "#second")
+        assert desk._attachments_ready()
         page.locator("#ok").evaluate("e => e.dataset.documentId='b'")
         assert not desk._attachments_ready()
         page.locator("#ok").evaluate("e => e.dataset.documentId='a'")

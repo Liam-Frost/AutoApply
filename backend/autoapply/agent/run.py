@@ -877,11 +877,17 @@ class Desk:
                 # not take - and the account was never created. It could only be told "already saved", and the
                 # registration could not be finished by anyone but the applicant.)
                 return "A password is already saved for this login. Check account() and use the existing sign-in."
+            again = key in self.made_passwords
             self.made_passwords.add(key)
             pw = secrets.generate_password(max(8, min(int(length or 20), 64)), symbols="".join(c for c in str(symbols) if not c.isalnum() and not c.isspace())[:16])
             self._belongs_here(here)      # an account is being made on this address: its password belongs here from now on
             login_host = here if key != self.site or acct.get("status") == "register" else key.split(":", 1)[-1]
-            auth.upsert_account(key, host=login_host, email=self._login(), password=pw, status="pending", created_by="agent")      # kept before it is sent
+            # (made again, the account is the one this run began: the address the applicant chose for it and the place
+            # it is made at stay - the first making had already moved it from "register", where that address is read,
+            # and the second stored the applicant's ordinary address over it)
+            auth.upsert_account(key, host=(acct.get("host") or login_host) if again else login_host,
+                                email=(acct.get("login_email") or self._login()) if again else self._login(),
+                                password=pw, status="pending", created_by="agent")      # kept before it is sent
         else:
             pw = secrets.get_password(key) or ""
             if not pw:
@@ -1044,10 +1050,30 @@ class Desk:
                 const error = 'progress, [aria-busy=true], [role=alert], .error, [aria-invalid=true]';
                 // (an error the row shows: one that is on the page - a site keeps an empty, hidden "alert" in every row
                 // for the message it may have to show, and such a row could never be verified)
-                const shown = e => e.getClientRects().length > 0 &&
-                    (e.matches('progress, [aria-busy=true], [aria-invalid=true]') || (e.innerText || '').trim() !== '');
+                // (... and one that says something: words, or only a sign - a failed upload shown as an icon with no text
+                // passed as "nothing shown")
+                const drawn = (e, part) => !['none', 'normal', '""', "''"].includes(getComputedStyle(e, part).content);
+                const shown = e => {
+                    const box = e.getBoundingClientRect();
+                    return box.width > 0 && box.height > 0 &&
+                        (e.matches('progress, [aria-busy=true], [aria-invalid=true]') || (e.innerText || '').trim() !== '' ||
+                         !!(e.getAttribute('aria-label') || e.getAttribute('title') || '').trim() ||
+                         !!e.querySelector('svg, img, i, [class*=icon i]') || drawn(e, '::before') || drawn(e, '::after'));
+                };
                 if (entry.matches(error) || matches(error, entry).some(shown) || entry === pkg) return {};
-                const options = matches(control, entry);
+                let options = matches(control, entry);
+                if (!options.length) {
+                    // The row named holds no box of its own: the one it is chosen with stands in the row around it
+                    // (a file's line inside the entry that is ticked). The nearest part around it that holds a box
+                    // is that entry when it is one entry with one box - a whole list's boxes are other files'.
+                    // (With no box inside, the file read as chosen whatever the box beside it said.)
+                    for (let node = parentOf(entry); node && node !== pkg && !node.matches('form,html,body'); node = parentOf(node)) {
+                        const around = matches(control, node);
+                        if (!around.length) continue;
+                        if (around.length === 1 && node.matches(boundary)) options = around;
+                        break;
+                    }
+                }
                 const chosen = [...options].every(e => e.checked || e.getAttribute('aria-checked') === 'true');
                 const selected = chosen && !entry.closest('[aria-selected=false], [aria-checked=false]');
                 const option = entry.closest('[role=option]');
