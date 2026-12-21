@@ -563,6 +563,13 @@ def test_same_category_slot_and_fresh_evidence_before_send(agent, tmp_path):
         hands.upload("Certificate.pdf", selector="#cert")
         assert "Unverified" in desk.verify_attachment("Proof.pdf", "#bad")
         desk.verify_attachment("Proof.pdf", "#ok")
+        # a row that keeps an empty, hidden place for a message it may show is not a row with an error ...
+        page.locator("#second").evaluate("e => e.insertAdjacentHTML('beforeend', '<span role=alert hidden></span><span class=error></span>')")
+        # ... and one whose own box is not ticked lists the file without attaching it
+        page.locator("#second").evaluate("e => e.insertAdjacentHTML('afterbegin', '<input type=checkbox id=tick>')")
+        assert "not selected" in desk.verify_attachment("Certificate.pdf", "#second")
+        assert cert["id"] not in desk.supplement_evidence
+        page.locator("#tick").check()
         desk.verify_attachment("Certificate.pdf", "#second")
         assert desk._attachments_ready()
         page.locator("#ok").evaluate("e => e.dataset.documentId='b'")

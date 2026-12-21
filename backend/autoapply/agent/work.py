@@ -440,11 +440,11 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
     for n, said in enumerate(instructions_on_file, 1):
         answers[f"(what the applicant said about this application, {n})"] = said
 
-    if tasks.running_by_hand():      # the applicant asked for it: what counted "the same place again" starts anew
+    if tasks.asked_now():      # the applicant asked for it: what counted "the same place again" starts anew
         (folder / "places.json").unlink(missing_ok=True)
         (folder / "unanswered.json").unlink(missing_ok=True)
     left = _left(folder)
-    if (left["steps"] < 20 or left["seconds"] < 120) and tasks.running_by_hand():
+    if (left["steps"] < 20 or left["seconds"] < 120) and tasks.asked_now():
         # The applicant pressed to go on: that is the word that grants another round. A press of "continue" on an
         # application whose budget was spent started a run that ended at once on the same budget - four seconds, and
         # the card was back.

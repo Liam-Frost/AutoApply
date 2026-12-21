@@ -110,3 +110,23 @@ def test_ambiguous_handoff_resumes_web_but_only_verifies_mail(app_env, tmp_path,
             assert status == "pressed_no_answer"
             assert app.status == "draft_ready"
             assert retry.payload["after"] == "a press that got no answer"
+
+
+def test_a_window_that_is_not_found_to_put_behind_is_restored_and_the_work_goes_on(monkeypatch):
+    """It was an error after three seconds: the browser "could not be opened", for a window in the wrong place."""
+    import os
+    from types import SimpleNamespace
+    from autoapply import nodriver_backend as nd
+
+    put = []
+    page = SimpleNamespace(context=SimpleNamespace(browser=SimpleNamespace(_process=SimpleNamespace(pid=1))),
+                           send=lambda command: put.append(command) or (1, None))
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(nd, "BEHIND_WAIT", 0.2)
+    monkeypatch.setattr(nd, "_behind", lambda pid: 0)
+    nd.Page.set_window(page, "away")      # (no error)
+    assert len(put) == 3                   # the window asked for, minimized, restored
+    put.clear()
+    monkeypatch.setattr(nd, "_behind", lambda pid: 1)
+    nd.Page.set_window(page, "away")
+    assert len(put) == 2                   # found and put behind: not restored in front

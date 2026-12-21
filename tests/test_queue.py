@@ -858,3 +858,49 @@ def test_every_task_kind_has_a_name_in_the_task_list(app_env):
     for (kind, op), _ in humanize.TASK_OPERATION.items():
         assert humanize.task_label(kind, {"operation": op}) not in (kind, humanize.task_label(kind))
     assert humanize.task_label("careers", {"operation": "something new"}) == humanize.task_label("careers")
+
+
+def test_a_run_going_on_by_itself_is_the_applicant_s_and_not_their_word_again(app_env):
+    """The task a by-hand run queues to go on carried the mark of the request, so each one counted as the applicant
+    asking anew: the budget was given again and "the same place again" was forgotten, every time - an application the
+    agent could not finish went on for ever. It stays theirs (taken while paused); it is their word only when they ask."""
+    from autoapply import tasks
+    from autoapply.models import Task
+
+    seen = []
+
+    def go_on(t):
+        seen.append((tasks.running_by_hand(), tasks.asked_now()))
+        if len(seen) < 3:
+            tasks.enqueue_later("recon", ref="job:1", payload={**t.payload}, minutes=0)
+
+    token = tasks.by_hand.set(True)
+    try:
+        first = tasks.enqueue("recon", ref="job:1", payload={"job_id": 1})
+    finally:
+        tasks.by_hand.reset(token)
+    for _ in range(3):
+        with db.session() as s:
+            t = s.query(Task).filter_by(status="queued").order_by(Task.id.desc()).first()
+            t.status = "running"
+            s.flush()
+            s.expunge(t)
+        token, going = tasks._started_by_hand.set(bool(t.payload.get("_by_hand"))), tasks._goes_on.set(bool(t.payload.get(tasks.GOES_ON)))
+        try:
+            go_on(t)
+        finally:
+            tasks._goes_on.reset(going)
+            tasks._started_by_hand.reset(token)
+        with db.session() as s:
+            s.get(Task, t.id).status = "done"
+    assert first and seen == [(True, True), (True, False), (True, False)]
+    # the one that waits, asked for by the applicant: their word again
+    with db.session() as s:
+        s.add(Task(kind="recon", ref="job:2", status="queued", payload={"job_id": 2, "_by_hand": True, tasks.GOES_ON: True}))
+    token = tasks.by_hand.set(True)
+    try:
+        again = tasks.enqueue("recon", ref="job:2", payload={"job_id": 2})
+    finally:
+        tasks.by_hand.reset(token)
+    with db.session() as s:
+        assert s.get(Task, again).payload == {"job_id": 2, "_by_hand": True}

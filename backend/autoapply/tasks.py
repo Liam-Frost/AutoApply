@@ -68,8 +68,27 @@ def asked_again(t: Task) -> None:
     up", "do it first": it is theirs from here, as if they had just asked for it. (``enqueue`` marks the tasks it makes;
     a row that is already there was left as the program's, so a sign-in that was held back for the quiet hours was
     held back again the moment the applicant said "go ahead", and was not taken at all while paused.)"""
-    if by_hand.get() and not (t.payload or {}).get("_by_hand"):
-        t.payload = {**(t.payload or {}), "_by_hand": True}
+    if by_hand.get() and (not (t.payload or {}).get("_by_hand") or (t.payload or {}).get(GOES_ON)):
+        t.payload = {**{k: v for k, v in (t.payload or {}).items() if k != GOES_ON}, "_by_hand": True}
+
+
+# In a task's payload: the program queued it to go on with a run the applicant asked for. It is still theirs (taken
+# while paused, at any hour), and it is not their word again: what a press of theirs starts anew - another budget,
+# the count of "the same place again" - is not started anew by the run going on by itself. (The mark of their request
+# was copied into every such task, so each one was "asked for" again: a run that could not finish an application went
+# on for ever, with a full budget each time.)
+GOES_ON = "_goes_on"
+
+
+def _mine(payload: dict | None) -> dict:
+    """The payload of a task being queued, with whose word it is: the applicant's now, or a run's own going on."""
+    payload = dict(payload or {})
+    if by_hand.get():
+        payload.pop(GOES_ON, None)
+        payload["_by_hand"] = True
+    elif payload.get("_by_hand") and _started_by_hand.get():
+        payload[GOES_ON] = True
+    return payload
 
 
 def enqueue(kind: str, *, ref: str = "", payload: dict[str, Any] | None = None, priority: int = 100, dedupe: bool = True, session=None) -> int:
@@ -81,8 +100,7 @@ def enqueue(kind: str, *, ref: str = "", payload: dict[str, Any] | None = None, 
     - it is being done this moment, and this request says something else: a task of its own, after that one. The one
       that is running cannot be told anything any more, and answering "queued" for a request that nothing will carry
       out is not an answer."""
-    if by_hand.get():
-        payload = {**(payload or {}), "_by_hand": True}
+    payload = _mine(payload) if by_hand.get() or (payload or {}).get("_by_hand") else payload
     from contextlib import nullcontext
 
     with (nullcontext(session) if session is not None else db.session()) as s:
@@ -116,8 +134,9 @@ def enqueue(kind: str, *, ref: str = "", payload: dict[str, Any] | None = None, 
                 if _asked(payload) != _asked(ex.payload):
                     # Keep retry accounting, never copy an earlier grant or its input into another request.
                     ex.payload = {**{k: v for k, v in (ex.payload or {}).items() if k.startswith("_") and k != "_by_hand"}, **payload}
-                if by_hand.get() and not (ex.payload or {}).get("_by_hand"):
-                    ex.payload = {**(ex.payload or {}), "_by_hand": True}       # the applicant asks for it now: it is theirs from here
+                if by_hand.get() and (not (ex.payload or {}).get("_by_hand") or (ex.payload or {}).get(GOES_ON)):
+                    # the applicant asks for it now: it is theirs from here, and their word
+                    ex.payload = {**{k: v for k, v in (ex.payload or {}).items() if k != GOES_ON}, "_by_hand": True}
                 if ex.due_at is not None:
                     # the same work is waiting for a later time and is wanted now: it is taken forward, not queued a
                     # second time - and not left to wait while the caller thinks it runs
@@ -240,10 +259,18 @@ def _claim(lane: str = "", *, only_by_hand: bool = False) -> Task | None:
 _started_by_hand: ContextVar[bool] = ContextVar("task_by_hand", default=False)
 
 
+_goes_on: ContextVar[bool] = ContextVar("task_goes_on", default=False)
+
+
 def running_by_hand() -> bool:
     """Is the task that is running here one the applicant asked for (so that they are at the program now)? False for
     what the program does by itself - and outside any task."""
     return _started_by_hand.get()
+
+
+def asked_now() -> bool:
+    """Is the task that is running here the applicant's own request - not a run of theirs going on by itself (GOES_ON)?"""
+    return _started_by_hand.get() and not _goes_on.get()
 
 
 def checkpoint(task_id: int, generation: int, progress: dict[str, Any] | None = None) -> bool:
@@ -261,6 +288,7 @@ def checkpoint(task_id: int, generation: int, progress: dict[str, Any] | None = 
 
 def run_one(t: Task) -> None:
     token = _started_by_hand.set(bool((t.payload or {}).get("_by_hand")))
+    going = _goes_on.set(bool((t.payload or {}).get(GOES_ON)))
     finished = threading.Event()
 
     def heartbeat() -> None:
@@ -276,6 +304,7 @@ def run_one(t: Task) -> None:
         _run_one(t)
     finally:
         finished.set()
+        _goes_on.reset(going)
         _started_by_hand.reset(token)
 
 
@@ -563,7 +592,7 @@ def first(task_id: int) -> None:
             from . import verification_recovery
 
             t.due_at = verification_recovery.now_due(s, application_of(s, t.ref), t.payload["_recovery"])
-        t.payload = {**(t.payload or {}), "_by_hand": True}
+        t.payload = {**{k: v for k, v in (t.payload or {}).items() if k != GOES_ON}, "_by_hand": True}
     _wake.set()
 
 
@@ -940,6 +969,8 @@ def enqueue_later(kind: str, *, ref: str = "", payload: dict | None = None, minu
             s.execute(text("BEGIN IMMEDIATE"))
             payload = material_inputs.bind(s, kind, payload or {})
         payload = consents.bind(s, kind, ref, payload or {})
+        if payload.get("_by_hand"):
+            payload = _mine(payload)
         for ex in s.query(Task).filter(Task.kind == kind, Task.ref == ref, Task.status == "queued", Task.due_at.isnot(None)):
             if (ex.payload or {}).get("_delay") == float(minutes):
                 ex.due_at, ex.payload, ex.priority = due, {**(payload or {}), "_delay": float(minutes)}, priority

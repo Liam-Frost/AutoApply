@@ -236,6 +236,7 @@ class Desk:
         self.submission_observation = None
         self.receipt_navigation = False
         self.password_attempted = False
+        self.made_passwords: set[str] = set()      # logins this run made a password for (the account may not exist yet)
         self.automatic_sign_in = False
         self.on_checkpoint = None
         self.email_delivery = False
@@ -870,8 +871,13 @@ class Desk:
         if acct.get("status") in MANUAL and not (new and acct["status"] == "register"):
             return "Use the applicant's account choice shown by account()."
         if new:
-            if acct.get("has_password") and acct.get("status") != "register" and self.hands.page.url.startswith("https:"):
+            if (acct.get("has_password") and acct.get("status") != "register" and self.hands.page.url.startswith("https:")
+                    and key not in self.made_passwords):
+                # (One this run made itself may be made again: the site refused it - too long, a character it does
+                # not take - and the account was never created. It could only be told "already saved", and the
+                # registration could not be finished by anyone but the applicant.)
                 return "A password is already saved for this login. Check account() and use the existing sign-in."
+            self.made_passwords.add(key)
             pw = secrets.generate_password(max(8, min(int(length or 20), 64)), symbols="".join(c for c in str(symbols) if not c.isalnum() and not c.isspace())[:16])
             self._belongs_here(here)      # an account is being made on this address: its password belongs here from now on
             login_host = here if key != self.site or acct.get("status") == "register" else key.split(":", 1)[-1]
@@ -1036,7 +1042,11 @@ class Desk:
                     }
                 }
                 const error = 'progress, [aria-busy=true], [role=alert], .error, [aria-invalid=true]';
-                if (entry.matches(error) || matches(error, entry).length || entry === pkg) return {};
+                // (an error the row shows: one that is on the page - a site keeps an empty, hidden "alert" in every row
+                // for the message it may have to show, and such a row could never be verified)
+                const shown = e => e.getClientRects().length > 0 &&
+                    (e.matches('progress, [aria-busy=true], [aria-invalid=true]') || (e.innerText || '').trim() !== '');
+                if (entry.matches(error) || matches(error, entry).some(shown) || entry === pkg) return {};
                 const options = matches(control, entry);
                 const chosen = [...options].every(e => e.checked || e.getAttribute('aria-checked') === 'true');
                 const selected = chosen && !entry.closest('[aria-selected=false], [aria-checked=false]');
@@ -1047,7 +1057,7 @@ class Desk:
                     return id && e.getRootNode() === option.getRootNode() &&
                         e.getRootNode().getElementById(id)?.contains(option);
                 }) : [];
-                return {text: (entry.innerText || '').trim(), package: pkg && selected ? pkg.innerText : '',
+                return {text: (entry.innerText || '').trim(), package: pkg && selected ? pkg.innerText : '', selected,
                         owner: owners.length === 1 ? owners[0].id : '',
                         remote: entry.dataset.documentId || entry.dataset.fileId ||
                             entry.querySelector('[data-document-id]')?.dataset.documentId || ''};
@@ -1078,6 +1088,10 @@ class Desk:
             remote = observed["remote"]
             if observed.get("collapsed") and row.strip() != local.name:
                 return "Unverified: the selected attachment changed. Recheck the current selection."
+            if posting is None and not observed.get("collapsed") and not observed.get("selected"):
+                # (the row is there and its box is not ticked: the file is listed, not attached. It was read back
+                # as attached all the same - only a package's row was asked whether it is chosen.)
+                return "Unverified: this row is not selected. Select the document, then verify its row again."
             if posting and package_selector:
                 package = observed["package"]
                 if (package and re.search(r"(?<!\w)" + re.escape(str(posting)) + r"(?!\w)", package)

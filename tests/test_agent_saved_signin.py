@@ -109,6 +109,11 @@ def test_password_tools_use_the_same_tenant_after_redirect(app_env, tmp_path, si
         desk.type_password(ref)
         assert page.locator("#pw").input_value() == PASSWORD
         assert PASSWORD in desk.hidden
+        # a password this run made itself is made again when the site refuses it (the account was never created)
+        desk.made_passwords.add(key)
+        assert "typed" in desk.type_password(ref, new=True, length=12, symbols="")
+        again = secrets.get_password(key)
+        assert again != PASSWORD and len(again) == 12 and again.isalnum()
 
 
 def test_shared_identity_is_scoped_to_original_tenant_and_login(app_env):

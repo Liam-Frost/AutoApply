@@ -114,6 +114,9 @@ class Worker:
 AWAKE_ARGS = ["--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling"]
 
 
+BEHIND_WAIT = 10      # seconds to find the browser's window after it starts
+
+
 def _behind(pid):
     """Put the windows of the browser process ``pid`` back on the screen behind every other window, as large as the
     screen's work area, without making them the active window (Windows only: elsewhere nothing is done). Returns how many."""
@@ -252,12 +255,15 @@ class Page:
         put(states.MINIMIZED)
         if state == "away" and os.name == "nt":
             process = getattr(self.context.browser, "_process", None)
-            deadline = time.monotonic() + 3
+            deadline = time.monotonic() + BEHIND_WAIT
             while process is not None and time.monotonic() < deadline:
                 if _behind(process.pid):
                     return
                 time.sleep(0.05)
-            raise RuntimeError("Could not position the Chrome window in the background")
+            # Its window was not found in time (a slow start, a machine that is busy): it is brought back the
+            # ordinary way, where it may come up in front once - and the work goes on, as before. (It was an error:
+            # the browser "could not be opened" and the application stopped, for a window in the wrong place.)
+            logging.getLogger("autoapply.nodriver").info("the window was not found to put behind; restored in place")
         put(states.NORMAL)
         if state == "away":
             return
