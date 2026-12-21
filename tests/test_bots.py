@@ -517,3 +517,65 @@ def test_retry_from_chat_or_phone_advances_the_existing_recovery_but_honors_retr
                 assert recovery.claim(s, s.get(Application, aid), claimed, "prepare")
         finally:
             recovery.current.reset(token)
+
+
+@pytest.mark.parametrize("phase, entry", [("paused", "phone"), ("ready", "retry"),
+                                          ("blocked", "apply"), ("unavailable", "phone")])
+def test_an_explicit_retry_resumes_the_same_record_from_a_card_or_chat(tg, phase, entry):
+    from autoapply import actions, chat, tasks, verification_recovery as recovery
+    from autoapply.models import Application, Draft, Task, Todo, VerificationRecovery
+
+    db.set_setting("schedule.paused", True)
+    jid, aid, did = _posting("failed")
+    with db.session() as s:
+        a = s.get(Application, aid)
+        s.get(Draft, did).review_status = "approved"
+        owner = Task(kind="apply", ref=f"job:{jid}", status="failed", payload={"job_id": jid, "approved_draft": did})
+        row = VerificationRecovery(application_id=aid, phase="idle")
+        s.add_all([owner, row])
+        s.flush()
+        recovery.transition(s, a, row, phase, snapshot=recovery.signature(a), owner=owner.id)
+        s.flush()
+        tid = s.query(Todo).filter_by(ref=f"recovery:{aid}").one().id
+        assert recovery.view(s, a)["can_continue"] and recovery.queued(s, a) is None
+    if entry == "phone":
+        actions.run(f"t:{tid}:retry")
+    else:
+        assert chat.perform(entry, [jid if entry == "apply" else aid]).done == 1
+    with db.session() as s:
+        task = s.query(Task).filter_by(kind="apply", status="queued").one()
+        row = s.get(VerificationRecovery, aid)
+        assert row.phase == "resume" and task.payload["_recovery"] == row.generation
+        assert task.payload["approved_draft"] == did and task.payload["_by_hand"]
+        assert s.get(Todo, tid).status != "open"
+    assert tasks._claim("forms", only_by_hand=True).id == task.id
+
+
+def test_retry_keeps_pending_review_and_obeys_the_site_wait_until_it_expires(tg, monkeypatch):
+    from datetime import timedelta
+
+    from autoapply import chat, verification_recovery as recovery
+    from autoapply.models import Application, Draft, Task, VerificationRecovery, now
+
+    _, aid, did = _posting("failed")
+    clock = now()
+    monkeypatch.setattr(recovery, "now", lambda: clock)
+    with db.session() as s:
+        a = s.get(Application, aid)
+        row = VerificationRecovery(application_id=aid, phase="idle")
+        s.add(row)
+        s.flush()
+        recovery.transition(s, a, row, "paused", snapshot=recovery.signature(a))
+    assert chat.perform("retry", [aid]).done == 0
+    with db.session() as s:
+        a = s.get(Application, aid)
+        s.get(Draft, did).review_status = "approved"
+        row = s.get(VerificationRecovery, aid)
+        recovery.transition(s, a, row, "blocked", snapshot=recovery.signature(a),
+                            server_due=(clock + timedelta(minutes=5)).isoformat(),
+                            earliest=(clock + timedelta(minutes=15)).isoformat())
+    assert chat.perform("retry", [aid]).done == 0
+    with db.session() as s:
+        assert not s.query(Task).filter_by(kind="apply", status="queued").count()
+    clock += timedelta(minutes=5)
+    assert chat.perform("retry", [aid]).done == 1

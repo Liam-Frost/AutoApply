@@ -165,7 +165,7 @@ def message(row):
     return MESSAGES[row.phase]
 
 
-def transition(s, app, row, phase, delay=0, *, approved_draft=None, **fields):
+def transition(s, app, row, phase, delay=0, *, approved_draft=None, requested=False, **fields):
     due = None
     if phase in WAIT:
         try:
@@ -201,10 +201,11 @@ def transition(s, app, row, phase, delay=0, *, approved_draft=None, **fields):
                         "verified_manifest_id", "approved_draft", "instructions", "restore_files"):
                 if key in owner.payload:
                     payload[key] = owner.payload[key]
-        if phase == "resume":
+        # An automatic retry after a rejection also resumes, without a fresh user grant.
+        if requested:
             payload["_by_hand"] = True
-            if approved_draft is not None:
-                payload["approved_draft"] = approved_draft
+        if approved_draft is not None:
+            payload["approved_draft"] = approved_draft
         s.add(Task(kind="apply", ref=ref, payload=payload, due_at=due, priority=30))
     if phase == "network":
         # No user action is needed. The application detail shows the scheduled check.
@@ -245,7 +246,7 @@ def reschedule_review(s, app, draft, *, prepare_only=False):
         raise ValueError(str(MESSAGES[row.phase]))
     earliest = row.state.get("earliest")
     delay = max(0, ceil((datetime.fromisoformat(earliest) - now()).total_seconds())) if earliest else 0
-    transition(s, app, row, "resume", delay, owner=None,
+    transition(s, app, row, "resume", delay, owner=None, requested=True,
                approved_draft=None if prepare_only else draft.id, snapshot=signature(app))
     s.flush()
     task_id = queued(s, app)
@@ -260,14 +261,34 @@ def view(s, app):
         return None
     data = row.state
     snapshot = signature(app)
+    # An explicit retry may proceed when Retry-After expires, even if our own backoff was longer.
+    resume_at = data.get("server_due") or data.get("earliest")
     return dict(phase=row.phase, generation=row.generation, due=data.get("due"),
                 message=message(row), reminder_minutes=db.get_setting("recovery.reminder_minutes"),
                 can_continue=row.phase in ("ready", "paused", "unavailable", "blocked") and app.status != UNKNOWN
                 and snapshot["review"] != "pending"
                 and not unsafe(app.job, now()) and snapshot == data["snapshot"]
-                and (not data.get("earliest") or datetime.fromisoformat(data["earliest"]) <= now()),
+                and (not resume_at or datetime.fromisoformat(resume_at) <= now()),
                 backend=data.get("backend"), next_backend="nodriver" if data.get("pinned") else None,
                 approved=snapshot["review"] == "approved", deadline_known=deadline(app.job) is not None)
+
+
+def continue_recovery(s, app, state):
+    """Continue the recovery shown by view() in this write transaction, from the web or a message."""
+    if not state["can_continue"]:
+        return False
+    row = s.get(Recovery, app.id)
+    if row.state.get("all_rejected"):
+        from .agent.work import folder_of
+        if history(folder_of(app.id), row.state.get("settled")):
+            return False
+        draft = app.drafts[-1] if app.drafts else None
+        if draft and draft.review_status == "approved":
+            from .agent import approval
+            if not approval.rearm(draft):
+                return False
+    transition(s, app, row, "resume", requested=True, all_rejected=False, intent=False)
+    return row.phase == "resume"
 
 
 def action(app_id, generation, command):
@@ -282,23 +303,8 @@ def action(app_id, generation, command):
             transition(s, app, row, row.state["previous"] if row.phase == "reminder" else "paused")
         elif command == "remind" and row.phase in ("paused", "blocked", "unavailable", "ready"):
             transition(s, app, row, "reminder", state["reminder_minutes"] * 60, previous=row.phase)
-        elif command == "continue" and row.phase in ("ready", "paused", "unavailable", "blocked"):
-            snapshot = signature(app)
-            if snapshot["review"] == "pending" or snapshot != row.state["snapshot"] or unsafe(app.job, now()):
-                return False
-            due = row.state.get("earliest")
-            if due and datetime.fromisoformat(due) > now():
-                return False
-            if row.state.get("all_rejected"):
-                from .agent.work import folder_of
-                if history(folder_of(app.id), row.state.get("settled")):
-                    return False
-                draft = app.drafts[-1] if app.drafts else None
-                if draft and draft.review_status == "approved":
-                    from .agent import approval
-                    if not approval.rearm(draft):
-                        return False
-            transition(s, app, row, "resume", all_rejected=False, intent=False)
+        elif command == "continue":
+            return continue_recovery(s, app, state)
         else:
             return False
     return True

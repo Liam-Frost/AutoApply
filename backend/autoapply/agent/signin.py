@@ -132,13 +132,17 @@ def credential_key(site: str, posting_host: str, url: str) -> str | None:
     if not destination and host in linked:
         # A different record at the redirect host cannot override the applicant's
         # sign-in choice or supply a password for a newly requested registration.
-        if primary.get("status") in MANUAL:
-            return site
         key = sites.account(sites.key_of(url))
+        if key.startswith(EXTERNAL_LOGIN) or sites.fact(key, "sign_in_via"):
+            return None
         target = auth.account(key) or {}
-        if key != site and target and target.get("host") == host:
-            if key.startswith(EXTERNAL_LOGIN) or sites.fact(key, "sign_in_via"):
+        if primary.get("status") in MANUAL:
+            if primary["status"] == "register" and target.get("status") in MANUAL and key != site:
                 return None
+            return site
+        if recorded == host and primary.get("has_password") and primary.get("status") == "pending":
+            return site
+        if key != site and target and target.get("host") == host:
             # Older registration failures left an empty record on the redirect host.
             # It is not a second identity. Keep actual destination accounts and explicit choices.
             failed_registration = (target.get("status") == "needs_human"

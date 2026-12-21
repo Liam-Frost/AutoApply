@@ -966,4 +966,3 @@ def test_a_task_interrupted_by_the_upgrade_waits_for_the_applicant_s_word_and_is
     tasks.recover()
     with db.session() as s:
         assert all(t.payload.get("expected_revision") for t in s.query(Task).filter_by(kind="profile_init"))
-

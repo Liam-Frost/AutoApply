@@ -543,6 +543,7 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
     import contextlib
 
     attempt_id = None
+    sending_desk = None
 
     def check_access():
         if mode == "verify":
@@ -566,7 +567,7 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
                 delivery_review.require_approved(session, session.get(Draft, draft.id), approved.id)
 
     def before_send(desk):
-        nonlocal attempt_id
+        nonlocal attempt_id, sending_desk
         if attempt_id or mode not in ("auto", "send") or email_delivery:
             raise delivery_review.Conflict("approval_required")
         check_access()
@@ -578,6 +579,7 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
                 manifest = delivery_review.auto_manifest(session, app_id, desk.reported, desk.hands.files)
         attempt_id = delivery_review.start_web(app_id, manifest.id, uploaded=desk.hands.uploaded,
                                                preflight=desk.hands.page, notes=getattr(desk, "send_notes", None))
+        sending_desk = desk
 
     check_access()
     # A pinned check runs in a real background Chrome. A manual Playwright run still needs a window.
@@ -622,17 +624,24 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
             with run.guards(manifest_id=approved.id if approved else None, before_send=before_send, check_access=check_access):
                 result = run.apply(page, posting, applicant, folder, mode=mode, answers=answers or None, job_id=job_id, record=record, budget=left, on_hand=handed, heard=heard, on_checkpoint=checkpoint, email_delivery=email_delivery,
                                    card=card, changed_browser=changed, mail_out=mail_out)
-        except SiteDown:
-            if attempt_id:
-                # (the site stopped answering after the press: as a press that got no answer - looked at and tried again)
-                return _press_unanswered(app_id, job_id, title, attempt_id, folder, {}, task_payload)
-            if not ctx.get("network") or mode == "verify":
+        except Exception as exc:
+            if not attempt_id:
+                if isinstance(exc, SiteDown) and ctx.get("network") and mode != "verify":
+                    return recovery.finish()
                 raise
-            return recovery.finish()
-        except Exception:
-            if attempt_id:
-                _press_unanswered(app_id, job_id, title, attempt_id, folder, {}, task_payload)
-            raise
+            # After a reservation the attempt owns the retry. Propagating the error as well
+            # would let the generic queue retry compete with the site's recovery schedule.
+            log.warning("Interrupted web attempt %s (%s)", attempt_id, type(exc).__name__)
+            result = run.Result(stopped=type(exc).__name__)
+            budget = getattr(sending_desk, "budget", None)
+            if budget:
+                result.usage = budget.summary()
+                result.seconds = min(budget.seconds, max(0, result.usage["seconds"] - sending_desk.human_seconds))
+        # A model error can also return a partial result without the tool calls already made.
+        if sending_desk and getattr(sending_desk, "budget", None):
+            result.steps = max(result.steps, sending_desk.budget.used)
+        # Charge exactly once before a rejection, an unanswered press or a receipt can return.
+        _spent(folder, result)
         if attempt_id:
             conf = (result.record or {}).get("confirmation") or {}
             confirmed = result.outcome == "submitted" and all(str(conf.get(k) or "").strip() for k in ("url", "words", "ties_to_posting"))
@@ -681,7 +690,6 @@ def _after(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
 
     task_payload = task_payload or {}
     notify.close_todos("submit", f"application:{app_id}")      # the window is done with: the card that pointed at it has nothing left to point at
-    _spent(folder, result)
     ctx = recovery.current.get()
     if ctx and result.outcome != "submitted":
         if result.stopped == "stopped" and not ctx.get("intent"):

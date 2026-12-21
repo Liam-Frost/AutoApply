@@ -201,3 +201,19 @@ def test_manual_login_applies_to_the_account_tool_on_a_linked_host(app_env, tmp_
     desk = Desk(tmp_path, Hands(page), site=site, mode="status", home=home)
     assert desk._credential_key(typing=True) == site
     assert account_for_page(site, home, page.url) is None
+
+
+def test_new_registration_stays_on_the_chosen_account_after_password_creation(app_env, tmp_path):
+    from types import SimpleNamespace
+
+    home, host = "work.example.org", "login.example.org"
+    site, redirect = "generic:" + home, "generic:" + host
+    sites.set_fact(site, "sign_in_hosts", [host])
+    auth.upsert_account(site, host=home, email=EMAIL, status="register")
+    auth.upsert_account(redirect, host=host, email="old@example.org", password=PASSWORD, status="ok")
+    page = SimpleNamespace(url=f"https://{host}/login")
+    desk = Desk(tmp_path, Hands(page), site=site, mode="prepare", home=home)
+    assert desk._credential_key(typing=True, new=True) == site
+    auth.upsert_account(site, host=host, email=EMAIL, password=PASSWORD, status="pending", created_by="agent")
+    assert desk._credential_key(typing=True) == site
+    assert account_for_page(site, home, page.url)[:2] == (site, EMAIL)

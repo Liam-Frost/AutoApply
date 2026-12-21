@@ -809,6 +809,9 @@ def _start_draft(job_id: int, body: dict[str, Any], *, from_chat: bool = False) 
             job = _404(s.get(Job, job_id))
             a = job.application
             if a and (state := recovery.view(s, a)):
+                if recovery.continue_recovery(s, a, state):
+                    s.flush()
+                    return {"task_id": recovery.queued(s, a)}
                 # Keep the original task's inputs and approval. Enqueue alone would return its
                 # id without advancing either clock or letting the worker take it while paused.
                 tid = recovery.queued(s, a)

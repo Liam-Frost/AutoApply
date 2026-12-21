@@ -164,6 +164,9 @@ def test_complete_rejection_is_tried_again_after_the_cool_down(scenario):
     with db.session() as s:
         assert not s.get(Draft, ctx["snapshot"]["draft"]).schema["submission_authorization"]["pressed"]
         assert s.query(Task).filter_by(kind="mail", ref=f"confirm:{ctx['app_id']}").count() == 1
+        retry = s.query(Task).filter_by(kind="apply", status="queued").one()
+        with tasks.request_context(retry):
+            assert not tasks.asked_now()
     assert take(ctx)
     approval.reserve(token, {})
     with pytest.raises(ValueError):
