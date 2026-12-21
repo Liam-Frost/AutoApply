@@ -1077,3 +1077,20 @@ def test_an_invitation_read_back_from_before_the_applicant_closed_it_does_not_op
         s.flush()
         assert mail.reopen_after_rejection(s, app, "interview", invited) is False
         assert mail.reopen_after_rejection(s, app, "interview", AT + timedelta(days=12)) is True
+
+
+@pytest.mark.parametrize("mark", ["Begin forwarded message:", "On Mon, 5 May 2031, Dana Lee <dana@acme.example> wrote:"])
+def test_a_forwarded_invitation_keeps_what_it_says_and_an_answered_one_does_not(mark):
+    """The time and the sentence copied from a forwarded invitation were checked against the forwarder's own line,
+    and dropped. The mail passed on is what a forward tells; a mail quoted below a reply was told before."""
+    from autoapply import mail_recruitment as m
+
+    said = "We would like to invite you to an interview on 12 May 2031 at 10:00 PDT."
+    body = f"Please see below and confirm.\n\n{mark}\n> From: Dana Lee <dana@acme.example>\n> {said}"
+    facts = {"category": "interview", "due_text": "12 May 2031 at 10:00 PDT",
+             "recruitment": {"kind": "invitation", "round_type": "interview", "evidence": said}}
+    for subject, kept in (("Fwd: Interview with Acme", True), ("Re: Interview with Acme", mark.startswith("Begin"))):
+        got = m.extract(facts, subject, body, [])
+        assert (got["evidence"] == said and got["time_quoted"]) is kept, (subject, got)
+    # a decision is still the sender's own sentence only
+    assert "regret" not in " ".join(m.sentences("Fwd: Update", "FYI\n\nBegin forwarded message:\n> We regret to inform you."))

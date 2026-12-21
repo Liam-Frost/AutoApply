@@ -90,8 +90,14 @@ def ensure(s, doc: Document, *, replace=False) -> MaterialVersion:
                           project_json=project, capabilities_json=caps, source_version_id=meta.get("source_version_id"))
     s.add(row)
     s.flush()
+    # What the applicant chose for the document goes with it to its new file: that it is the one used by default, and
+    # where it is used. What was said of the old file's content (reviewed, its fields, until when it is valid) does
+    # not. (A replaced file began with nothing: the default résumé, replaced, was no longer the default, and the
+    # older résumé beside it was the one sent.)
+    before = permission(s, prev.id).allowed_for_json if prev else {}
+    carried = {k: before[k] for k in ("default", "channels", "directions", "language") if before.get(k)}
     s.add(MaterialPermission(material_version_id=row.id, revision=1, roles_json=[caps["role"]],
-                             allowed_for_json={}, state="archived" if meta.get("archived") else "active" if doc.active else "inactive"))
+                             allowed_for_json=carried, state="archived" if meta.get("archived") else "active" if doc.active else "inactive"))
     s.flush()
     return row
 

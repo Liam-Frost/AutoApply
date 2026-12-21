@@ -684,7 +684,9 @@ def triage(subject: str, sender: str, body: str, received: datetime | None = Non
     below = mail_recruitment.earlier(body)
     if below:
         numbered += ("\n\nBelow the message, the mail it forwards or answers (context for what the sender's words are about: "
-                     "the kind of mail, names, dates, links. Not sentences to cite):\n" + below[:4000])
+                     "the kind of mail, names, dates, links. Not sentences to cite as a decision"
+                     + ("; a date, a round or a link of the forwarded mail is quoted from it, word for word" if mail_recruitment.forwarded(subject, body) else "")
+                     + "):\n" + below[:4000])
     return llm.json(
         f"From: {sender}\nSubject: {subject}\n{_sent_line(received)}\n\n{numbered}",
         TRIAGE_SCHEMA, small=True, max_tokens=2400, system=prompts.get("mail_triage"),     # (the facts are part of the answer)

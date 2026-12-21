@@ -1,6 +1,7 @@
 """Isolated legacy databases. No releases or user files are modified."""
 from contextlib import closing
 from pathlib import Path
+import json
 import sqlite3
 
 import pytest
@@ -105,12 +106,13 @@ def test_interrupted_inventory_resumes_after_last_committed_batch(legacy, monkey
         assert s.query(MaterialVersion).count() == 3 and s.query(MaterialVersion).filter_by(document_id=2).count() == 1
 
 
-@pytest.mark.parametrize("table,status,after", [("tasks", "running", "running"), ("outgoing", "sending", "failed"),
+@pytest.mark.parametrize("table,status,after", [("tasks", "running", "waiting_human"), ("outgoing", "sending", "failed"),
                                                 ("applications", "submit_unknown", "submit_unknown")])
 def test_what_the_version_before_left_unfinished_is_taken_over(legacy, table, status, after):
     """The program did not start on a library with one task cut off or one outcome not known - ordinary states of
-    the version before. They are taken over: the task is left for the start's recovery, the outcome stays not known,
-    and a mail cut off in the sending is shown as failed, never sent again by itself."""
+    the version before. They are taken over: a task that reaches outside the program waits for the applicant's word
+    (run again by itself it sent its mail twice, or ended "428" for what this version asks of a task), the outcome
+    stays not known, and a mail cut off in the sending is shown as failed, never sent again by itself."""
     from autoapply import db
 
     with closing(sqlite3.connect(legacy)) as old:
@@ -126,3 +128,7 @@ def test_what_the_version_before_left_unfinished_is_taken_over(legacy, table, st
             said = say.recognise(kept)      # (as the outbox reads it for the page)
             assert "Sent folder" in say.render(said, "en") and "Envoyés" in say.render(said, "fr") and "已发送" in say.render(said, "zh")
     assert db.get_setting("migrated.material_guard.v1")["interrupted_mail"] == ([42] if table == "outgoing" else [])
+    held = db.get_setting("migrated.material_guard.v1")["interrupted_tasks"]
+    with closing(sqlite3.connect(legacy)) as new:
+        waits = [json.loads(p or "{}").get("waits_for") for (p,) in new.execute("SELECT payload FROM tasks WHERE status='waiting_human'")]
+    assert (len(held) >= 1 and "interrupted" in waits) if table == "tasks" else held == []
