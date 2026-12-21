@@ -902,9 +902,15 @@ def test_what_was_read_before_only_https_and_exact_addresses_is_still_read(monke
     opened = []
     monkeypatch.setattr("autoapply.sources.careers_access._public_link", lambda base, url: url if url.startswith("https://") else None)
     monkeypatch.setattr(readers.browser, "open_page", lambda *a, **kw: opened.append(kw["url"]) or nullcontext(Mock()))
-    with readers.public_page("http://example.test/careers"):
-        pass
+    page = Mock()
+    went = page.goto
+    went.return_value = None
+    monkeypatch.setattr(readers.browser, "open_page", lambda *a, **kw: opened.append(kw["url"]) or nullcontext(page))
+    with readers.public_page("http://example.test/careers") as read:
+        read.goto("http://example.test/careers")      # (the scan goes to the address it has)
+        read.goto("http://another.test/")
     assert opened == ["https://example.test/careers"]
+    assert [c.args[0] for c in went.call_args_list] == ["https://example.test/careers", "http://another.test/"]
 
     same = watch._same_posting_page
     assert same("https://example.test/jobs/123", "https://example.test/jobs/123/")
