@@ -3148,7 +3148,10 @@ def upload_document(kind: str = Form(...), file: UploadFile = File(...), profile
                 # set up stays the one linked.)
                 held = [o for o in s.query(Document).filter(Document.kind == kind, Document.id != d.id, Document.job_id.is_(None))
                         if material_versions.describe(s, o).get("default")]
-                if all((o.meta or {}).get("default_by") == "upload" for o in held):
+                # Nor a scan over a file with its text: the default is also the file postings are scored by, and a
+                # scan has nothing to score them by.
+                reads = lambda doc: bool((material_versions.current(s, doc.id).capabilities_json or {}).get("can_read"))  # noqa: E731
+                if all((o.meta or {}).get("default_by") == "upload" for o in held) and (reads(d) or not any(reads(o) for o in held)):
                     for other in held:
                         material_versions.update(s, other, {"default": False})
                     material_versions.update(s, d, {"default": True})

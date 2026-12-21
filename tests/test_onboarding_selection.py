@@ -267,3 +267,24 @@ def test_a_pdf_is_sent_before_the_word_file_and_a_new_upload_is_the_one_used(app
     r = c.post("/api/documents", data={"kind": "transcript", "profile_init": "off"}, files={"file": ("cv-2027.txt", b"courses and grades 2027", "text/plain")})
     rows = {d["id"]: d for d in c.get("/api/documents").json()}
     assert rows[ids[0]]["default"] is True and not rows[r.json()["id"]].get("default")
+
+
+def test_a_scan_uploaded_later_does_not_take_the_default_from_a_file_with_its_text(app_env):
+    """The default is also the file postings are scored by: a scan has no text, and with it as the default no
+    posting was scored although a readable file was there."""
+    import io
+    from fastapi.testclient import TestClient
+    from pypdf import PdfWriter
+    from autoapply.api.main import app
+
+    c = TestClient(app)
+    first = c.post("/api/documents", data={"kind": "transcript", "profile_init": "off"}, files={"file": ("grades.txt", b"courses and grades", "text/plain")})
+    assert first.status_code == 200, first.text
+    blank = PdfWriter()
+    blank.add_blank_page(width=300, height=300)
+    buf = io.BytesIO()
+    blank.write(buf)
+    scan = c.post("/api/documents", data={"kind": "transcript", "profile_init": "off"}, files={"file": ("scan.pdf", buf.getvalue(), "application/pdf")})
+    assert scan.status_code == 200, scan.text
+    rows = {d["id"]: d for d in c.get("/api/documents").json()}
+    assert rows[first.json()["id"]]["default"] is True and not rows[scan.json()["id"]].get("default")
