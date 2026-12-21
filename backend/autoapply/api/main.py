@@ -3147,7 +3147,7 @@ def upload_document(kind: str = Form(...), file: UploadFile = File(...), profile
                 material_versions.check(s, d, expected_revision)
                 if d.job_id or d.kind != kind:
                     raise HTTPException(409, "document_kind_changed")
-                d.name, d.path, d.active, d.meta = name, str(dest), 1, {}
+                d.name, d.path, d.active, d.meta = name, str(dest), 1, {k: v for k, v in (d.meta or {}).items() if k == "default_by"}
             else:
                 d = Document(kind=kind, name=name, path=str(dest))
                 s.add(d)
@@ -3155,6 +3155,24 @@ def upload_document(kind: str = Form(...), file: UploadFile = File(...), profile
             if receipt:
                 receipt.result_ref = str(d.id)
             material_versions.ensure(s, d, replace=replace_id is not None)
+            if replace_id is None and kind in SINGLETON and kind != "cl_template":
+                # A new upload of a kind there is one of (the résumé, the transcript) is the one to use from now on:
+                # it becomes the kind's default, and the one before stays in the library, no longer the default.
+                # (It used to switch the old one off. With several kept, the choice went by the words a posting
+                # shares with each - and an older résumé that shared more was sent in place of the new one.)
+                # Not over a default the applicant chose themselves: that one stays until they choose another.
+                # (Not a letter template: it is set up after it is uploaded - its editable part chosen - and the one
+                # set up stays the one linked.)
+                held = [o for o in s.query(Document).filter(Document.kind == kind, Document.id != d.id, Document.job_id.is_(None))
+                        if material_versions.describe(s, o).get("default")]
+                # Nor a scan over a file with its text: the default is also the file postings are scored by, and a
+                # scan has nothing to score them by.
+                reads = lambda doc: bool((material_versions.current(s, doc.id).capabilities_json or {}).get("can_read"))  # noqa: E731
+                if all((o.meta or {}).get("default_by") == "upload" for o in held) and (reads(d) or not any(reads(o) for o in held)):
+                    for other in held:
+                        material_versions.update(s, other, {"default": False})
+                    material_versions.update(s, d, {"default": True})
+                    d.meta = {**(d.meta or {}), "default_by": "upload"}      # (after update: a default set there is a chosen one)
             out = {"id": d.id, "name": name, **material_versions.describe(s, d)}
     except Exception:
         dest.unlink(missing_ok=True)

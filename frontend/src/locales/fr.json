@@ -5615,6 +5615,7 @@
       "preferred_direction": "Domaine correspondant",
       "preferred_channel": "Canal correspondant",
       "default": "Document par défaut",
+      "finished": "Un PDF, prêt à envoyer",
       "coverage": "Correspond aux exigences",
       "eligible": "Admissible",
       "requirements": "Vérifier les exigences de l’annonce.",

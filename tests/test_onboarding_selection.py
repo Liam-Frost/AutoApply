@@ -132,6 +132,8 @@ def test_empty_profile_one_finished_resume_then_explicit_same_name_version(app_e
     queued = client.post(f"/api/jobs/{jid}/draft", json={"input_id": chosen["input_id"],
                          "expected_revision": job["material_revision"], "request_id": "choose-first"})
     assert queued.status_code == 200
+    # (the second upload became the kind's default, which is a change to the first one's permission: its revision is read again)
+    first = {**first, "revision": next(d for d in client.get("/api/documents").json() if d["id"] == first["id"])["revision"]}
     second, _ = upload("New profile", "replacement", replace=first)
     assert first["version_id"] != second["version_id"]
     seen = []
@@ -219,3 +221,70 @@ def test_a_rescanned_posting_text_does_not_make_a_plan_stale(app_env):
         s.flush()
         assert material_plans.verify_input(s, job, plan) == []
         assert material_plans.require_input(s, job, plan.id).id == plan.id
+
+
+def test_a_pdf_is_sent_before_the_word_file_and_a_new_upload_is_the_one_used(app_env):
+    """Two things that 2.2.0 did by having one résumé in use: the Word file a résumé is written in did not go out in
+    place of its PDF, and a résumé uploaded over an older one was the one sent."""
+    from fastapi.testclient import TestClient
+    from autoapply.api.main import app
+    from autoapply.material_selection import select
+
+    doc = {"kind": "resume_site", "role": "finished", "name": "resume.pdf", "format": "pdf", "can_send": True,
+           "permitted": True, "valid": True, "state": "active", "language": "en", "size_bytes": 900, "text": "storage"}
+    word = {**doc, "kind": "resume_docx", "role": "source", "name": "resume.docx", "format": "docx", "version_id": 2,
+            "document_id": 2, "text": "storage and queues"}      # (uploaded later, and sharing more words with the posting)
+    req = {"channel": "web", "language": "en", "description": "storage and queues"}
+    got = select([{**doc, "version_id": 1, "document_id": 1}, word], req)
+    assert got["selected"] == 1 and got["alternatives"][0]["reason"] == "finished"
+    # where the file is to be worked on, not sent as it is, the format decides nothing
+    assert select([{**doc, "version_id": 1, "document_id": 1, "role": "source", "can_edit": True}, {**word, "can_edit": True}],
+                  {**req, "method": "tailor"})["selected"] == 2
+    # two PDFs: the one that shares more with the posting, and it is said to be for that - not for being newer
+    more = select([{**doc, "version_id": 1, "document_id": 1, "text": "storage and queues"}, {**doc, "version_id": 5, "document_id": 5}], req)
+    assert more["selected"] == 1 and more["reasons"] != ["newest"]
+    assert select([{**doc, "version_id": 1, "document_id": 1}, {**doc, "version_id": 5, "document_id": 5}], req)["reasons"] == ["newest"]
+    # a scan has no text to score postings by: it is not put before the Word file that has
+    scan = {**doc, "version_id": 1, "document_id": 1, "can_read": False, "can_send": False, "reasons": ["image_only"], "text": ""}
+    assert select([scan, {**word, "can_read": True}], req)["selected"] == 2
+
+    c = TestClient(app)
+    ids = []
+    for name in ("cv-2025.txt", "cv-2026.txt"):
+        r = c.post("/api/documents", data={"kind": "transcript", "profile_init": "off"}, files={"file": (name, b"courses and grades " + name.encode(), "text/plain")})
+        assert r.status_code == 200, r.text
+        ids.append(r.json()["id"])
+    rows = {d["id"]: d for d in c.get("/api/documents").json()}
+    assert rows[ids[1]]["default"] is True and not rows[ids[0]].get("default") and rows[ids[0]]["active"]
+    # its form saved with the box as it was (another property changed) chose nothing: the next upload is still the one used
+    assert c.patch(f"/api/documents/{ids[1]}", json={"default": True, "language": "en", "expected_revision": rows[ids[1]]["revision"], "request_id": "language"}).status_code == 200
+    r = c.post("/api/documents", data={"kind": "transcript", "profile_init": "off"}, files={"file": ("cv-2026b.txt", b"courses and grades 2026b", "text/plain")})
+    rows = {d["id"]: d for d in c.get("/api/documents").json()}
+    assert rows[r.json()["id"]]["default"] is True and not rows[ids[1]].get("default")
+    # a default they chose themselves is not taken by the next upload
+    chosen = rows[ids[0]]
+    assert c.patch(f"/api/documents/{ids[0]}", json={"default": True, "expected_revision": chosen["revision"], "request_id": "choose"}).status_code == 200
+    r = c.post("/api/documents", data={"kind": "transcript", "profile_init": "off"}, files={"file": ("cv-2027.txt", b"courses and grades 2027", "text/plain")})
+    rows = {d["id"]: d for d in c.get("/api/documents").json()}
+    assert rows[ids[0]]["default"] is True and not rows[r.json()["id"]].get("default")
+
+
+def test_a_scan_uploaded_later_does_not_take_the_default_from_a_file_with_its_text(app_env):
+    """The default is also the file postings are scored by: a scan has no text, and with it as the default no
+    posting was scored although a readable file was there."""
+    import io
+    from fastapi.testclient import TestClient
+    from pypdf import PdfWriter
+    from autoapply.api.main import app
+
+    c = TestClient(app)
+    first = c.post("/api/documents", data={"kind": "transcript", "profile_init": "off"}, files={"file": ("grades.txt", b"courses and grades", "text/plain")})
+    assert first.status_code == 200, first.text
+    blank = PdfWriter()
+    blank.add_blank_page(width=300, height=300)
+    buf = io.BytesIO()
+    blank.write(buf)
+    scan = c.post("/api/documents", data={"kind": "transcript", "profile_init": "off"}, files={"file": ("scan.pdf", buf.getvalue(), "application/pdf")})
+    assert scan.status_code == 200, scan.text
+    rows = {d["id"]: d for d in c.get("/api/documents").json()}
+    assert rows[first.json()["id"]]["default"] is True and not rows[scan.json()["id"]].get("default")
