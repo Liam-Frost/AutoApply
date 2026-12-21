@@ -3138,6 +3138,15 @@ def upload_document(kind: str = Form(...), file: UploadFile = File(...), profile
             if receipt:
                 receipt.result_ref = str(d.id)
             material_versions.ensure(s, d, replace=replace_id is not None)
+            if replace_id is None and kind in SINGLETON:
+                # A new upload of a kind there is one of (the résumé, the transcript) is the one to use from now on:
+                # it becomes the kind's default, and the one before stays in the library, no longer the default.
+                # (It used to switch the old one off. With several kept, the choice went by the words a posting
+                # shares with each - and an older résumé that shared more was sent in place of the new one.)
+                for other in s.query(Document).filter(Document.kind == kind, Document.id != d.id, Document.job_id.is_(None)):
+                    if material_versions.describe(s, other).get("default"):
+                        material_versions.update(s, other, {"default": False})
+                material_versions.update(s, d, {"default": True})
             out = {"id": d.id, "name": name, **material_versions.describe(s, d)}
     except Exception:
         dest.unlink(missing_ok=True)

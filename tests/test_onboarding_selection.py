@@ -132,6 +132,8 @@ def test_empty_profile_one_finished_resume_then_explicit_same_name_version(app_e
     queued = client.post(f"/api/jobs/{jid}/draft", json={"input_id": chosen["input_id"],
                          "expected_revision": job["material_revision"], "request_id": "choose-first"})
     assert queued.status_code == 200
+    # (the second upload became the kind's default, which is a change to the first one's permission: its revision is read again)
+    first = {**first, "revision": next(d for d in client.get("/api/documents").json() if d["id"] == first["id"])["revision"]}
     second, _ = upload("New profile", "replacement", replace=first)
     assert first["version_id"] != second["version_id"]
     seen = []
@@ -219,3 +221,31 @@ def test_a_rescanned_posting_text_does_not_make_a_plan_stale(app_env):
         s.flush()
         assert material_plans.verify_input(s, job, plan) == []
         assert material_plans.require_input(s, job, plan.id).id == plan.id
+
+
+def test_a_pdf_is_sent_before_the_word_file_and_a_new_upload_is_the_one_used(app_env):
+    """Two things that 2.2.0 did by having one résumé in use: the Word file a résumé is written in did not go out in
+    place of its PDF, and a résumé uploaded over an older one was the one sent."""
+    from fastapi.testclient import TestClient
+    from autoapply.api.main import app
+    from autoapply.material_selection import select
+
+    doc = {"kind": "resume_site", "role": "finished", "name": "resume.pdf", "format": "pdf", "can_send": True,
+           "permitted": True, "valid": True, "state": "active", "language": "en", "size_bytes": 900, "text": "storage"}
+    word = {**doc, "kind": "resume_docx", "role": "source", "name": "resume.docx", "format": "docx", "version_id": 2,
+            "document_id": 2, "text": "storage and queues"}      # (uploaded later, and sharing more words with the posting)
+    req = {"channel": "web", "language": "en", "description": "storage and queues"}
+    got = select([{**doc, "version_id": 1, "document_id": 1}, word], req)
+    assert got["selected"] == 1 and got["alternatives"][0]["reason"] == "finished"
+    # where the file is to be worked on, not sent as it is, the format decides nothing
+    assert select([{**doc, "version_id": 1, "document_id": 1, "role": "source", "can_edit": True}, {**word, "can_edit": True}],
+                  {**req, "method": "tailor"})["selected"] == 2
+
+    c = TestClient(app)
+    ids = []
+    for name in ("cv-2025.txt", "cv-2026.txt"):
+        r = c.post("/api/documents", data={"kind": "transcript", "profile_init": "off"}, files={"file": (name, b"courses and grades " + name.encode(), "text/plain")})
+        assert r.status_code == 200, r.text
+        ids.append(r.json()["id"])
+    rows = {d["id"]: d for d in c.get("/api/documents").json()}
+    assert rows[ids[1]]["default"] is True and not rows[ids[0]].get("default") and rows[ids[0]]["active"]

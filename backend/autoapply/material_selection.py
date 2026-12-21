@@ -239,8 +239,9 @@ def scope_problem(options, requirements):
 
 def select(candidates: list[dict], requirements: dict) -> dict:
     """Eligibility precedes ranking. Several eligible files never stop the choice: the pinned one, then the one the
-    applicant scoped to this posting, then their default, then the best match, then the newest - and the result says
-    which reason decided."""
+    applicant scoped to this posting, then their default, then - for a file sent as it is - the one made to be sent
+    (a PDF before the Word file it is written in), then the best match, then the newest - and the result says which
+    reason decided. (A résumé kept as a PDF and as Word, the Word one uploaded later, went out as the .docx.)"""
     pinned = requirements.get("version_id")
     ranked, alternatives = [], []
     wants = terms(requirements.get("description"))
@@ -253,10 +254,11 @@ def select(candidates: list[dict], requirements: dict) -> dict:
         if why:
             continue
         hits = sorted(terms(c.get("text")) & wants)
+        finished = requirements.get("method", "direct") == "direct" and c.get("format") == "pdf"
         rank = (int(c["version_id"] == pinned), int(bool(c.get("directions"))),
-                int(bool(c.get("channels"))), int(bool(c.get("default"))), len(hits))
+                int(bool(c.get("channels"))), int(bool(c.get("default"))), int(finished), len(hits))
         row["hits"] = hits
-        row["reason"] = next((key for key, yes in zip(("pinned", "preferred_direction", "preferred_channel", "default", "coverage"), rank) if yes), "eligible")
+        row["reason"] = next((key for key, yes in zip(("pinned", "preferred_direction", "preferred_channel", "default", "finished", "coverage"), rank) if yes), "eligible")
         ranked.append(((*rank, c.get("document_id") or 0, c["version_id"]), row))
     ranked.sort(key=lambda pair: pair[0], reverse=True)
     result = {"selected": None, "reasons": [], "alternatives": alternatives}
