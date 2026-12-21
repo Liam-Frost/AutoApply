@@ -54,6 +54,10 @@ def public_page(url, clues=None, *, oracle_site=False, blocked=None):
         if blocked is not None and req.resource_type in _NEEDED:
             blocked.append(req.url)
 
+    if url[:7].lower() == "http://" and not _public_link("", url):
+        # An address kept without the "s" (an employer followed before only HTTPS was read) is read over HTTPS, where
+        # every careers site answers. (It was refused at each scan: "An HTTPS recruitment site is required".)
+        url = "https://" + url[7:]
     origin = urlsplit(url)
     if not _public_link("", url):
         raise ValueError("An HTTPS recruitment site is required")

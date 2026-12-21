@@ -889,3 +889,38 @@ def test_rendered_links_wait_for_a_script_drawn_list(monkeypatch, quiet):
     links = readers.rendered_links("https://demo.example/careers")
     assert steps == ["goto", ("networkidle", 8000), "pause", "read"]
     assert any("job-boards.greenhouse.io/demo" in str(link) for link in links)
+
+
+def test_what_was_read_before_only_https_and_exact_addresses_is_still_read(monkeypatch):
+    """Three things a followed site did since 2.2.0 that made every scan of it an error or a posting without its
+    text: an address kept as http://, a feed that answers with its www address, a posting whose address the site
+    rewrites."""
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from autoapply.sources import careers_readers as readers, public, watch
+
+    opened = []
+    monkeypatch.setattr("autoapply.sources.careers_access._public_link", lambda base, url: url if url.startswith("https://") else None)
+    monkeypatch.setattr(readers.browser, "open_page", lambda *a, **kw: opened.append(kw["url"]) or nullcontext(Mock()))
+    with readers.public_page("http://example.test/careers"):
+        pass
+    assert opened == ["https://example.test/careers"]
+
+    same = watch._same_posting_page
+    assert same("https://example.test/jobs/123", "https://example.test/jobs/123/")
+    assert same("https://example.test/jobs/123", "https://example.test/jobs/123-software-intern")
+    assert same("https://example.test/jobs/123", "https://example.test/en-ca/jobs/123")
+    assert not same("https://example.test/jobs/123", "https://example.test/jobs")          # sent back to the list
+    assert not same("https://example.test/jobs/123", "https://another.test/jobs/123")
+    assert not same("https://example.test/jobs?id=123", "https://example.test/jobs?id=456")
+
+    def serve(req):
+        if req.url.host == "example.test":
+            return httpx.Response(301, headers={"location": "https://www.example.test/jobs/rss"})
+        if req.url.host == "www.example.test":
+            return httpx.Response(200, text='<?xml version="1.0"?><rss><channel><item><title>Demo: Intern</title>'
+                                            '<link>https://www.example.test/jobs/1</link></item></channel></rss>')
+        return httpx.Response(200, text="elsewhere")
+    real = httpx.Client
+    monkeypatch.setattr(public.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(serve), **kw))
+    assert [r["title"] for r in public.feed("https://example.test/jobs/rss", "demo", "demo")] == ["Intern"]
