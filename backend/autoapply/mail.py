@@ -1247,8 +1247,12 @@ def reopen_after_rejection(s: Any, a: Application, category: str, received: date
 
     times = [m.received_at for m in s.query(MailEvent).filter_by(application_id=a.id, category="rejection")
              if m.received_at and (m.recruitment_signal or {}).get("disposition") == "applied"]
-    if not times:
-        times = [e.at for e in s.query(ApplicationEvent).filter_by(application_id=a.id, new="rejected") if e.at]
+    # A rejection that did not come by mail - the applicant's own word, the employer's site - is the moment it was
+    # recorded: it counts beside the mails'. (With an older rejection mail on file only that mail's time was looked at,
+    # and an invitation from between the two, read back later, opened again what had been closed after it.) A
+    # rejection recorded from a mail is that mail's time, not the moment the mail was read.
+    events = [e for e in s.query(ApplicationEvent).filter_by(application_id=a.id, new="rejected") if e.at]
+    times += [e.at for e in events if e.source != "mail"] if times else [e.at for e in events]
     if received is not None and times and _utc(received) <= max(_utc(t) for t in times):
         return False
     since = mail_outcomes._closed_at(s, a)
