@@ -780,6 +780,18 @@ def make_draft(job_id: int, body: dict[str, Any] = Body(default={})) -> dict[str
     return _start_draft(job_id, body)
 
 
+def draft_now(job_id: int, instructions: str = "") -> dict[str, Any]:
+    """The same request from where there is no page that read the posting first: the chat's "apply" and "retry", a
+    card's "try again" on the phone. The word is given now, about the posting as it is now - so the request is made
+    with the posting's present revision and a number of its own. (These called the route with nothing, as before the
+    revision was asked for, and every one of them was refused: "version_required".)"""
+    from uuid import uuid4
+
+    with db.session() as s:
+        revision = material_plans.job_revision(_404(s.get(Job, job_id)))
+    return _start_draft(job_id, {"expected_revision": revision, "request_id": uuid4().hex, "instructions": instructions})
+
+
 def _start_draft(job_id: int, body: dict[str, Any]) -> dict[str, Any]:
     from .. import browser_policy
 
@@ -1360,7 +1372,11 @@ def not_submitted(application_id: int, body: dict[str, Any] = Body(default={})) 
         a = _404(s.get(Application, application_id))
         from .. import verification_recovery
         shown = verification_recovery.view(s, a)
-        if shown and shown["phase"] != "unknown":
+        # While a run has the application (it is working, or the window is with the applicant) its outcome is that
+        # run's to report. In every other state of a recovery - looking for a receipt, waiting, paused, put off - the
+        # applicant's word settles it. (Only "looking for a receipt" took it; an application left "paused" with the
+        # outcome not known could not be said to be unsent.)
+        if shown and shown["phase"] in ("running", "handoff"):
             raise HTTPException(409, T("server.recovery.stale"))
         if a.status != UNKNOWN:
             raise _already_sent(a) if a.status in SENT else HTTPException(409, T("server.api.main.thisApplicationIsNot"))
@@ -1559,7 +1575,8 @@ def list_todos(status: str = "open") -> list[dict[str, Any]]:
             # where the application the card is about stands: what the card offers follows from that, not from the card
             about = j.application if j is not None else None
             if about is not None and (p.get("draft_id") or p.get("application_id") or r["ref"].startswith("application:") or r["kind"] in ("failed", "submit")):
-                r["application"] = {"id": about.id, "status": about.status}
+                # ("seen": what "it was not submitted" is said about - the card says it of the outcome it shows)
+                r["application"] = {"id": about.id, "status": about.status, "seen": delivery_review.resolution(s, about)}
                 if p.get("recovery") or r["kind"] == "captcha":
                     from .. import verification_recovery
                     r["recovery"] = verification_recovery.view(s, about)

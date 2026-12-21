@@ -158,8 +158,20 @@ def perform(what: str, ids: list[int]) -> str:
         finally:
             tasks.by_hand.reset(asked)
         return "a scan for new postings was started"
-    if what in ("apply", "not_applying"):
-        got = api.bulk_jobs({"action": "draft" if what == "apply" else "skip", "ids": ids})
+    if what == "apply":
+        from fastapi import HTTPException
+        from . import delivery_review
+
+        got = {"done": 0, "skipped": 0}
+        for jid in ids:
+            try:
+                api.draft_now(jid)
+                got["done"] += 1
+            except (HTTPException, delivery_review.Conflict):
+                got["skipped"] += 1
+        return f"{what}: {got['done']} done, {got['skipped']} could not be (already sent, offline, or no link to apply)"
+    if what == "not_applying":
+        got = api.bulk_jobs({"action": "skip", "ids": ids})
         return f"{what}: {got.get('done', 0)} done, {got.get('skipped', 0)} could not be (already sent, offline, or no link to apply)"
     if what in ("retry", "stop"):
         done = []
@@ -172,7 +184,7 @@ def perform(what: str, ids: list[int]) -> str:
             if what == "retry":
                 asked = tasks.by_hand.set(True)
                 try:
-                    api.make_draft(job_id, {})
+                    api.draft_now(job_id)
                 finally:
                     tasks.by_hand.reset(asked)
             else:
