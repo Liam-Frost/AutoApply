@@ -54,6 +54,11 @@ def public_page(url, clues=None, *, oracle_site=False, blocked=None):
         if blocked is not None and req.resource_type in _NEEDED:
             blocked.append(req.url)
 
+    secured = url[:7].lower() == "http://" and not _public_link("", url)
+    if secured:
+        # An address kept without the "s" (an employer followed before only HTTPS was read) is read over HTTPS, where
+        # every careers site answers. (It was refused at each scan: "An HTTPS recruitment site is required".)
+        url = "https://" + url[7:]
     origin = urlsplit(url)
     if not _public_link("", url):
         raise ValueError("An HTTPS recruitment site is required")
@@ -149,6 +154,8 @@ def public_page(url, clues=None, *, oracle_site=False, blocked=None):
         moved, sent_on = {}, []      # navigations sent on to where their site redirected them
 
         def goto(target, **kw):
+            if secured and target[:7].lower() == "http://" and urlsplit(target).hostname == origin.hostname:
+                target = "https://" + target[7:]      # (the caller still has the address as it was kept)
             # (a navigation sent on is followed here, so that the caller gets the page it asked for, with its status)
             response = opened(target, **kw)
             final = moved.pop(response.url, None) if response is not None else None

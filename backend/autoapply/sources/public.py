@@ -556,7 +556,10 @@ def feed(url: str, board: str, scope: str, style: str = "employer: title") -> It
         r = c.get(url)
         for _ in range(5):
             redirect = getattr(r, "next_request", None)
-            if not redirect or redirect.url.host != urlparse(url).hostname or redirect.url.scheme != "https":
+            # (the same site with or without "www." is the same site: a feed that answers 301 to its www address was
+            # an error at every scan)
+            if (not redirect or redirect.url.scheme != "https"
+                    or redirect.url.host.removeprefix("www.") != (urlparse(url).hostname or "").removeprefix("www.")):
                 break
             r = c.get(redirect.url)
         r.raise_for_status()
