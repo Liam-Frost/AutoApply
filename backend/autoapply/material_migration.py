@@ -73,6 +73,24 @@ LIVE = (("tasks", "status='running'"), ("outgoing", "status IN ('sending','unkno
 SAVED = (("outgoing", "status='sending'"), ("delivery_attempts", "state IN ('sending','reserved')"))
 
 
+# Work whose one step is to send something. One that was running when the version before stopped, or when a copy was
+# made, is not taken up again by the start's recovery as if nothing had happened since: whether it sent is not in this
+# database. (A mail task ran again and sent its mail a second time.) Everything else - a scan, a file being written,
+# an application, whose own recovery asks what was sent - goes on by itself as before.
+OUTWARD = ("submit", "send", "deliver", "mail_reply")
+INTERRUPTED = "interrupted"      # what such a task waits for: the applicant's "try them again", nothing else
+
+
+def _hold_running(db) -> list[int]:
+    """The OUTWARD tasks that were running wait for the applicant. Returns their ids."""
+    marks = ",".join("?" * len(OUTWARD))
+    held = [row[0] for row in db.execute(f"SELECT id FROM tasks WHERE status='running' AND kind IN ({marks})", OUTWARD)]
+    for task_id in held:
+        db.execute("UPDATE tasks SET status='waiting_human', payload=json_set(COALESCE(payload,'{}'),'$.waits_for',?) WHERE id=?",
+                   (INTERRUPTED, task_id))
+    return held
+
+
 def _active(db, tables, states=LIVE):
     for table, clause in states:
         if table in tables and db.execute(f"SELECT 1 FROM {table} WHERE {clause} LIMIT 1").fetchone():
@@ -157,6 +175,8 @@ def verify_archive(staging: Path, *, relocating=False):
             raise ValueError("backup_schema")
         if relocating:
             _active(saved, tables, SAVED)
+            if "tasks" in tables:
+                _hold_running(saved)
         if _guard(saved, tables) and not {"material_permissions", "material_versions", "delivery_attempts"} <= tables:
             raise ValueError("backup_schema")
         checked, versions = {}, {}
@@ -291,7 +311,8 @@ def take_over(c, checkpoint):
                                           "('apply','submit','send','deliver','draft','auto_apply','discover','tailor','cover_letter','profile_init')")]
     if queued:
         db.executemany("UPDATE tasks SET status='waiting_human' WHERE id=?", [(i,) for i in queued])
-    record = {**checkpoint, "writer": WRITER_VERSION, "held_tasks": queued, "interrupted_mail": _interrupted_mail(db)}
+    record = {**checkpoint, "writer": WRITER_VERSION, "held_tasks": queued, "interrupted_tasks": _hold_running(db),
+              "interrupted_mail": _interrupted_mail(db)}
     db.execute("INSERT INTO settings(key,value) VALUES (?,?)", (GUARD, json.dumps(record)))
 
 

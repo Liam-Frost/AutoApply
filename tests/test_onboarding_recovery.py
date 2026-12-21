@@ -295,6 +295,7 @@ def test_a_copy_made_while_a_task_ran_is_restored(app_env):
     _source()
     with db.session() as s:
         s.add(Task(kind="mail", ref="check", status="running"))
+        s.add(Task(kind="mail_reply", ref="todo:7", status="running", payload={"todo_id": 7}))
     exported = backup.export()
     with db.session() as s:
         s.query(Task).delete()      # (the task ended long ago in the library that is running)
@@ -302,4 +303,7 @@ def test_a_copy_made_while_a_task_ran_is_restored(app_env):
     backup.restore(exported["path"])
     db.init_db()
     with db.session() as s:
-        assert [t.status for t in s.query(Task)] == ["running"]
+        # reading the mailbox is taken up by the start's recovery; one that writes and sends a reply waits for the
+        # applicant's word (what it did after the copy was made is not in the copy: run again, it sent a second reply)
+        assert {t.kind: (t.status, (t.payload or {}).get("waits_for")) for t in s.query(Task)} == {
+            "mail": ("running", None), "mail_reply": ("waiting_human", "interrupted")}

@@ -858,3 +858,25 @@ def test_every_task_kind_has_a_name_in_the_task_list(app_env):
     for (kind, op), _ in humanize.TASK_OPERATION.items():
         assert humanize.task_label(kind, {"operation": op}) not in (kind, humanize.task_label(kind))
     assert humanize.task_label("careers", {"operation": "something new"}) == humanize.task_label("careers")
+
+
+def test_a_task_interrupted_by_the_upgrade_waits_for_the_applicant_s_word_and_is_then_about_the_profile_as_it_is(app_env):
+    """Held at the upgrade (material_migration), it is not put back because something else was dealt with; put back on
+    "try them again", a profile task of the version before - which names no revision - does not end "428"."""
+    from autoapply import handlers, material_inputs, tasks
+    from autoapply.models import Task
+
+    with db.session() as s:
+        s.add(Task(kind="profile_init", ref="profile", status="waiting_human", payload={"notes": "", "waits_for": "interrupted"}))
+    assert handlers.resume_waiting("account:idp:google") == 0
+    assert handlers.resume_waiting() == 1
+    with db.session() as s:
+        t = s.query(Task).one()
+        assert t.status == "queued" and t.payload["expected_revision"] == material_inputs.profile_revision()
+        material_inputs.check_profile(t.payload)
+    # ... and one cut off while it ran, taken up by the start's recovery, the same
+    with db.session() as s:
+        s.add(Task(kind="profile_init", ref="profile", status="running", payload={"notes": ""}))
+    tasks.recover()
+    with db.session() as s:
+        assert all(t.payload.get("expected_revision") for t in s.query(Task).filter_by(kind="profile_init"))

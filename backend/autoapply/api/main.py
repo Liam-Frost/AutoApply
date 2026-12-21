@@ -789,7 +789,13 @@ def draft_now(job_id: int, instructions: str = "") -> dict[str, Any]:
 
     with db.session() as s:
         revision = material_plans.job_revision(_404(s.get(Job, job_id)))
-    return _start_draft(job_id, {"expected_revision": revision, "request_id": uuid4().hex, "instructions": instructions})
+    # It is the applicant asking, as a press on the page is: taken while automatic work is paused, at any hour. (Asked
+    # from the chat or the phone while paused, it was answered "started" and waited in the queue.)
+    asked = tasks.by_hand.set(True)
+    try:
+        return _start_draft(job_id, {"expected_revision": revision, "request_id": uuid4().hex, "instructions": instructions})
+    finally:
+        tasks.by_hand.reset(asked)
 
 
 def _start_draft(job_id: int, body: dict[str, Any]) -> dict[str, Any]:

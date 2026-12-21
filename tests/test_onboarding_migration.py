@@ -1,6 +1,7 @@
 """Isolated legacy databases. No releases or user files are modified."""
 from contextlib import closing
 from pathlib import Path
+import json
 import sqlite3
 
 import pytest
@@ -109,8 +110,8 @@ def test_interrupted_inventory_resumes_after_last_committed_batch(legacy, monkey
                                                 ("applications", "submit_unknown", "submit_unknown")])
 def test_what_the_version_before_left_unfinished_is_taken_over(legacy, table, status, after):
     """The program did not start on a library with one task cut off or one outcome not known - ordinary states of
-    the version before. They are taken over: the task is left for the start's recovery, the outcome stays not known,
-    and a mail cut off in the sending is shown as failed, never sent again by itself."""
+    the version before. They are taken over: the task is left for the start's recovery, the outcome
+    stays not known, and a mail cut off in the sending is shown as failed, never sent again by itself."""
     from autoapply import db
 
     with closing(sqlite3.connect(legacy)) as old:
@@ -126,3 +127,21 @@ def test_what_the_version_before_left_unfinished_is_taken_over(legacy, table, st
             said = say.recognise(kept)      # (as the outbox reads it for the page)
             assert "Sent folder" in say.render(said, "en") and "Envoyés" in say.render(said, "fr") and "已发送" in say.render(said, "zh")
     assert db.get_setting("migrated.material_guard.v1")["interrupted_mail"] == ([42] if table == "outgoing" else [])
+    held = db.get_setting("migrated.material_guard.v1")["interrupted_tasks"]
+    with closing(sqlite3.connect(legacy)) as new:
+        waits = [json.loads(p or "{}").get("waits_for") for (p,) in new.execute("SELECT payload FROM tasks WHERE status='waiting_human'")]
+    assert held == [] and "interrupted" not in waits      # (a scan, a file being written: taken up by the start's recovery)
+
+
+def test_a_task_that_was_sending_when_the_version_before_stopped_waits_for_the_applicant(legacy):
+    """Run again by the start's recovery, it sent its mail a second time."""
+    from autoapply import db
+
+    with closing(sqlite3.connect(legacy)) as old:
+        old.execute("UPDATE tasks SET status='running', kind='mail_reply'")
+        old.commit()
+    db.init_db()
+    with closing(sqlite3.connect(legacy)) as new:
+        rows = new.execute("SELECT id, status, payload FROM tasks").fetchall()
+    assert rows and all(status == "waiting_human" and json.loads(p)["waits_for"] == "interrupted" for _, status, p in rows)
+    assert db.get_setting("migrated.material_guard.v1")["interrupted_tasks"] == [i for i, _, _ in rows]

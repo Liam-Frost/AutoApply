@@ -288,3 +288,25 @@ def test_a_scan_uploaded_later_does_not_take_the_default_from_a_file_with_its_te
     assert scan.status_code == 200, scan.text
     rows = {d["id"]: d for d in c.get("/api/documents").json()}
     assert rows[first.json()["id"]]["default"] is True and not rows[scan.json()["id"]].get("default")
+
+
+def test_the_default_file_replaced_is_still_the_default(app_env):
+    """A replaced file began with no choices: the default résumé, replaced, was no longer the default, and the older
+    one beside it was the one sent."""
+    from fastapi.testclient import TestClient
+    from autoapply.api.main import app
+
+    c = TestClient(app)
+    ids = [c.post("/api/documents", data={"kind": "transcript", "profile_init": "off"},
+                  files={"file": (name, b"courses and grades " + name.encode(), "text/plain")}).json()["id"] for name in ("old.txt", "new.txt")]
+    rows = {d["id"]: d for d in c.get("/api/documents").json()}
+    assert rows[ids[1]]["default"] is True
+    r = c.post("/api/documents", data={"kind": "transcript", "profile_init": "off", "replace_id": ids[1], "expected_revision": rows[ids[1]]["revision"],
+                                       "request_id": "replace"}, files={"file": ("new.txt", b"courses and grades, corrected", "text/plain")})
+    assert r.status_code == 200, r.text
+    rows = {d["id"]: d for d in c.get("/api/documents").json()}
+    assert rows[ids[1]]["default"] is True and not rows[ids[0]].get("default")
+    # ... and the next upload is still the one used (the mark that it is the newest upload's stays with it)
+    third = c.post("/api/documents", data={"kind": "transcript", "profile_init": "off"}, files={"file": ("newest.txt", b"courses and grades 3", "text/plain")}).json()["id"]
+    rows = {d["id"]: d for d in c.get("/api/documents").json()}
+    assert rows[third]["default"] is True and not rows[ids[1]].get("default")

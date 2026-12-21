@@ -373,7 +373,8 @@ def test_try_again_on_a_card_and_apply_and_retry_from_the_assistant_start_the_ap
 
     def started():
         with db.session() as s:
-            n = s.query(Task).filter_by(kind="apply", ref=f"job:{jid}").count()
+            # (the applicant's own request: taken while automatic work is paused - not answered "started" and left waiting)
+            n = sum(1 for t in s.query(Task).filter_by(kind="apply", ref=f"job:{jid}") if t.payload.get("_by_hand"))
             s.query(Task).filter_by(kind="apply").delete()
             return n
 
@@ -381,6 +382,10 @@ def test_try_again_on_a_card_and_apply_and_retry_from_the_assistant_start_the_ap
     assert started() == 1
     assert chat.perform("retry", [aid]).startswith("retry") and started() == 1
     assert chat.perform("apply", [jid]) == "apply: 1 done, 0 could not be (already sent, offline, or no link to apply)" and started() == 1
+    # what was confirmed and could not be done is not answered "done as asked"
+    with pytest.raises(actions.Done):
+        chat.confirm(chat._propose("apply", [987654], "x")["data"].split(":")[-1])
+    assert "1" in chat.confirm(chat._propose("apply", [jid, 987654], "x")["data"].split(":")[-1]) and started() == 1
 
 
 def test_a_question_card_from_before_cards_named_their_record_is_still_answered(tg):
@@ -407,3 +412,31 @@ def test_a_question_card_from_before_cards_named_their_record_is_still_answered(
         actions.run(f"t:{tid}:opt:1")
     with db.session() as s:
         assert not {a["id"]: a.get("value") for a in s.get(Draft, did).answers}.get("o1")
+
+
+def test_an_old_card_s_button_is_not_taken_once_the_record_has_changed(tg):
+    """The first question answered on the page, then a button of the card from before the upgrade pressed on the
+    phone: it was made for the first question, and was entered as the answer to the second."""
+    from autoapply import actions, delivery_review, drafts
+    from autoapply.models import Draft, Todo
+
+    job, app, did = _posting("needs_input", questions=[("Are you legally entitled to work in Canada?", ["Yes", "No"], "Yes"),
+                                                       ("Do you need sponsorship?", ["Yes", "No"], "No")])
+    with db.session() as s:
+        seen = delivery_review.reference(delivery_review.current(s, s.get(Draft, did)))
+        todo = Todo(kind="answer", title="Acme：有问题要你回答", ref=f"draft:{did}", payload={"draft_id": did})
+        s.add(todo)
+        s.flush()
+        tid = todo.id
+    drafts.edit_answer(did, "o0", "Yes", seen={**seen, "request_id": "on-the-page"})
+    assert actions.for_todo(tid) == []
+    with pytest.raises(actions.Done) as told:
+        actions.run(f"t:{tid}:opt:0")
+    assert "Do you need sponsorship?" in str(told.value)
+    with pytest.raises(actions.Done):
+        actions.run(f"t:{tid}:opt:0")                      # (and not the second time either)
+    with db.session() as s:
+        assert not {a["id"]: a.get("value") for a in s.get(Draft, did).answers}.get("o1")
+    actions.answer(did, "No", todo_id=tid)                 # in words, to the question they were told
+    with db.session() as s:
+        assert {a["id"]: a["value"] for a in s.get(Draft, did).answers}["o1"] == "No"

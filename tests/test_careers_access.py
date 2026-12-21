@@ -920,6 +920,12 @@ def test_what_was_read_before_only_https_and_exact_addresses_is_still_read(monke
     assert not same("https://example.test/jobs/123", "https://another.test/jobs/123")
     assert not same("https://example.test/jobs?id=123", "https://example.test/jobs?id=456")
     assert not same("https://example.test/jobs/12", "https://example.test/jobs/123")       # another posting
+    assert same("https://example.test/jobs/123", "https://example.test/jobs/123/software-intern")
+    assert same("https://example.test/jobs/123", "https://example.test/jobs/123/application-engineer")
+    assert same("https://example.test/jobs/123", "https://example.test/jobs/123-application-engineer")
+    for form in ("/jobs/123/apply", "/jobs/123/apply/", "/jobs/123-software-intern/apply", "/jobs/123/login", "/jobs/123/application/start"):
+        assert not same("https://example.test/jobs/123", "https://example.test" + form)    # sent on to its form
+    assert not same("https://example.test/careers#/jobs/123", "https://example.test/careers#/jobs/123/apply")
     assert same("https://example.test/#/jobs/123", "https://example.test/#/jobs/123")     # a site of one page
     assert same("https://example.test/careers#/jobs/123", "https://example.test/careers#/jobs/123-intern")
     assert not same("https://example.test/careers#/jobs/123", "https://example.test/careers#/jobs")
