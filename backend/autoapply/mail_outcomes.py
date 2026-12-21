@@ -119,6 +119,12 @@ def _attributed(app: Application, mail: MailEvent, signal: dict) -> bool:
     if signal.get("scope") == "round":
         # The round matcher can still verify the original invitation's thread or provider identifier.
         return True
+    if {c["application_id"] for c in candidates} == {mail.application_id}:
+        # The mail names no posting, and there is one application it can be about: the employer's only one, or the
+        # one whose conversation it is in. That is the application it is about - as it was before a decision needed
+        # evidence of which posting. (Every "we will not proceed with your application" that left the title out
+        # stayed "submitted", with no word to the applicant; a title that contradicts the posting is refused above.)
+        return True
     title = normalized(signal.get("job_title") or "")
     return bool(placement.get("how") == "case_model" and title and title in normalized(placement.get("evidence") or "")
                 and re.sub(r"\W+", " ", title) == re.sub(r"\W+", " ", job))

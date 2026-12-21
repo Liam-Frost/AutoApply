@@ -10,6 +10,7 @@ not given says so in the text, between ``MISSING`` marks, and is not sent while 
 """
 from __future__ import annotations
 
+from . import say
 from .say import say as T
 
 import logging
@@ -48,7 +49,8 @@ def _addresses(v: Any) -> str:
 def as_dict(o: Outgoing) -> dict[str, Any]:
     return {"id": o.id, "application_id": o.application_id, "kind": o.kind, "to": o.to, "cc": o.cc, "subject": o.subject, "body": o.body,
             "attachments": [{"name": a.get("name", ""), "there": Path(str(a.get("path") or "")).is_file()} for a in (o.attachments or [])],
-            "status": o.status, "error": o.error, "missing": missing(o.body), "reply_to": bool(o.in_reply_to),
+            # (the program's own sentence, kept as text: said again in the language of the page)
+            "status": o.status, "error": (say.recognise(o.error) or o.error) if o.error else o.error, "missing": missing(o.body), "reply_to": bool(o.in_reply_to),
             "created_at": o.created_at.isoformat() if o.created_at else None, "sent_at": o.sent_at.isoformat() if o.sent_at else None,
             "sent_from": o.sent_from, "can_edit": o.status in OPEN}
 
@@ -410,6 +412,10 @@ def draft_reply(todo_id: int, *, task_payload: dict | None = None) -> dict[str, 
     from . import llm, mail
     from .agent import brief
 
+    from . import material_migration
+
+    # Replies the version before was sending when it stopped (the upgrade's record): whether they went is not known.
+    interrupted = set((db.get_setting(material_migration.GUARD) or {}).get("interrupted_mail") or [])
     with db.session() as s:
         t = s.get(Todo, todo_id)
         if t is None or t.status != "open":
@@ -421,6 +427,11 @@ def draft_reply(todo_id: int, *, task_payload: dict | None = None) -> dict[str, 
         for prior in s.query(Outgoing).filter_by(application_id=app.id, kind="reply", in_reply_to=str(p["message_id"])):
             if prior.status == "sent":
                 return {"skipped": "mail_closed"}
+            if prior.status == "failed" and prior.id in interrupted:
+                # The task that was sending it is taken up again after the upgrade; it does not write and send the
+                # reply a second time. The mail stays on record, saying to look in the Sent folder: sending it again
+                # (or discarding it) is the applicant's.
+                return {"skipped": "outcome_unknown"}
             review.ensure_idle(s, prior)
         version = _reply_version(s, t, app)
         job = app.job

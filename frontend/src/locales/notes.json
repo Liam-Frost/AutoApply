@@ -4948,6 +4948,7 @@
   "materialPlan.reason.pinned": "Application materials, reason pinned. ",
   "materialPlan.reason.preferred_direction": "Application materials, reason preferred_direction. ",
   "materialPlan.reason.preferred_channel": "Application materials, reason preferred_channel. ",
+  "materialPlan.reason.finished": "Application materials: why a file was chosen - it is a PDF, sent as it is, before a Word file.",
   "materialPlan.reason.default": "Application materials, reason default. ",
   "materialPlan.reason.coverage": "Application materials, reason coverage. ",
   "materialPlan.reason.eligible": "Application materials, reason eligible. ",

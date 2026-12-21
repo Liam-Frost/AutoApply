@@ -312,6 +312,12 @@ def resume_waiting(*handled: str) -> int:
                 continue
             t.status, t.error = "queued", ""
             asked_again(t)      # (the applicant dealt with what it waited for: it is theirs from here)
+            if t.kind == "profile_init" and not (t.payload or {}).get("expected_revision"):
+                # A task from the version before names no revision of the profile. Taken up now, on the applicant's
+                # word, it is about the profile as it is now. (It ended "428 revision_required".)
+                from . import material_inputs
+
+                t.payload = {**(t.payload or {}), "expected_revision": material_inputs.profile_revision()}
             n += 1
             kind, _, num = t.ref.partition(":")
             if kind == "application" and num.split(":")[0].isdigit():

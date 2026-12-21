@@ -5615,6 +5615,7 @@
       "preferred_direction": "Matches the field",
       "preferred_channel": "Matches the channel",
       "default": "Default file",
+      "finished": "A PDF, ready to send",
       "coverage": "Matches the requirements",
       "eligible": "Eligible",
       "requirements": "Check the posting requirements.",

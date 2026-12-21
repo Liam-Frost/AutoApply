@@ -5615,6 +5615,7 @@
       "preferred_direction": "匹配方向",
       "preferred_channel": "匹配渠道",
       "default": "默认文件",
+      "finished": "PDF 文件，可直接发送",
       "coverage": "匹配岗位要求",
       "eligible": "符合要求",
       "requirements": "请先确认岗位要求。",

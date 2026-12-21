@@ -115,6 +115,37 @@ def current_body(body: str) -> str:
     return "\n".join(current)
 
 
+def earlier(body: str) -> str:
+    """What stands below the sender's own words: the mail they forward, the mail they answer. It is not theirs to be
+    quoted as a decision (sentences), and it is what their own words are about: "please see below" above a forwarded
+    invitation, "confirmed" above the date being confirmed."""
+    rest, below = [], False
+    for line in body[:8000].splitlines():
+        if not below and (boundary := _HISTORY.search(line)):
+            below, line = True, line[boundary.start():]
+        if below:
+            rest.append(re.sub(r"^\s*(?:>\s?)+", "", line).strip())
+    return "\n".join(line for line in rest if line)
+
+
+_FORWARD = re.compile(r"^\s*(?:(?:re|aw)\s*[:：]\s*)*(?:fwd?|tr|wg|转发|轉寄)\s*[:：]", re.I)
+_FORWARD_MARK = re.compile(r"[-_]{2,}\s*(?:Forwarded message|Message transféré|转发邮件)|Begin forwarded message:", re.I)
+
+
+def forwarded(subject: str, body: str) -> str:
+    """The mail this one passes on, when it is a forward: that mail is what is being told - its date, its round, its
+    link are this mail's. (An answered mail quoted below a reply is not: it was told before.)"""
+    below = earlier(body)
+    return below if below and (_FORWARD.match(subject or "") or _FORWARD_MARK.search(body[:8000])) else ""
+
+
+def stated(subject: str, body: str) -> str:
+    """What a time, a name or a number copied from the mail is checked against: the sender's own words and, in a
+    forward, the mail passed on. (Checked against the sender's words alone, a forwarded invitation kept its kind
+    and lost its time: "the time is not quoted".)"""
+    return " ".join((latest_text(subject, body) + " " + forwarded(subject, body)).split())
+
+
 def sentences(subject: str, body: str) -> list[str]:
     """Stable sentence references shared by the prompt and the evidence check."""
     text = current_body(body)
@@ -362,7 +393,8 @@ def extract(facts: dict[str, Any], subject: str, body: str, links: list[dict[str
     round_type = _choice(raw.get("round_type"), ROUND_TYPES)
     category = facts.get("category")
     round_type = {"background_check": "background_check", "reference_check": "reference_check"}.get(kind, round_type)
-    text = latest_text(subject, current_body(body) if result else body)
+    # (a decision is the sender's own sentence; what an invitation says may stand in the mail a forward passes on)
+    text = latest_text(subject, current_body(body)) if result else stated(subject, body)
     evidence = _literal(raw.get("evidence"), text)
     expiry = legacy_expiry(evidence) if category == "assessment" and kind == "cancellation" else {}
     kind = expiry.get("kind", kind)
@@ -412,6 +444,8 @@ def dated_asks(asks: dict[str, Any], subject: str, body: str, received: datetime
     result = dict(asks)
     result.pop("due", None)
     result.pop("due_end", None)
+    # ("within 7 days of this e-mail" in a mail passed on counts from that mail, whose time is not known here: no date
+    # is made from the day the forward came)
     phrase = _literal(asks.get("due_text"), latest_text(subject, body)).lower()
     found = re.search(r"(\d{1,3}|one|a|an|un|une|一|两)\s*(business[ -]+)?(days?|jours?|weeks?|semaines?|hours?|heures?|天|周|週|小时)", phrase)
     if not found or found.group(2):

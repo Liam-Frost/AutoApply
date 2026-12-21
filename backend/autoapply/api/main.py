@@ -780,6 +780,24 @@ def make_draft(job_id: int, body: dict[str, Any] = Body(default={})) -> dict[str
     return _start_draft(job_id, body)
 
 
+def draft_now(job_id: int, instructions: str = "") -> dict[str, Any]:
+    """The same request from where there is no page that read the posting first: the chat's "apply" and "retry", a
+    card's "try again" on the phone. The word is given now, about the posting as it is now - so the request is made
+    with the posting's present revision and a number of its own. (These called the route with nothing, as before the
+    revision was asked for, and every one of them was refused: "version_required".)"""
+    from uuid import uuid4
+
+    with db.session() as s:
+        revision = material_plans.job_revision(_404(s.get(Job, job_id)))
+    # It is the applicant asking, as a press on the page is: taken while automatic work is paused, at any hour. (Asked
+    # from the chat or the phone while paused, it was answered "started" and waited in the queue.)
+    asked = tasks.by_hand.set(True)
+    try:
+        return _start_draft(job_id, {"expected_revision": revision, "request_id": uuid4().hex, "instructions": instructions})
+    finally:
+        tasks.by_hand.reset(asked)
+
+
 def _start_draft(job_id: int, body: dict[str, Any]) -> dict[str, Any]:
     from .. import browser_policy
 
@@ -1360,7 +1378,11 @@ def not_submitted(application_id: int, body: dict[str, Any] = Body(default={})) 
         a = _404(s.get(Application, application_id))
         from .. import verification_recovery
         shown = verification_recovery.view(s, a)
-        if shown and shown["phase"] != "unknown":
+        # While a run has the application (it is working, or the window is with the applicant) its outcome is that
+        # run's to report. In every other state of a recovery - looking for a receipt, waiting, paused, put off - the
+        # applicant's word settles it. (Only "looking for a receipt" took it; an application left "paused" with the
+        # outcome not known could not be said to be unsent.)
+        if shown and shown["phase"] in ("running", "handoff"):
             raise HTTPException(409, T("server.recovery.stale"))
         if a.status != UNKNOWN:
             raise _already_sent(a) if a.status in SENT else HTTPException(409, T("server.api.main.thisApplicationIsNot"))
@@ -1559,7 +1581,8 @@ def list_todos(status: str = "open") -> list[dict[str, Any]]:
             # where the application the card is about stands: what the card offers follows from that, not from the card
             about = j.application if j is not None else None
             if about is not None and (p.get("draft_id") or p.get("application_id") or r["ref"].startswith("application:") or r["kind"] in ("failed", "submit")):
-                r["application"] = {"id": about.id, "status": about.status}
+                # ("seen": what "it was not submitted" is said about - the card says it of the outcome it shows)
+                r["application"] = {"id": about.id, "status": about.status, "seen": delivery_review.resolution(s, about)}
                 if p.get("recovery") or r["kind"] == "captcha":
                     from .. import verification_recovery
                     r["recovery"] = verification_recovery.view(s, about)
@@ -3130,7 +3153,7 @@ def upload_document(kind: str = Form(...), file: UploadFile = File(...), profile
                 material_versions.check(s, d, expected_revision)
                 if d.job_id or d.kind != kind:
                     raise HTTPException(409, "document_kind_changed")
-                d.name, d.path, d.active, d.meta = name, str(dest), 1, {}
+                d.name, d.path, d.active, d.meta = name, str(dest), 1, {k: v for k, v in (d.meta or {}).items() if k == "default_by"}
             else:
                 d = Document(kind=kind, name=name, path=str(dest))
                 s.add(d)
@@ -3138,6 +3161,24 @@ def upload_document(kind: str = Form(...), file: UploadFile = File(...), profile
             if receipt:
                 receipt.result_ref = str(d.id)
             material_versions.ensure(s, d, replace=replace_id is not None)
+            if replace_id is None and kind in SINGLETON and kind != "cl_template":
+                # A new upload of a kind there is one of (the résumé, the transcript) is the one to use from now on:
+                # it becomes the kind's default, and the one before stays in the library, no longer the default.
+                # (It used to switch the old one off. With several kept, the choice went by the words a posting
+                # shares with each - and an older résumé that shared more was sent in place of the new one.)
+                # Not over a default the applicant chose themselves: that one stays until they choose another.
+                # (Not a letter template: it is set up after it is uploaded - its editable part chosen - and the one
+                # set up stays the one linked.)
+                held = [o for o in s.query(Document).filter(Document.kind == kind, Document.id != d.id, Document.job_id.is_(None))
+                        if material_versions.describe(s, o).get("default")]
+                # Nor a scan over a file with its text: the default is also the file postings are scored by, and a
+                # scan has nothing to score them by.
+                reads = lambda doc: bool((material_versions.current(s, doc.id).capabilities_json or {}).get("can_read"))  # noqa: E731
+                if all((o.meta or {}).get("default_by") == "upload" for o in held) and (reads(d) or not any(reads(o) for o in held)):
+                    for other in held:
+                        material_versions.update(s, other, {"default": False})
+                    material_versions.update(s, d, {"default": True})
+                    d.meta = {**(d.meta or {}), "default_by": "upload"}      # (after update: a default set there is a chosen one)
             out = {"id": d.id, "name": name, **material_versions.describe(s, d)}
     except Exception:
         dest.unlink(missing_ok=True)

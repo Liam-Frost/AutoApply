@@ -90,8 +90,14 @@ def ensure(s, doc: Document, *, replace=False) -> MaterialVersion:
                           project_json=project, capabilities_json=caps, source_version_id=meta.get("source_version_id"))
     s.add(row)
     s.flush()
+    # What the applicant chose for the document goes with it to its new file: that it is the one used by default, and
+    # where it is used. What was said of the old file's content (reviewed, its fields, until when it is valid) does
+    # not. (A replaced file began with nothing: the default résumé, replaced, was no longer the default, and the
+    # older résumé beside it was the one sent.)
+    before = permission(s, prev.id).allowed_for_json if prev else {}
+    carried = {k: before[k] for k in ("default", "channels", "directions", "language") if before.get(k)}
     s.add(MaterialPermission(material_version_id=row.id, revision=1, roles_json=[caps["role"]],
-                             allowed_for_json={}, state="archived" if meta.get("archived") else "active" if doc.active else "inactive"))
+                             allowed_for_json=carried, state="archived" if meta.get("archived") else "active" if doc.active else "inactive"))
     s.flush()
     return row
 
@@ -241,6 +247,11 @@ def update(s, doc: Document, body: dict) -> None:
         raise HTTPException(422, "invalid_entry")
     if state == "active" and old.state != state and not valid(s, v.id):
         raise HTTPException(409, "document_changed")
+    if ("default" in body and bool(body["default"]) != bool(old.allowed_for_json.get("default"))
+            and (doc.meta or {}).get("default_by")):
+        # (whoever changes the default here chose it: it is no longer the mark the newest upload carries. A form
+        # saved with the box as it was - the language changed, an expiry set - chose nothing.)
+        doc.meta = {k: v for k, v in doc.meta.items() if k != "default_by"}
     if old.state != state or opts != old.allowed_for_json or [role] != old.roles_json or "kind" in body:
         s.add(MaterialPermission(material_version_id=v.id, revision=old.revision + 1, state=state,
                                  roles_json=[role], allowed_for_json=opts))

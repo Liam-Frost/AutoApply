@@ -677,6 +677,16 @@ def _sent_line(received: datetime | None) -> str:
 
 def triage(subject: str, sender: str, body: str, received: datetime | None = None) -> dict[str, Any]:
     numbered = "\n".join(f"[{i}] {line}" for i, line in enumerate(mail_recruitment.sentences(subject, body), 1))
+    # The forwarded or answered mail below the sender's words is read with them, apart and without numbers: it is
+    # what "please see below" and "confirmed" are about - the kind of mail and its date come from there - and it is
+    # not the sender's to be cited as their decision. (Only the numbered sentences were sent: a recruiter forwarding
+    # the manager's invitation reached the model as one line, and the interview was filed as "other", with no date.)
+    below = mail_recruitment.earlier(body)
+    if below:
+        numbered += ("\n\nBelow the message, the mail it forwards or answers (context for what the sender's words are about: "
+                     "the kind of mail, names, dates, links. Not sentences to cite as a decision"
+                     + ("; a date, a round or a link of the forwarded mail is quoted from it, word for word" if mail_recruitment.forwarded(subject, body) else "")
+                     + "):\n" + below[:4000])
     return llm.json(
         f"From: {sender}\nSubject: {subject}\n{_sent_line(received)}\n\n{numbered}",
         TRIAGE_SCHEMA, small=True, max_tokens=2400, system=prompts.get("mail_triage"),     # (the facts are part of the answer)
@@ -1239,8 +1249,12 @@ def reopen_after_rejection(s: Any, a: Application, category: str, received: date
 
     times = [m.received_at for m in s.query(MailEvent).filter_by(application_id=a.id, category="rejection")
              if m.received_at and (m.recruitment_signal or {}).get("disposition") == "applied"]
-    if not times:
-        times = [e.at for e in s.query(ApplicationEvent).filter_by(application_id=a.id, new="rejected") if e.at]
+    # A rejection that did not come by mail - the applicant's own word, the employer's site - is the moment it was
+    # recorded: it counts beside the mails'. (With an older rejection mail on file only that mail's time was looked at,
+    # and an invitation from between the two, read back later, opened again what had been closed after it.) A
+    # rejection recorded from a mail is that mail's time, not the moment the mail was read.
+    events = [e for e in s.query(ApplicationEvent).filter_by(application_id=a.id, new="rejected") if e.at]
+    times += [e.at for e in events if e.source != "mail"] if times else [e.at for e in events]
     if received is not None and times and _utc(received) <= max(_utc(t) for t in times):
         return False
     since = mail_outcomes._closed_at(s, a)

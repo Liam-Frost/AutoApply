@@ -4,7 +4,7 @@ import { t as T } from '../i18n/catalog'
 import { computed, inject, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
-import { reviewAction, reviewBatch } from '../materialReview'
+import { reviewAction, reviewBatch, reviewRequest } from '../materialReview'
 import VerificationRecovery from '../components/VerificationRecovery.vue'
 import EmptyState from '../components/EmptyState.vue'
 import HelpPop from '../components/HelpPop.vue'
@@ -258,7 +258,9 @@ const unknown = (t) => !!(t.application && t.application.status === 'submit_unkn
 const checkMail = (t) => act(() => api.post(`/applications/${t.application.id}/check-mail`), T('todos.lookingInTheMailbox'))
 async function againNotSubmitted(t) {
   if (!(await ask(T('todos.areYouSureThis'), { ok: T('todos.itWasNotSubmitted2') }))) return
-  await act(async () => { await api.post(`/applications/${t.application.id}/not-submitted`); await api.post(`/todos/${t.id}/done`, { status: 'dismissed', resume: false }).catch(() => {}) }, T('todos.theAgentHasStarted'))
+  // (said of the outcome the card shows: the request names it, as the application's page does - sent with nothing, it was refused with 428)
+  const seen = reviewRequest(t.application.seen || {}, { not_submitted: true })
+  await act(async () => { await reviewAction(() => api.post(`/applications/${t.application.id}/not-submitted`, seen)); await api.post(`/todos/${t.id}/done`, { status: 'dismissed', resume: false }).catch(() => {}) }, T('todos.theAgentHasStarted'))
 }
 const linkMail = (t) => act(() => api.post(`/todos/${t.id}/link`, { application_id: picked.value[t.id] }), T('todos.linkedTheApplicationsStatus'))
 // a mail about an application made elsewhere: what it gives a date for, on the applicant's own calendar

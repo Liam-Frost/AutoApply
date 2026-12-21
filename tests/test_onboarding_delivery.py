@@ -628,6 +628,28 @@ def test_selected_input_does_not_reuse_another_letter_or_switch_resume(app_env, 
     assert "chosen for it" in desk.tailor_resume()
 
 
+def test_a_reply_that_was_being_sent_when_the_version_before_stopped_is_not_written_and_sent_again(app_env, monkeypatch):
+    """The task that was sending it is taken up again after the upgrade. Whether the reply went is not known: the mail
+    stays on record for the applicant, and the task does not send another."""
+    from autoapply import material_migration
+    from autoapply.models import Outgoing
+
+    aid = _project_answer(app_env, "allowed")
+    _reply_probes(monkeypatch)
+    card = _reply_card(aid)
+    with db.session() as s:
+        old = Outgoing(application_id=aid, kind="reply", in_reply_to="incoming", status="failed", todo_id=card, to="staff@example.test")
+        s.add(old)
+        s.flush()
+        oid = old.id
+    db.set_setting(material_migration.GUARD, {**(db.get_setting(material_migration.GUARD) or {}), "interrupted_mail": [oid]})
+    assert outbox.draft_reply(card) == {"skipped": "outcome_unknown"}
+    with db.session() as s:
+        assert s.query(Outgoing).count() == 1
+        s.get(Outgoing, oid).status = "discarded"      # the applicant looked, and put it away: the card's reply is written
+    assert outbox.draft_reply(card).get("outgoing_id")
+
+
 def _reply_card(aid):
     from autoapply.models import Todo
 
@@ -1474,9 +1496,11 @@ def test_a_code_the_site_mails_after_the_press_is_typed_in_and_confirmed_after_u
     assert done == ["click", "type", "mail", "click", "type"] + ["click"] * 16
 
 
-def test_the_applicant_can_say_it_was_not_sent_while_only_a_receipt_is_looked_for(app_env):
+@pytest.mark.parametrize("phase", ["unknown", "paused", "reminder", "blocked", "running"])
+def test_the_applicant_can_say_it_was_not_sent_while_only_a_receipt_is_looked_for(app_env, phase):
     """An outcome not known is watched for a receipt ("only checks the receipt, never sends again"); the applicant,
-    who knows it did not go out, said so and was refused (the page was "out of date"). Their word settles it."""
+    who knows it did not go out, said so and was refused (the page was "out of date"). Their word settles it - in
+    every waiting state of a recovery, and from the card as from the page; not while a run has the application."""
     from fastapi.testclient import TestClient
     from autoapply import verification_recovery
     from autoapply.api.main import app
@@ -1486,12 +1510,19 @@ def test_the_applicant_can_say_it_was_not_sent_while_only_a_receipt_is_looked_fo
     review.start_web(aid, _record(aid))
     review.recover_attempts()
     with db.session() as s:
-        s.add(VerificationRecovery(application_id=aid, generation=1, phase="unknown", state={"snapshot": {}}))
+        s.add(VerificationRecovery(application_id=aid, generation=1, phase=phase, state={"snapshot": {}, "due": "2099-01-01T00:00:00", "previous": "paused"}))
+    from autoapply import notify
+    notify.add_todo("failed", "Did it go through?", ref=f"application:{aid}", payload={"application_id": aid})
     client = TestClient(app)
     url = f"/api/applications/{aid}"
     shown = client.get(url).json()
-    assert shown["recovery"]["phase"] == "unknown"
-    response = client.post(url + "/not-submitted", json={**shown["seen"], "request_id": "said-not-sent", "not_submitted": True})
+    assert shown["recovery"]["phase"] == phase
+    card = next(t for t in client.get("/api/todos").json() if t.get("application"))
+    assert card["application"]["seen"] == shown["seen"]      # (what the card's "it was not submitted" is said about)
+    response = client.post(url + "/not-submitted", json={**card["application"]["seen"], "request_id": "said-not-sent", "not_submitted": True})
+    if phase == "running":
+        assert response.status_code == 409
+        return
     assert response.status_code == 200 and response.json()["task_id"], response.text
     with db.session() as s:
         assert s.get(Application, aid).status == "approved" and s.get(VerificationRecovery, aid) is None

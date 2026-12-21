@@ -353,7 +353,14 @@ def prepare_later(target: str | None = None) -> None:
 def _previous() -> str:
     """The version run before the last switch, when it is still there to go back to."""
     prev = str(state().get("previous") or "")
-    return prev if prev and (config.DATA / "releases" / prev / "frontend" / "dist" / "index.html").is_file() else ""
+    if not prev or not (config.DATA / "releases" / prev / "frontend" / "dist" / "index.html").is_file():
+        return ""
+    from . import material_migration
+
+    # (A version from before the library was taken over cannot write to it any more: going back to it is refused at
+    # the switch, so it is not offered. The about page offered "back to 2.2.0" and the press failed with a code.)
+    folder = config.DATA / "releases" / prev
+    return prev if not (folder / "backend").exists() or material_migration.can_activate(folder) else ""
 
 
 def idle() -> bool:

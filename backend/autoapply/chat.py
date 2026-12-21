@@ -139,6 +139,16 @@ def application(application_id: int) -> dict[str, Any]:
 
 
 # --- doing ---------------------------------------------------------------------------------------------------------------
+class Did(str):
+    """What an action did, in words for the assistant - and in numbers for whoever answers the applicant."""
+    done = failed = 0
+
+    def __new__(cls, text: str, done: int = 0, failed: int = 0):
+        out = super().__new__(cls, text)
+        out.done, out.failed = done, failed
+        return out
+
+
 def perform(what: str, ids: list[int]) -> str:
     """Carry out one of ACTIONS on these ids (postings, applications or cards, by the action). Returns what was done."""
     from . import reminders, tasks
@@ -158,9 +168,22 @@ def perform(what: str, ids: list[int]) -> str:
         finally:
             tasks.by_hand.reset(asked)
         return "a scan for new postings was started"
-    if what in ("apply", "not_applying"):
-        got = api.bulk_jobs({"action": "draft" if what == "apply" else "skip", "ids": ids})
-        return f"{what}: {got.get('done', 0)} done, {got.get('skipped', 0)} could not be (already sent, offline, or no link to apply)"
+    if what == "apply":
+        from fastapi import HTTPException
+        from . import delivery_review
+
+        got = {"done": 0, "skipped": 0}
+        for jid in ids:
+            try:
+                api.draft_now(jid)
+                got["done"] += 1
+            except (HTTPException, delivery_review.Conflict):
+                got["skipped"] += 1
+        return Did(f"{what}: {got['done']} done, {got['skipped']} could not be (already sent, offline, or no link to apply)", got["done"], got["skipped"])
+    if what == "not_applying":
+        got = api.bulk_jobs({"action": "skip", "ids": ids})
+        return Did(f"{what}: {got.get('done', 0)} done, {got.get('skipped', 0)} could not be (already sent, offline, or no link to apply)",
+                   got.get("done", 0), got.get("skipped", 0))
     if what in ("retry", "stop"):
         done = []
         for aid in ids:
@@ -170,17 +193,19 @@ def perform(what: str, ids: list[int]) -> str:
             if not job_id:
                 continue
             if what == "retry":
-                asked = tasks.by_hand.set(True)
+                from fastapi import HTTPException
+                from . import delivery_review
+
                 try:
-                    api.make_draft(job_id, {})
-                finally:
-                    tasks.by_hand.reset(asked)
+                    api.draft_now(job_id)
+                except (HTTPException, delivery_review.Conflict):
+                    continue
             else:
                 from .agent import work as _work
 
                 _work.stop(aid)
             done.append(aid)
-        return f"{what}: applications {done}"
+        return Did(f"{what}: applications {done}" + (f"; {len(ids) - len(done)} could not be" if len(done) < len(ids) else ""), len(done), len(ids) - len(done))
     if what in ("snooze", "done"):
         done = []
         for tid in ids:
@@ -196,7 +221,7 @@ def perform(what: str, ids: list[int]) -> str:
             else:
                 continue      # a card that needs more than "done" (a code, a question, a mail): its own page
             done.append(tid)
-        return f"{what}: cards {done}"
+        return Did(f"{what}: cards {done}" + (f"; {len(ids) - len(done)} need their own page or are closed" if len(done) < len(ids) else ""), len(done), len(ids) - len(done))
     raise ValueError(f"unknown action {what}")
 
 
@@ -209,8 +234,14 @@ def confirm(token: str) -> str:
         from .actions import Done
 
         raise Done(_t(T("server.chat.thisButtonHasExpired")))
-    perform(p["what"], list(p.get("ids") or []))
-    return _t(T("server.chat.done"))
+    did = perform(p["what"], list(p.get("ids") or []))
+    done, failed = getattr(did, "done", 0), getattr(did, "failed", 0)
+    if failed and not done:
+        # (it said "done" whatever happened: an "apply" that every posting refused was answered "done as asked")
+        from .actions import Done
+
+        raise Done(_t(T("server.chat.noneDone", p0=failed)))
+    return _t(T("server.chat.someDone", p0=done, p1=failed)) if failed else _t(T("server.chat.done"))
 
 
 def _propose(what: str, ids: list[int], said: str) -> dict[str, str]:
