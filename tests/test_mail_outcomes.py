@@ -1094,3 +1094,17 @@ def test_a_forwarded_invitation_keeps_what_it_says_and_an_answered_one_does_not(
         assert (got["evidence"] == said and got["time_quoted"]) is kept, (subject, got)
     # a decision is still the sender's own sentence only
     assert "regret" not in " ".join(m.sentences("Fwd: Update", "FYI\n\nBegin forwarded message:\n> We regret to inform you."))
+
+
+def test_forwarded_deadline_does_not_start_again_on_receipt(app_env):
+    from datetime import datetime, timezone
+    from autoapply import mail_recruitment as m
+
+    received = datetime(2031, 5, 4, tzinfo=timezone.utc)
+    asks = dict(due_from="period", due_text="within 7 days of this e-mail")
+    message = "Please complete within 7 days of this e-mail"
+    body = "See below.\n---------- Forwarded message ---------\nDate: May 1, 2031\n" + message
+    assert "due" not in m.dated_asks(asks, "Fwd: Assessment", body, received)
+    assert m.dated_asks(asks, "Assessment", message, received)["due"]
+    assert message in m.stated("Fwd: Assessment", body)
+    assert message not in m.stated("Re: Fwd: Assessment", "Thanks\nOn Monday someone wrote:\n" + body)

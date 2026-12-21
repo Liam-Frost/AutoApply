@@ -130,6 +130,10 @@ def credential_key(site: str, posting_host: str, url: str) -> str | None:
             return destination
         return site if known else None
     if not destination and host in linked:
+        # A different record at the redirect host cannot override the applicant's
+        # sign-in choice or supply a password for a newly requested registration.
+        if primary.get("status") in MANUAL:
+            return site
         key = sites.account(sites.key_of(url))
         target = auth.account(key) or {}
         if key != site and target and target.get("host") == host:

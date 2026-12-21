@@ -267,7 +267,8 @@ class Desk:
                     ctx["diagnostic"] = what
                 if what.get("state") == "listener_unavailable":
                     ctx["missing"] = True
-            if kind == "handed" or (kind == "verification_handoff" and what.get("state") == "native_control"):
+            if kind == "handed" or (kind == "verification_handoff" and what.get("pressed")
+                                    and what.get("state") == "native_control"):
                 ctx["exposed"] = True
         with open(self.folder / "journal.jsonl", "a", encoding="utf-8") as f:
             f.write(self._clean(json.dumps({"at": datetime.now().isoformat(timespec="seconds"), "kind": kind, **what}, ensure_ascii=False, default=str)) + "\n")
@@ -488,14 +489,15 @@ class Desk:
         before its report, the application may be out: the program then finds that out before anything is pressed
         again (work.py)."""
         from .. import delivery_review
-        self.send_requested = True
-        self._send_refused = True
+        # A failed local check is not a send. Correcting the form can itself require
+        # opening a file picker or moving to another page before calling sending again.
+        if self.mode in ("prepare", "hand_over", "verify"):
+            self._send_refused = True
+            return "This run does not send the application (see Mode). Do not press it."
         if getattr(self, "supplements", None) or not self._attachments_ready():
             return "Missing documents. Recheck the selected attachments with verify_attachment and retry sending before submission."
         if self.material_task:
             return "The required cover letter is pending. Do not submit."
-        if self.mode in ("prepare", "hand_over", "verify"):
-            return "This run does not send the application (see Mode). Do not press it."
         from . import approval, work
 
         if self.asked and not self.before_send:
@@ -540,6 +542,7 @@ class Desk:
                 probe = {"page" if self.sending_started else "preflight": self.hands.page}
                 notes += approval.reserve(work._initial_draft.get(), self.hands.uploaded, **probe) or []
         except (ValueError, delivery_review.Conflict):
+            self._send_refused = True
             self.write("submission_diagnostic", state="local_block")
             raise
         notes = list(dict.fromkeys(notes))
@@ -548,6 +551,7 @@ class Desk:
             self.write("note", text=line[:600])
         if notes and self.submission:
             self.submission["notes"] = notes
+        self.send_requested = True
         self.sending_started = True
         self.submission_observation = None
         self.receipt_navigation = False
@@ -1047,7 +1051,19 @@ class Desk:
                         break;
                     }
                 }
+                // A nested filename can own the document ID while its row owns selection and upload errors.
+                // Walk through layout wrappers, but never borrow a different file's checkbox or error.
+                let row = entry;
+                const path = new Set([entry]);
+                for (let node = parentOf(entry); node && node !== pkg && !node.matches('form,html,body'); node = parentOf(node)) {
+                    path.add(node);
+                    if (!node.matches(boundary + ', label')) continue;
+                    if (matches(boundary, node).some(e => !path.has(e) && !entry.contains(e))) break;
+                    row = node;
+                    if (matches(control, row).length) break;
+                }
                 const error = 'progress, [aria-busy=true], [role=alert], .error, [aria-invalid=true]';
+                const icon = 'svg, img, i, [class*=icon i]';
                 // (an error the row shows: one that is on the page - a site keeps an empty, hidden "alert" in every row
                 // for the message it may have to show, and such a row could never be verified)
                 // (... and one that says something: words, or only a sign - a failed upload shown as an icon with no text
@@ -1055,26 +1071,14 @@ class Desk:
                 const drawn = (e, part) => !['none', 'normal', '""', "''"].includes(getComputedStyle(e, part).content);
                 const shown = e => {
                     const box = e.getBoundingClientRect();
-                    return box.width > 0 && box.height > 0 &&
+                    return box.width > 0 && box.height > 0 && e.checkVisibility({visibilityProperty: true, opacityProperty: true}) &&
                         (e.matches('progress, [aria-busy=true], [aria-invalid=true]') || (e.innerText || '').trim() !== '' ||
                          !!(e.getAttribute('aria-label') || e.getAttribute('title') || '').trim() ||
-                         !!e.querySelector('svg, img, i, [class*=icon i]') || drawn(e, '::before') || drawn(e, '::after'));
+                         e.matches(icon) || !!e.querySelector(icon) || drawn(e, '::before') || drawn(e, '::after'));
                 };
-                if (entry.matches(error) || matches(error, entry).some(shown) || entry === pkg) return {};
-                let options = matches(control, entry);
-                if (!options.length) {
-                    // The row named holds no box of its own: the one it is chosen with stands in the row around it
-                    // (a file's line inside the entry that is ticked). The nearest part around it that holds a box
-                    // is that entry when it is one entry with one box - a whole list's boxes are other files'.
-                    // (With no box inside, the file read as chosen whatever the box beside it said.)
-                    for (let node = parentOf(entry); node && node !== pkg && !node.matches('form,html,body'); node = parentOf(node)) {
-                        const around = matches(control, node);
-                        if (!around.length) continue;
-                        if (around.length === 1 && node.matches(boundary)) options = around;
-                        break;
-                    }
-                }
-                const chosen = [...options].every(e => e.checked || e.getAttribute('aria-checked') === 'true');
+                if (row.matches(error) || matches(error, row).some(shown) || entry === pkg) return {};
+                const options = matches(control, row);
+                const chosen = options.every(e => e.checked || e.getAttribute('aria-checked') === 'true');
                 const selected = chosen && !entry.closest('[aria-selected=false], [aria-checked=false]');
                 const option = entry.closest('[role=option]');
                 if (option && option.getAttribute('aria-selected') === 'false') return {};

@@ -145,3 +145,46 @@ def test_a_task_that_was_sending_when_the_version_before_stopped_waits_for_the_a
         rows = new.execute("SELECT id, status, payload FROM tasks").fetchall()
     assert rows and all(status == "waiting_human" and json.loads(p)["waits_for"] == "interrupted" for _, status, p in rows)
     assert db.get_setting("migrated.material_guard.v1")["interrupted_tasks"] == [i for i, _, _ in rows]
+
+
+def test_legacy_mail_interrupted_in_transit_cannot_be_cleared_by_a_site(legacy):
+    from autoapply import db, delivery_review as review
+    from autoapply.models import Application, DeliveryAttempt, UNKNOWN
+
+    with closing(sqlite3.connect(legacy)) as old:
+        old.execute("UPDATE jobs SET channel='email'")
+        old.execute("UPDATE applications SET status='executing', submitted_at=NULL")
+        old.execute("UPDATE outgoing SET status='sending', message_id=''")
+        old.execute("UPDATE tasks SET status='running'")
+        old.commit()
+    db.init_db()
+    db.init_db()
+    with db.session() as s:
+        app = s.get(Application, 18)
+        attempt = s.query(DeliveryAttempt).one()
+        assert app.status == UNKNOWN
+        assert (attempt.application_id, attempt.outgoing_id, attempt.channel, attempt.state) == (18, 42, "mail", "unknown")
+        assert not review.site_outcome(s, app, {"url": "https://example.org", "not_sent": "draft"}, sent=False)
+        seen = {**review.resolution(s, app), "not_submitted": True, "request_id": "check-mail"}
+        review.resolve_unknown(s, app.id, seen=seen)
+        assert attempt.state == "not_sent"
+
+
+def test_manual_retry_of_legacy_profile_binds_only_a_missing_revision(legacy):
+    from autoapply import db, material_inputs, tasks
+    from autoapply.models import Task
+
+    with closing(sqlite3.connect(legacy)) as old:
+        old.execute("UPDATE tasks SET kind='profile_init', ref='profile', payload=?, status='failed'",
+                    (json.dumps({"notes": "keep"}),))
+        old.commit()
+    db.init_db()
+    tasks.retry(9)
+    with db.session() as s:
+        t = s.get(Task, 9)
+        assert t.status == "queued" and t.payload["notes"] == "keep"
+        material_inputs.check_profile(t.payload)
+        t.status, t.payload = "failed", {"expected_revision": "previous"}
+    tasks.retry(9)
+    with db.session() as s:
+        assert s.get(Task, 9).payload["expected_revision"] == "previous"

@@ -582,6 +582,24 @@ def test_same_category_slot_and_fresh_evidence_before_send(agent, tmp_path):
         page.locator("#inner").evaluate("e => e.insertAdjacentHTML('beforeend', '<span role=alert id=sign style=\"display:inline-block\"><svg width=12 height=12></svg></span>')")
         assert "Unverified" in desk.verify_attachment("Certificate.pdf", "#inner")
         page.locator("#outer").evaluate("e => e.parentElement.remove()")
+        # The filename has its own ID but the box and errors belong to its containing row.
+        probe = run.Desk(tmp_path, hands, site="synthetic", mode="send", job_id=agent.job)
+        page.locator("#second").evaluate("""e => e.insertAdjacentHTML('afterend',
+            '<ul id=uploads><li><div><input type=checkbox id=choose><span data-document-id=b id=deep>Certificate Certificate.pdf</span></div>' +
+            '<div id=message></div></li><li><input type=checkbox><span role=alert>Other file failed</span></li></ul>')""")
+        assert "not selected" in probe.verify_attachment("Certificate.pdf", "#deep")
+        page.locator("#choose").check()
+        probe.verify_attachment("Proof.pdf", "#ok")
+        assert "Unverified" not in probe.verify_attachment("Certificate.pdf", "#deep")
+        assert probe._attachments_ready()
+        for error in ('<img class=error alt="Upload failed" width=20 height=20>',
+                      '<svg class=error width=12 height=12></svg>', '<span role=alert>Upload failed</span>'):
+            page.locator("#message").evaluate("(e, html) => e.innerHTML = html", error)
+            assert "Unverified" in probe.verify_attachment("Certificate.pdf", "#deep")
+            assert not probe._attachments_ready()
+        page.locator("#message").evaluate("e => e.style.visibility='hidden'")
+        assert "Unverified" not in probe.verify_attachment("Certificate.pdf", "#deep")
+        page.locator("#uploads").evaluate("e => e.remove()")
         desk.verify_attachment("Certificate.pdf", "#second")
         assert desk._attachments_ready()
         page.locator("#ok").evaluate("e => e.dataset.documentId='b'")

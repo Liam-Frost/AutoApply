@@ -58,3 +58,19 @@
 - decided_by: agent
 - why: 多个工作进程各自通知会把同一次登录失效反复报告为新切换。共用本机冷却时间和通知标记，重试失败继续沿用。原服务恢复或用户重置后才重新提醒。只存原因类别，不保存原始报错。
 - paths: backend/autoapply/llm.py, backend/autoapply/messages.py, tests/test_failover.py
+
+### D-20261222-verification-signals 核实网页送达的时点
+- tier: B
+- status: active
+- reviewed: false
+- decided_by: agent
+- why: 登录页验证完成、窗口曾在前台，都不能说明已经发出申请。用提交动作或终态提示区分核实回执和继续填表。短暂 HTTP 故障从一分钟开始逐次加倍，最长一小时，维护仍沿用原定间隔，服务器要求的等待优先。
+- paths: backend/autoapply/agent/verification.py, backend/autoapply/agent/work.py, backend/autoapply/verification_recovery.py
+
+### D-20261222-public-posting 岗位关联及招聘页完整性
+- tier: B
+- status: active
+- reviewed: false
+- decided_by: agent
+- why: 网站公开编号与采集源内部编号不同，同名岗位无法靠标题区分。用公开编号关联邮件与网站状态。明确的统计端点被拦截不代表职位数据丢失，继续阻止跨域访问，未知数据请求失败仍视为不完整。
+- paths: backend/autoapply/mail.py, backend/autoapply/sitestatus.py, backend/autoapply/sources/watch.py

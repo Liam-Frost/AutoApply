@@ -76,8 +76,8 @@ SCHEMA = llm.obj({
     "extension_link": {"type": "string", "description": "Exact URL for the user to review the offered assessment extension. "
                                                              "Not an assessment launch URL. Empty if absent."},
     "evidence": {"type": "string",
-                 "description": "One contiguous quote from the latest message that states this fact. Ignore quoted "
-                                "older messages and forwarded content. Empty if no fact."},
+                 "description": "One contiguous quote stating the fact. Use the latest message, or a forwarded "
+                                "invitation for its own details. Never a quoted reply or a forwarded refusal. Empty if no fact."},
 })
 
 
@@ -128,22 +128,28 @@ def earlier(body: str) -> str:
     return "\n".join(line for line in rest if line)
 
 
-_FORWARD = re.compile(r"^\s*(?:(?:re|aw)\s*[:：]\s*)*(?:fwd?|tr|wg|转发|轉寄)\s*[:：]", re.I)
+_FORWARD = re.compile(r"^\s*(?:fwd?|tr|wg|转发|轉寄)\s*[:：]", re.I)
 _FORWARD_MARK = re.compile(r"[-_]{2,}\s*(?:Forwarded message|Message transféré|转发邮件)|Begin forwarded message:", re.I)
 
 
 def forwarded(subject: str, body: str) -> str:
     """The mail this one passes on, when it is a forward: that mail is what is being told - its date, its round, its
     link are this mail's. (An answered mail quoted below a reply is not: it was told before.)"""
-    below = earlier(body)
-    return below if below and (_FORWARD.match(subject or "") or _FORWARD_MARK.search(body[:8000])) else ""
+    if _FORWARD.match(subject or ""):
+        return earlier(body)
+    # Match the original boundary. Removing a reply's ">" first would promote a quoted
+    # "Forwarded message" banner to a new forward.
+    for line in body[:8000].splitlines():
+        if boundary := _HISTORY.search(line):
+            return earlier(body) if _FORWARD_MARK.match(line, boundary.start()) else ""
+    return ""
 
 
 def stated(subject: str, body: str) -> str:
     """What a time, a name or a number copied from the mail is checked against: the sender's own words and, in a
     forward, the mail passed on. (Checked against the sender's words alone, a forwarded invitation kept its kind
     and lost its time: "the time is not quoted".)"""
-    return " ".join((latest_text(subject, body) + " " + forwarded(subject, body)).split())
+    return " ".join((latest_text(subject, current_body(body)) + " " + forwarded(subject, body)).split())
 
 
 def sentences(subject: str, body: str) -> list[str]:
@@ -446,7 +452,8 @@ def dated_asks(asks: dict[str, Any], subject: str, body: str, received: datetime
     result.pop("due_end", None)
     # ("within 7 days of this e-mail" in a mail passed on counts from that mail, whose time is not known here: no date
     # is made from the day the forward came)
-    phrase = _literal(asks.get("due_text"), latest_text(subject, body)).lower()
+    sender = latest_text("" if forwarded(subject, body) else subject, current_body(body))
+    phrase = _literal(asks.get("due_text"), sender).lower()
     found = re.search(r"(\d{1,3}|one|a|an|un|une|一|两)\s*(business[ -]+)?(days?|jours?|weeks?|semaines?|hours?|heures?|天|周|週|小时)", phrase)
     if not found or found.group(2):
         return result

@@ -81,10 +81,15 @@ OUTWARD = ("submit", "send", "deliver", "mail_reply")
 INTERRUPTED = "interrupted"      # what such a task waits for: the applicant's "try them again", nothing else
 
 
-def _hold_running(db) -> list[int]:
-    """The OUTWARD tasks that were running wait for the applicant. Returns their ids."""
+def _hold_running(db, *, restoring=False) -> list[int]:
+    """Hold interrupted sends and, only in a snapshot, applications that could have mailed since."""
     marks = ",".join("?" * len(OUTWARD))
     held = [row[0] for row in db.execute(f"SELECT id FROM tasks WHERE status='running' AND kind IN ({marks})", OUTWARD)]
+    if restoring:
+        # Email applications can send within apply itself, before a separate send task ever exists.
+        held.extend(row[0] for row in db.execute(
+            "SELECT t.id FROM tasks t JOIN jobs j ON j.id=json_extract(t.payload,'$.job_id') "
+            "WHERE t.kind='apply' AND t.status='running' AND j.channel='email'"))
     for task_id in held:
         db.execute("UPDATE tasks SET status='waiting_human', payload=json_set(COALESCE(payload,'{}'),'$.waits_for',?) WHERE id=?",
                    (INTERRUPTED, task_id))
@@ -176,7 +181,7 @@ def verify_archive(staging: Path, *, relocating=False):
         if relocating:
             _active(saved, tables, SAVED)
             if "tasks" in tables:
-                _hold_running(saved)
+                _hold_running(saved, restoring="jobs" in tables)
         if _guard(saved, tables) and not {"material_permissions", "material_versions", "delivery_attempts"} <= tables:
             raise ValueError("backup_schema")
         checked, versions = {}, {}
@@ -341,6 +346,7 @@ def resume():
 
     if (db.get_setting(PROGRESS) or {}).get("complete"):
         return
+    interrupted_mail = set((db.get_setting(GUARD) or {}).get("interrupted_mail", []))
     materials.mark_overwritten()
     for model in (Document, Draft, Outgoing):
         key = model.__tablename__
@@ -363,8 +369,10 @@ def resume():
                             raise ValueError("material_inventory_changed")
                         state = version.evidence_state
                         stats[state] = stats.get(state, 0) + 1
-                    elif not delivery_review.latest(s, row):
-                        delivery_review.record(s, row, legacy=True)
+                    else:
+                        manifest = delivery_review.current(s, row)
+                        if model == Outgoing and row.id in interrupted_mail:
+                            delivery_review.interrupted_mail(s, manifest)
                     stats[key] = row.id
                 progress.value = db._dumps(stats)
             if len(rows) < BATCH:

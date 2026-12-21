@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from sqlalchemy import text
 
@@ -1268,9 +1269,24 @@ def _utc(d: datetime | None) -> datetime | None:
     return None if d is None else (d.replace(tzinfo=timezone.utc) if d.tzinfo is None else d.astimezone(timezone.utc))
 
 
+def _posting_number(job: Job) -> str:
+    """A board's row id can differ from the public posting number in mail and on the applicant dashboard."""
+    try:
+        url = urlsplit(job.apply_url or "")
+    except ValueError:
+        return ""
+    if url.scheme == "https" and (url.hostname or "").split(".")[-2:] == ["amazon", "jobs"]:
+        match = re.match(r"^/(?:[a-z]{2}(?:-[a-z]{2})?/|applicant/)?jobs/([0-9]{4,12})(?:/|$)", url.path, re.I)
+        if match:
+            return match[1]
+    return ""
+
+
 def _numbers(job: Job) -> list[str]:
     """What a recruiter's mail would call this posting: its requisition or posting number, when it has one that is
     more than a few digits (a short number is in every mail)."""
+    if public := _posting_number(job):
+        return [public]
     sid = str(job.source_id or "").split(":")[-1].strip()
     if not re.fullmatch(r"[A-Za-z]{0,6}[-_]?\d{4,12}", sid):
         return []
@@ -1838,16 +1854,13 @@ def _ingest(entries, *, history: bool) -> dict[str, int]:
         frm, subj, received, body = msg.sender, msg.subject, msg.date, msg.body
         if signal and signal["kind"] == "outcome":
             body = mail_recruitment.current_body(body)
-        latest = mail_recruitment.latest_text(subj, body)
-        # Step 1: the facts (read in the triage's own call), kept where the mail bears them out.
-        facts = mail_cases.facts_from(t.get("facts"), f"{frm}\n{latest}\n{body}")
-        # (a posting or tracking number is this mail's only when its latest message gives it: one only in the quoted older
-        # mail below is that mail's, maybe another application's - a key from it would turn a right answer into a conflict)
-        facts.identifiers = [i for i in facts.identifiers if mail_cases._quote(i.value, latest)]
         mi = mail_cases.MailInput.from_message(msg, t, recruitment=signal is not None)
         mi.body = body
+        facts = mail_cases.message_facts(mi, t.get("facts"))
         if signal is not None:
             mi.job_title = str(signal.get("job_title") or "")      # (the title as the mail writes it: what the matcher went by)
+        elif mi.job_title and mail_recruitment.earlier(body):
+            mi.job_title = mail_cases._quote(mi.job_title, mi.text, 200)
         # An established conversation can break a tie when the current message does not contradict it.
         by_thread = index.thread_application(mi.thread_id)
         # Step 2: which application (the old matcher first; then the keys only one file holds; then the small model with
@@ -1856,7 +1869,7 @@ def _ingest(entries, *, history: bool) -> dict[str, int]:
         app_id = assoc.application_id
         hint = assoc.suggested
         if app_id is None and hint is None and assoc.reason == "no_candidate" and not history and (signal is not None or t["category"] != "other"):
-            hint = model_match_hint(t["company"], t["job_title"], subj, latest, received)      # (no file fits: every sent application, a suggestion only)
+            hint = model_match_hint(t["company"], mi.job_title, subj, mi.text, received)      # (no file fits: every sent application, a suggestion only)
         if app_id is not None:
             # Step 3: what it is for that application - read again only when its sender is a third party of the file.
             t2 = characterise(mi, t, mail_cases.context_for(index, app_id, mi, facts), model=None if history else mail_cases.small_model)

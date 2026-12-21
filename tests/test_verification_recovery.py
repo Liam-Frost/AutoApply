@@ -440,9 +440,9 @@ def test_direct_native_control_without_card_click(scenario, monkeypatch, already
     context = SimpleNamespace(_native_handoff=True, _native_shown=already_shown,
                               browser=SimpleNamespace(_process=SimpleNamespace(pid=123)))
     page = SimpleNamespace(context=context, is_closed=lambda: False, wait_for_timeout=give_back)
-    assert verification.handoff(page, Writer().write, pressed=False, seconds=5) == "check_result"
-    assert events == ["waiting", "native_control", "check_result"]
-    assert r.finish()["status"] == "unknown"
+    assert verification.handoff(page, Writer().write, pressed=False, seconds=5) == "recheck"
+    assert events == ["waiting", "native_control", "recheck"]
+    assert r.finish() is None and not ctx.get("exposed")
     with db.session() as s:
         assert not s.query(Task).filter_by(kind="apply", status="queued").count()
 
@@ -907,8 +907,9 @@ def test_completed_widget_returns_original_login_to_agent(scenario, monkeypatch)
         assert verification.probe(page)[0]
         page.context._native_handoff = page.context._native_shown = True
         monkeypatch.setattr(remote, "announce", lambda w: page.evaluate("document.querySelector('textarea').value='synthetic'"))
-        assert verification.handoff(page, Writer().write, pressed=False, seconds=6) == "check_result"
-        assert events == ["waiting", "native_control", "check_result"]
+        assert verification.handoff(page, Writer().write, pressed=False, seconds=6) == "recheck"
+        assert events == ["waiting", "native_control", "recheck"]
+        assert r.finish() is None
         assert not verification.probe(page)[0] and not page._verification_private
         page.evaluate("document.querySelector('textarea').value=''")
         assert verification.probe(page)[0]
@@ -1094,3 +1095,16 @@ def test_nodriver_restricted_frame(app_env):
                 assert verification.probe(page) != verification.RESTRICTED
         finally:
             server.shutdown()
+
+
+@pytest.mark.parametrize("status", [429, 502, 503, 504])
+def test_transient_http_retry_starts_soon_and_backs_off(scenario, status):
+    from types import SimpleNamespace
+
+    ctx, clock = scenario
+    for seconds in (60, 120, 240):
+        assert r.navigation(ctx, SimpleNamespace(status=status, headers={}), SimpleNamespace(evaluate=lambda *_: ""))
+        assert r.finish()["status"] == "network"
+        clock[0] += timedelta(seconds=seconds)
+        assert state()["due"] == clock[0].isoformat()
+        assert take(ctx)

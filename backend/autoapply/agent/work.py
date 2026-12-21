@@ -423,10 +423,12 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
             lifecycle.move(app, "executing" if mode == "send" else "recon", source="run")
         app_id, title, channel = app.id, f"{job.company} · {job.title}", job.channel or ""
         about_job = {"id": job.id, "score": job.score, "portal": job.channel == "PD Portal" or job.ats == "pdportal"}
+        from ..mail import _posting_number
+        posting_number = _posting_number(job) or job.source_id
         posting = brief.Posting(company=job.company, title=job.title, url=job.apply_url, text=job.jd_text or job.summary or "", deadline=job.deadline or "",
                                 extra=" · ".join(x for x in (f"Term: {job.term} {job.months}".strip() if (job.term or job.months) else "", f"Place: {job.location or job.work_type}" if (job.location or job.work_type) else "",
                                                              f"Documents asked for: {job.docs_required}" if job.docs_required else "",
-                                                             f"Found on {job.source} as posting {job.source_id}" if job.source_id and (job.channel or job.ats) else "",
+                                                             f"Found on {job.source} as posting {posting_number}" if posting_number and (job.channel or job.ats) else "",
                                                              f"How it is applied for: {job.channel}" if job.channel else "") if x))
     folder, site = folder_of(app_id), brief.site_key(posting.url)
     ctx["prior"] = mode == "verify" or recovery.history(folder, ctx.get("settled")) or bool(draft and draft.schema.get("prior_submission"))
@@ -448,7 +450,7 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
         # The applicant pressed to go on: that is the word that grants another round. A press of "continue" on an
         # application whose budget was spent started a run that ended at once on the same budget - four seconds, and
         # the card was back.
-        grant(app_id, f"by-hand:{task_id}")
+        grant(app_id, f"by-hand:{tasks.request_task_id() or task_id}")
         left = _left(folder)
     if left["steps"] < 20 or left["seconds"] < 120:
         return _budget_used(app_id, title, folder)
@@ -666,7 +668,8 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
             # record is sent from where it is - no new browser, no way back to the form, no second look at every field.
             resumed = _keep_for_approval(task_id, app_id, int(settled.get("draft_id") or 0), page, folder)
             if resumed:
-                with material_inputs.running(resumed):
+                active, approval_task = resumed
+                with tasks.request_context(approval_task), material_inputs.running(active):
                     return work(job_id, task_id=task_id, page=page)
         return settled
 
@@ -723,7 +726,7 @@ def _after(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
     return settled
 
 
-def _keep_for_approval(task_id: int, app_id: int, draft_id: int, page: Any, folder: Path) -> Task | None:
+def _keep_for_approval(task_id: int, app_id: int, draft_id: int, page: Any, folder: Path) -> tuple[Task, Task] | None:
     """Reuse the window for its own approval only. The approval owns the input versions and grants."""
     import threading
     import time
@@ -767,9 +770,11 @@ def _keep_for_approval(task_id: int, app_id: int, draft_id: int, page: Any, fold
                             or (t.payload.get("consent_ids") or {}).get("web") == -1
                             or policy(d.application.job.company) == "hand_over"):
                         return None
-                    active.payload = t.payload
+                    # The approval is a new request even when preparation was automatic. Only its first
+                    # run gets that grant. A restart resumes the original execution as a continuation.
+                    active.payload = {**t.payload, tasks.GOES_ON: True}
                     t.status, t.finished_at, t.result = "cancelled", now(), {"skipped": "sent from the window that was kept for the approval"}
-                    return active
+                    return active, t
             try:
                 browser.idle(page, 2)
             except Exception:  # noqa: BLE001 - the window is gone (the applicant closed it)
@@ -1400,7 +1405,7 @@ def _handoff_risk(folder: Path, *, through_checks: bool = False) -> bool:
             if through_checks and event.get("mode") in ("verify", "status"):
                 continue
             break
-        if event.get("kind") == "verification_handoff" and (event.get("pressed") or event.get("state") == "native_control"):
+        if event.get("kind") == "verification_handoff" and (event.get("pressed") or event.get("state") == "check_result"):
             return True
     return False
 

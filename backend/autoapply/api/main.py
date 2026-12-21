@@ -787,24 +787,42 @@ def draft_now(job_id: int, instructions: str = "") -> dict[str, Any]:
     revision was asked for, and every one of them was refused: "version_required".)"""
     from uuid import uuid4
 
-    with db.session() as s:
-        revision = material_plans.job_revision(_404(s.get(Job, job_id)))
     # It is the applicant asking, as a press on the page is: taken while automatic work is paused, at any hour. (Asked
     # from the chat or the phone while paused, it was answered "started" and waited in the queue.)
     asked = tasks.by_hand.set(True)
     try:
-        return _start_draft(job_id, {"expected_revision": revision, "request_id": uuid4().hex, "instructions": instructions})
+        return _start_draft(job_id, {"request_id": uuid4().hex, "instructions": instructions}, from_chat=True)
     finally:
         tasks.by_hand.reset(asked)
 
 
-def _start_draft(job_id: int, body: dict[str, Any]) -> dict[str, Any]:
+def _start_draft(job_id: int, body: dict[str, Any], *, from_chat: bool = False) -> dict[str, Any]:
     from .. import browser_policy
 
     backend = body.get("browser_backend")
     payload = {"job_id": job_id, "instructions": body.get("instructions", "")}
     with db.session() as s:
         delivery_review.writer(s)
+        if from_chat:
+            from .. import verification_recovery as recovery
+
+            job = _404(s.get(Job, job_id))
+            a = job.application
+            if a and (state := recovery.view(s, a)):
+                # Keep the original task's inputs and approval. Enqueue alone would return its
+                # id without advancing either clock or letting the worker take it while paused.
+                tid = recovery.queued(s, a)
+                if not tid or state["phase"] not in ("network", "cooldown", "resume"):
+                    return {"waiting": state["message"]}
+                if recovery.unsafe(job, now()):
+                    return {"waiting": T("server.recovery.deadline")}
+                task = s.get(Task, tid)
+                task.due_at = recovery.now_due(s, a, state["generation"])
+                tasks.asked_again(task)
+                if task.due_at:
+                    return {"task_id": tid, "waiting": state["message"]}
+                return {"task_id": tid}
+            body["expected_revision"] = material_plans.job_revision(job)
         scope = f"draft_job:{job_id}"
         if old := delivery_review.request(s, scope, body):
             return {"task_id": int(old.result_ref)}

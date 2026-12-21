@@ -50,9 +50,10 @@ def navigation(ctx, response, page):
     failed = maintenance or getattr(response, "status", None) in (408, 429, 500, 502, 503, 504)
     if failed:
         delay = retry_seconds(getattr(response, "headers", {}))
-        ctx.update(network=True, maintenance=maintenance, retry_after=max(ctx.get("retry_after", 0), delay))
+        ctx.update(network=True, maintenance=maintenance, transient_http=not maintenance,
+                   retry_after=max(ctx.get("retry_after", 0), delay))
     elif ctx.get("network") and not ctx.get("retry_after"):
-        ctx.update(network=False, maintenance=False)
+        ctx.update(network=False, maintenance=False, transient_http=False)
     return failed
 
 
@@ -101,7 +102,7 @@ def history(folder, settled=None):
         for line in raw.decode("utf-8").splitlines():
             e = json.loads(line)
             if e.get("kind") in ("sending", "handed") or (e.get("kind") == "verification_handoff"
-                    and (e.get("pressed") or e.get("state") == "native_control")):
+                    and (e.get("pressed") or e.get("state") == "check_result")):
                 return True
     except (OSError, ValueError, AttributeError):
         return True
@@ -141,11 +142,11 @@ def matches(confirmation, page_url, job_id):
         # The agent's own words tie the receipt to this posting: its title, or its number as the site writes it. The
         # program's key ("acme:R-0000123456") is not what a site shows: a real receipt that named the requisition as
         # "R-0000123456" was filed as an unknown outcome, and its application waited for a check it did not need.
-        from .mail import _numbers
+        from .mail import _numbers, _posting_number
 
         tie = " ".join(str(confirmation["ties_to_posting"]).split()).casefold()
         title = " ".join(str(job.title or "").split()).casefold()
-        keys = [k.casefold() for k in [str(job.source_id or ""), *_numbers(job)] if len(k) >= 5]
+        keys = [k.casefold() for k in [str(_posting_number(job) or job.source_id or ""), *_numbers(job)] if len(k) >= 5]
         # (whole: "R-0000123456" is not in "R-00001234567", another posting's number on the same site)
     return bool(title and title in tie or any(re.search(r"(?<![\w-])" + re.escape(k) + r"(?![\w-])", tie) for k in keys))
 
@@ -403,7 +404,11 @@ def remember(phase, delay=0, *, attempt_id=None, **fields):
             fields["settled"] = dict(size=len(raw), hash=hashlib.sha256(raw).hexdigest())
         if phase == "network":
             count = row.state.get("net", 0)
-            delay = max(delay, 900 if not count else 3600)
+            # A transient gateway error often disappears well before scheduled maintenance.
+            backoff = 900 if not count else 3600
+            if ctx.get("transient_http") and not ctx.get("maintenance"):
+                backoff = min(3600, 60 * 2 ** min(count, 6))
+            delay = max(delay, backoff)
             fields.update(net=count + 1, maintenance=bool(ctx.get("maintenance")))
         if phase == "cooldown":
             fields.update(checked=True, restricted=ctx.get("handoff") == "restricted")
@@ -493,7 +498,7 @@ def finish(*, attempt_id=None):
     if blocked or result or ctx.get("network") or ctx.get("unavailable") or (ctx.get("intent") and ctx.get("pinned")):
         if ctx.get("network") and not ctx.get("intent") and not blocked:
             phase = "network"
-        elif result in ("timeout", "restricted", "repeat") and not ctx.get("intent"):
+        elif result in ("timeout", "restricted", "repeat", "unresolved", "closed") and not ctx.get("intent"):
             phase = "cooldown"
         elif rejected and attempt_id:
             phase = "rejected"
@@ -534,7 +539,7 @@ def interrupted(s, app, task):
     row = s.get(Recovery, app.id)
     if not row or row.phase not in ("running", "handoff") or row.state["owner"] != task.id:
         return False
-    if row.state.get("intent") or row.phase == "handoff":
+    if row.state.get("intent"):
         transition(s, app, row, "unknown")
     else:
         # cut off by a restart before anything was pressed: taken up again after a while by itself

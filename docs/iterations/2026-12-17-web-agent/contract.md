@@ -2,7 +2,7 @@
 id: 2026-12-17-web-agent
 status: confirmed
 summary: 网页投递由 Agent 判断继续、核实或重投
-touch: ["backend/autoapply/*.py", "backend/autoapply/agent/*.py", "backend/autoapply/api/*.py", "tests/*.py", "changes/fragments/*.md", "docs/iterations/2026-12-17-web-agent/*.md", "docs/iterations/2026-12-10-careers-page-sources/decisions.md", "docs/adr/ADR-0014-web-agent.md", "docs/governance/DECISION_INDEX.md", "docs/governance/PROJECT_CONTRACT.md", "docs/decisions/briefs/D-20261217-login.md", "docs/decisions/briefs/D-20261217-web-agent.md", "frontend/src/supplements.js", "frontend/src/components/SupplementItem.vue", "frontend/src/components/VerificationRecovery.vue", "frontend/src/locales/*.json", "frontend/src/locales/server/*.json", "frontend/tests/*.js"]
+touch: ["backend/autoapply/*.py", "backend/autoapply/agent/*.py", "backend/autoapply/api/*.py", "backend/autoapply/sources/*.py", "tests/*.py", "changes/fragments/*.md", "docs/iterations/2026-12-17-web-agent/*.md", "docs/iterations/2026-12-10-careers-page-sources/decisions.md", "docs/adr/ADR-0014-web-agent.md", "docs/governance/DECISION_INDEX.md", "docs/governance/PROJECT_CONTRACT.md", "docs/decisions/briefs/D-20261217-login.md", "docs/decisions/briefs/D-20261217-web-agent.md", "frontend/src/supplements.js", "frontend/src/components/SupplementItem.vue", "frontend/src/components/VerificationRecovery.vue", "frontend/src/locales/*.json", "frontend/src/locales/server/*.json", "frontend/tests/*.js"]
 preapproved: ["backend/autoapply/agent/*.py", "tests/*.py"]
 protected_tests: []
 ---
@@ -37,3 +37,7 @@ AC-2: uv run python scripts/release.py validate
 
 ## 负责人批准追加的简历及评审验收
 识别简历要求，定位教育日期并保留工作日期，按原件权限恢复补件和提交前审批。覆盖拒绝发送、同一轮重试监听、验证完成时点、跨站重新注册、本机隔离评估 HTTP 回环及历史消息兼容。生产登录仅允许匹配的 HTTPS 页面。更新本机并推送原 PR。
+
+
+## 负责人批准追加的合并前修复及验收
+纳入官网招聘源，覆盖旧卡、升级恢复、邮件防重、转发期限、重试和审批、附件验证、Amazon 公开岗位编号、招聘页完整性及本轮剩余评审项。允许替换与这些行为冲突的旧测试断言。保留凭据隔离、站点指定的等待、人工验证、发送方式和确认要求，扫描不扩大跨域访问。在隔离环境复测，合并 PR #219。

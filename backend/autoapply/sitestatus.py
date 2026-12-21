@@ -111,6 +111,29 @@ def _site_of(app: Application) -> tuple[str, str] | None:
     return auth.key_for(brief.site_key(url)), f"https://{urlparse(url).netloc}/"
 
 
+def _matched(rows, listings):
+    """Use public numbers before titles, without assigning one site's status to two same-title jobs."""
+    from collections import Counter
+
+    numbers = Counter(row["job_id"] for row in rows.values())
+    titles = Counter(mail._norm(row["title"]) for row in rows.values())
+    matched = {}
+    for listing in listings:
+        number = listing["job_id"].strip()
+        title = mail._norm(listing["title"])
+        if number and numbers[number]:
+            candidates = [i for i, row in rows.items() if row["job_id"] == number]
+            if len(candidates) == 1 and sum(a["job_id"].strip() == number for a in listings) == 1:
+                matched[candidates[0]] = listing
+        elif title and titles[title] == 1 and sum(mail._norm(a["title"]) == title for a in listings) == 1:
+            i = next(i for i, row in rows.items() if mail._norm(row["title"]) == title)
+            row = rows[i]
+            if not (row["public"] and number) and not any(
+                    row["job_id"] and row["job_id"] == a["job_id"].strip() for a in listings):
+                matched[i] = listing
+    return matched
+
+
 def resolve(message_id: str) -> dict[str, Any]:
     """An e-mail that names no posting: look on the employer's site which application(s) it is about, and link it.
     What the site says about each application is kept either way, and shown on the card when the e-mail stays open."""
@@ -120,17 +143,22 @@ def resolve(message_id: str) -> dict[str, Any]:
             return {"skipped": "already linked"}
         subject, summary, category, company, received = me.subject, me.summary, me.category, me.company_guess, me.received_at
         apps = {a.id: (a, _site_of(a)) for a in s.query(Application).filter(Application.id.in_(mail.candidates(company)))}
-        rows = {i: {"title": a.job.title, "job_id": a.job.source_id or "", "status": a.status, "site": site} for i, (a, site) in apps.items()}
+        rows = {}
+        for i, (app, site) in apps.items():
+            public = mail._posting_number(app.job)
+            rows[i] = {"title": app.job.title, "job_id": public or app.job.source_id or "", "public": public, "site": site}
     sites = {r["site"] for r in rows.values() if r["site"]}
     if not sites:
         return {"skipped": "no address of the employer's site"}
-    mine = "\n".join(f"- id={i} | {r['title']} | job {r['job_id'] or '?'}" for i, r in rows.items())
-    question = (f"The e-mail ({category}, received {received}): {subject}\n{summary}\n\n"
-                f"The applicant's applications at this employer, as the program knows them:\n{mine}")
     seen: list[dict[str, Any]] = []
+    matched = {}
     ids: list[int] = []
     reason = ""
     for key, start in sorted(sites):
+        local = {i: r for i, r in rows.items() if r["site"] == (key, start)}
+        mine = "\n".join(f"- id={i} | {r['title']} | job {r['job_id'] or '?'}" for i, r in local.items())
+        question = (f"The e-mail ({category}, received {received}): {subject}\n{summary}\n\n"
+                    f"The applicant's applications on this site. Match by job number before title:\n{mine}")
         try:
             got = read(key, start, config.DATA / "agent" / f"status_{re.sub(r'[^a-z0-9]+', '_', key.lower())}", question)
         except llm.LLMError:
@@ -144,18 +172,17 @@ def resolve(message_id: str) -> dict[str, Any]:
             log.info("the applications on %s were not read: not signed in (%s)", key, got.get("needs_applicant") or got.get("reason") or "no reason given")
             continue
         seen += got["applications"]
-        ids += [i for i in got.get("about") or [] if i in rows and i not in ids]
+        matches = _matched(local, got["applications"])
+        matched.update(matches)
+        ids += [i for i in got.get("about") or [] if i in matches and i not in ids]
         reason = reason or str(got.get("reason") or "")[:300]
     if not seen:
         return {"read": 0}
     at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     with db.session() as s:      # what the site says, kept with each application the listing can be matched to by title or number
-        for i, r in rows.items():
-            for a in seen:
-                if (r["job_id"] and r["job_id"] == a["job_id"]) or mail._norm(a["title"]) == mail._norm(r["title"]):
-                    app = s.get(Application, i)
-                    app.evidence = {**(app.evidence or {}), "site_status": {"text": a["status"], "date": a["date"], "at": at}}
-                    break
+        for i, a in matched.items():
+            app = s.get(Application, i)
+            app.evidence = {**(app.evidence or {}), "site_status": {"text": a["status"], "date": a["date"], "at": at}}
     if ids:
         mail.link(message_id, ids, by="site")
         return {"read": len(seen), "linked": ids, "reason": reason}

@@ -7,7 +7,8 @@ from autoapply import remote
 from autoapply.agent import native_handoff as native, verification, work
 
 
-@pytest.mark.parametrize("probe,expected", [((False, True, False), "check_result"),
+@pytest.mark.parametrize("probe,expected", [((False, True, False), "recheck"),
+                                            ((False, False, True), "check_result"),
                                             ((True, False, False), "unresolved"), (None, "unresolved")])
 def test_tray_controls_only_original_window(app_env, monkeypatch, probe, expected):
     shown, log = [], []
@@ -50,16 +51,18 @@ def test_expired_control(app_env):
     owner.close()
 
 
-def test_handoff_prevents_auto_retry_after_ambiguous_result(tmp_path):
+def test_handoff_tracks_an_actual_press_or_terminal_page(tmp_path):
     journal = tmp_path / "journal.jsonl"
-    for event in (dict(state="native_control", pressed=False), dict(state="waiting", pressed=True)):
+    for event in (dict(state="native_control", pressed=False), dict(state="waiting", pressed=True),
+                  dict(state="check_result", pressed=False)):
+        risk = event["pressed"] or event["state"] == "check_result"
         journal.write_text(json.dumps(dict(kind="verification_handoff", **event)) + '\n'
                            + json.dumps(dict(kind="report", not_sent="uncertain")), encoding="utf8")
-        assert work._was_sending(tmp_path, None)
-        assert work._handoff_risk(tmp_path)
+        assert work._was_sending(tmp_path, None) is risk
+        assert work._handoff_risk(tmp_path) is risk
         with journal.open("a", encoding="utf8") as f:
             f.write('\n{"kind":"run","mode":"verify"}')
-        assert work._handoff_risk(tmp_path, through_checks=True)
+        assert work._handoff_risk(tmp_path, through_checks=True) is risk
         with journal.open("a", encoding="utf8") as f:
             f.write('\n{"kind":"run"}')
         assert not work._was_sending(tmp_path, None)

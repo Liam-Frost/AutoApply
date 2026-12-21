@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import threading
+from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import timedelta, timezone
 import traceback
@@ -260,6 +261,12 @@ _started_by_hand: ContextVar[bool] = ContextVar("task_by_hand", default=False)
 
 
 _goes_on: ContextVar[bool] = ContextVar("task_goes_on", default=False)
+_request_task: ContextVar[int | None] = ContextVar("request_task", default=None)
+
+
+def request_task_id() -> int | None:
+    """The queued request may be fulfilled by another task that kept its window open."""
+    return _request_task.get()
 
 
 def running_by_hand() -> bool:
@@ -286,10 +293,26 @@ def checkpoint(task_id: int, generation: int, progress: dict[str, Any] | None = 
         return True
 
 
-def run_one(t: Task) -> None:
+@contextmanager
+def request_context(t: Task):
     token = _started_by_hand.set(bool((t.payload or {}).get("_by_hand")))
     going = _goes_on.set(bool((t.payload or {}).get(GOES_ON)))
-    if (t.payload or {}).get("_by_hand") and not (t.payload or {}).get(GOES_ON):
+    request = _request_task.set(t.id)
+    try:
+        yield
+    finally:
+        _request_task.reset(request)
+        _goes_on.reset(going)
+        _started_by_hand.reset(token)
+
+
+def run_one(t: Task) -> None:
+    with request_context(t):
+        _run_claimed(t)
+
+
+def _run_claimed(t: Task) -> None:
+    if asked_now():
         # The applicant's word is for this run. Whatever takes the task up after it - the same row put back in the
         # queue (a wait for a cover letter, a checkpoint, the recovery at a start), a copy of its payload queued for
         # later (a site that did not answer) - is the run going on by itself, until they ask again (asked_again).
@@ -315,8 +338,6 @@ def run_one(t: Task) -> None:
         _run_one(t)
     finally:
         finished.set()
-        _goes_on.reset(going)
-        _started_by_hand.reset(token)
 
 
 def _run_one(t: Task) -> None:
@@ -335,11 +356,13 @@ def _run_one(t: Task) -> None:
                 result = fn(t) or {}
             finally:
                 # A model or network error may enqueue a retry from this detached task.
-                # Inherit only the generation that still belongs to the running row.
-                if t.kind == "apply" and t.payload.get("_recovery"):
+                # A retained window can have claimed an approval and replaced the preparation inputs.
+                if t.kind == "apply":
                     with db.session() as s:
                         active = s.get(Task, t.id)
-                        if active and active.attempts == t.attempts and "_recovery" not in active.payload:
+                        if active and active.attempts == t.attempts and (
+                                active.payload.get("manifest_id") != t.payload.get("manifest_id")
+                                or (t.payload.get("_recovery") and "_recovery" not in active.payload)):
                             t.payload = active.payload
     except NeedsHuman as e:
         status, error = "waiting_human", e.reason
@@ -681,6 +704,14 @@ def reconcile_materials() -> None:
     _wake.set()
 
 
+def bind_profile_revision(t: Task) -> None:
+    """Only legacy profile tasks lack a revision. Keep the original binding on all subsequent retries."""
+    if t.kind == "profile_init" and not (t.payload or {}).get("expected_revision"):
+        from . import material_inputs
+
+        t.payload = {**(t.payload or {}), "expected_revision": material_inputs.profile_revision()}
+
+
 def recover(owner: str | None = None) -> None:
     """Recover interrupted tasks after the supervisor has stopped their owner."""
     with db.session() as s:
@@ -711,12 +742,8 @@ def recover(owner: str | None = None) -> None:
             t.status = "queued" if t.attempts < 2 else "failed"
             if t.status == "failed":
                 t.error = "interrupted twice"
-            elif t.kind == "profile_init" and not (t.payload or {}).get("expected_revision"):
-                # (one from the version before names no revision of the profile, and ended "428": taken up now, it
-                # is about the profile as it is now)
-                from . import material_inputs
-
-                t.payload = {**(t.payload or {}), "expected_revision": material_inputs.profile_revision()}
+            else:
+                bind_profile_revision(t)
         s.flush()
         # An application whose filling was cut off and will not be taken up again is not "being filled": say so, so that
         # it can be started again instead of showing "filling in" for ever.
@@ -781,6 +808,7 @@ def retry(task_id: int) -> None:
             except careers.Conflict as exc:
                 raise NothingToRetry(T("server.careers.error409")) from exc
         t.status, t.error = "queued", ""
+        bind_profile_revision(t)
         asked_again(t)
     _wake.set()
 

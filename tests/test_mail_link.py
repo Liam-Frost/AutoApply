@@ -184,3 +184,40 @@ def test_only_mail_owned_logins_finish_with_the_last_message(app_env):
     notify.close_todos("mail_unmatched", "mail:three")
     with db.session() as s:
         assert s.get(Todo, second).status == "open"
+
+
+def test_public_posting_numbers_separate_same_title_applications(app_env, monkeypatch):
+    from autoapply import db, mail, sitestatus
+    from autoapply.models import Application, Job
+
+    with db.session() as s:
+        first, second = _two_sent_applications(s)
+        for i, number in ((first, "6100001"), (second, "6100002")):
+            job = s.get(Application, i).job
+            job.title = "Analyst"
+            job.source_id = "777" + number
+            job.apply_url = f"https://www.amazon.jobs/en/jobs/{number}/analyst"
+            assert mail._numbers(job) == [number]
+    assert mail._numbers(Job(source_id="123456", apply_url="https://notamazon.jobs/en/jobs/999999/x")) == ["123456"]
+
+    def site(key, start, folder, question):
+        assert "job 6100001" in question and "7776100001" not in question
+        return {"signed_in": True, "about": [first, second], "applications": [
+            {"title": "Analyst", "job_id": "6100002", "status": "Assessment pending", "date": ""}]}
+
+    monkeypatch.setattr(sitestatus, "read", site)
+    assert sitestatus.resolve("m1")["linked"] == [second]
+    with db.session() as s:
+        assert "site_status" not in (s.get(Application, first).evidence or {})
+        assert s.get(Application, second).evidence["site_status"]["text"] == "Assessment pending"
+
+
+def test_one_status_cannot_be_copied_to_another_application():
+    from autoapply import sitestatus
+
+    jobs = {1: dict(title="Analyst", job_id="1234567", public=""),
+            2: dict(title="Analyst II", job_id="6100002", public="6100002")}
+    listed = dict(title="Analyst", job_id="6100002")
+    assert sitestatus._matched(jobs, [listed]) == {2: listed}
+    jobs[3] = jobs[2].copy()
+    assert not sitestatus._matched(jobs, [listed])

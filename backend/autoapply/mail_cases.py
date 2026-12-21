@@ -201,10 +201,12 @@ class MailInput:
 
     @property
     def text(self) -> str:
-        """The latest message's text (quoted older mail cut off), subject first - what evidence is checked against."""
-        from .mail_recruitment import latest_text
+        """The same words that support the recruitment facts also identify the application."""
+        from .mail_recruitment import current_body, latest_text, stated
 
-        return latest_text(self.subject or "", self.body or "")
+        if self.category == "rejection":
+            return latest_text(self.subject or "", current_body(self.body or ""))
+        return stated(self.subject or "", self.body or "")
 
     @property
     def about(self) -> bool:
@@ -367,6 +369,15 @@ def small_model(prompt: str, schema: dict[str, Any], system: str) -> Any:
     return llm.json(prompt, schema, small=True, max_tokens=900, system=system)
 
 
+def message_facts(mail: MailInput, raw: Any) -> MailFacts:
+    """Subject and message can identify a posting. Sender details can also identify a party."""
+    text = mail.text
+    facts = facts_from(raw, f"{mail.sender}\n{text}")
+    facts.identifiers = [i for i in facts.identifiers if _quote(i.value, text)]
+    facts.job_titles = [t for t in facts.job_titles if _quote(t, text)]
+    return facts
+
+
 def extract_facts(mail: MailInput, *, model: Model | None = small_model) -> MailFacts | None:
     """Step 1 on its own: the facts of one mail (None when there is no model, or it failed). The mail reader may instead
     ask for these fields in the same call as its classification (FACTS_SCHEMA under "facts") and pass the answer to
@@ -375,13 +386,12 @@ def extract_facts(mail: MailInput, *, model: Model | None = small_model) -> Mail
         return None
     from .mail import _sent_line
 
-    text = mail.text
     try:
         raw = model(f"From: {mail.sender}\nSubject: {mail.subject}\n{_sent_line(mail.received_at)}\n\n{(mail.body or '')[:8000]}", FACTS_SCHEMA, FACTS_RULES)
     except llm.LLMError:
         log.warning("could not read a mail's facts")
         return None
-    return facts_from(raw, f"{mail.sender}\n{text}\n{mail.body or ''}")
+    return message_facts(mail, raw)
 
 
 # --- the files ---------------------------------------------------------------------------------------------------------

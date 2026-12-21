@@ -187,3 +187,17 @@ def test_status_lookup_uses_employer_login_over_failed_registration(app_env, tmp
     assert account_for_page(site, home, url) is None
     auth.upsert_account(redirect, host=host, email=EMAIL, password=PASSWORD, status="ok")
     assert account_for_page(site, home, url)[0] == redirect
+
+
+def test_manual_login_applies_to_the_account_tool_on_a_linked_host(app_env, tmp_path):
+    from types import SimpleNamespace
+
+    home, host = "work.example.org", "login.example.org"
+    site, redirect = "generic:" + home, "generic:" + host
+    sites.set_fact(site, "sign_in_hosts", [host])
+    auth.upsert_account(site, host=home, status="needs_human")
+    auth.upsert_account(redirect, host=host, email=EMAIL, password=PASSWORD, status="ok")
+    page = SimpleNamespace(url=f"https://{host}/login")
+    desk = Desk(tmp_path, Hands(page), site=site, mode="status", home=home)
+    assert desk._credential_key(typing=True) == site
+    assert account_for_page(site, home, page.url) is None

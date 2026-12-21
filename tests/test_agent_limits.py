@@ -767,3 +767,17 @@ def test_receipt_navigation_does_not_require_the_previous_form(desk, monkeypatch
     tools["click"](selector="#track")
     assert desk.page.locator("#track").inner_text() == "123"
     assert "Missing documents" in d.sending("Submit")
+
+
+def test_missing_document_allows_correcting_the_page_before_a_send(desk, monkeypatch):
+    d = desk.make("send")
+    _show(desk.page, desk.folder, '<button id="choose" onclick="this.textContent=123">Choose a file</button>')
+    tools = {t.name: t.fn for t in d.guard(desk.hands.tools())}
+    monkeypatch.setattr(d, "_attachments_ready", lambda: False)
+    assert "Missing documents" in d.sending("Submit")
+    assert not d.sending_started and not d.send_requested
+    tools["click"](selector="#choose")
+    assert desk.page.locator("#choose").inner_text() == "123"
+    monkeypatch.setattr(d, "_attachments_ready", lambda: True)
+    assert "noted" in d.sending("Submit")
+    assert d.sending_started and d.send_requested

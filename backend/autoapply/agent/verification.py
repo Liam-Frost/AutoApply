@@ -157,8 +157,12 @@ def handoff(page, write, *, pressed, stalled=False, checkpoint=None, seconds=600
                     result = action
                     if action == "check_result":
                         state = probe(page)
-                        if not state or state[0]:
+                        if state == RESTRICTED:
+                            result = "restricted"
+                        elif not state or state[0]:
                             result = "unresolved"
+                        elif not pressed and state[2] is not True:
+                            result = "recheck" if state[1] else "unresolved"
                     break
             state = probe(page)
             if not pressed and maintenance_page(page):
@@ -200,10 +204,10 @@ def handoff(page, write, *, pressed, stalled=False, checkpoint=None, seconds=600
                     owner.observe(page, write, pressed)
             finally:
                 owner.close()
-        if ctx and (not owner or owner.exposed):
+        # Returning a usable login form is not evidence that an application went out.
+        # Keep receipt checks for post-click handoffs and terminal pages.
+        if ctx and (result == "check_result" or (pressed and (not owner or owner.exposed))):
             ctx["exposed"] = True
-        if ctx and result == "recheck" and ctx.get("exposed"):
-            result = "check_result"
         page._verification_private = result not in ("recheck","check_result")
         write("verification_handoff", state=result, pressed=pressed)
         if ctx:
