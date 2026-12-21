@@ -412,6 +412,10 @@ def draft_reply(todo_id: int, *, task_payload: dict | None = None) -> dict[str, 
     from . import llm, mail
     from .agent import brief
 
+    from . import material_migration
+
+    # Replies the version before was sending when it stopped (the upgrade's record): whether they went is not known.
+    interrupted = set((db.get_setting(material_migration.GUARD) or {}).get("interrupted_mail") or [])
     with db.session() as s:
         t = s.get(Todo, todo_id)
         if t is None or t.status != "open":
@@ -423,6 +427,11 @@ def draft_reply(todo_id: int, *, task_payload: dict | None = None) -> dict[str, 
         for prior in s.query(Outgoing).filter_by(application_id=app.id, kind="reply", in_reply_to=str(p["message_id"])):
             if prior.status == "sent":
                 return {"skipped": "mail_closed"}
+            if prior.status == "failed" and prior.id in interrupted:
+                # The task that was sending it is taken up again after the upgrade; it does not write and send the
+                # reply a second time. The mail stays on record, saying to look in the Sent folder: sending it again
+                # (or discarding it) is the applicant's.
+                return {"skipped": "outcome_unknown"}
             review.ensure_idle(s, prior)
         version = _reply_version(s, t, app)
         job = app.job
