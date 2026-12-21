@@ -751,6 +751,7 @@
  "server.mailbox.turnOnImapIn": "Said by the program (mailbox.py).",
  "server.mailbox.turnOnStepVerification": "Said by the program (mailbox.py).",
  "server.mailbox.yahooMail": "Said by the program (mailbox.py).",
+ "server.materialMigration.mailInterrupted": "Said by the program (material_migration.py): the error kept on a mail that was being sent when the version before stopped.",
  "server.messages.add": "Said by the program (messages.py).",
  "server.messages.ahead": "Said by the program (messages.py).",
  "server.messages.aiUsageAlmostUsed": "Said by the program (messages.py).",

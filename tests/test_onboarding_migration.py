@@ -120,5 +120,9 @@ def test_what_the_version_before_left_unfinished_is_taken_over(legacy, table, st
     with closing(sqlite3.connect(legacy)) as new:
         assert new.execute(f"SELECT status FROM {table}").fetchone() == (after,)
         if table == "outgoing":
-            assert "Sent folder" in new.execute("SELECT error FROM outgoing").fetchone()[0]
+            from autoapply import say
+            kept = new.execute("SELECT error FROM outgoing").fetchone()[0]
+            # (the program's own sentence: said in the language of the page that shows it)
+            said = say.recognise(kept)      # (as the outbox reads it for the page)
+            assert "Sent folder" in say.render(said, "en") and "Envoyés" in say.render(said, "fr") and "已发送" in say.render(said, "zh")
     assert db.get_setting("migrated.material_guard.v1")["interrupted_mail"] == ([42] if table == "outgoing" else [])

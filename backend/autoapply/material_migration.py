@@ -301,11 +301,12 @@ def _interrupted_mail(db):
     outcome is not known - the state this version asks the applicant about. (A task that was running needs nothing
     here: the start's recovery takes it up, as after any interruption.)"""
     from .models import SENT, UNKNOWN
+    from .say import say
 
+    said = str(say("server.materialMigration.mailInterrupted"))      # (kept as the program's sentence: shown in the page's language)
     rows = db.execute("SELECT id,application_id,kind FROM outgoing WHERE status='sending'").fetchall()
     for mail_id, app_id, kind in rows:
-        db.execute("UPDATE outgoing SET status='failed', error=? WHERE id=?",
-                   ("The program was updated while this mail was being sent. Check the Sent folder before sending it again.", mail_id))
+        db.execute("UPDATE outgoing SET status='failed', error=? WHERE id=?", (said, mail_id))
         if app_id and kind == "application":
             marks = ",".join("?" * len(SENT))
             db.execute(f"UPDATE applications SET status=? WHERE id=? AND status NOT IN ({marks})", (UNKNOWN, app_id, *SENT))

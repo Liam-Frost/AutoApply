@@ -10,6 +10,7 @@ not given says so in the text, between ``MISSING`` marks, and is not sent while 
 """
 from __future__ import annotations
 
+from . import say
 from .say import say as T
 
 import logging
@@ -48,7 +49,8 @@ def _addresses(v: Any) -> str:
 def as_dict(o: Outgoing) -> dict[str, Any]:
     return {"id": o.id, "application_id": o.application_id, "kind": o.kind, "to": o.to, "cc": o.cc, "subject": o.subject, "body": o.body,
             "attachments": [{"name": a.get("name", ""), "there": Path(str(a.get("path") or "")).is_file()} for a in (o.attachments or [])],
-            "status": o.status, "error": o.error, "missing": missing(o.body), "reply_to": bool(o.in_reply_to),
+            # (the program's own sentence, kept as text: said again in the language of the page)
+            "status": o.status, "error": (say.recognise(o.error) or o.error) if o.error else o.error, "missing": missing(o.body), "reply_to": bool(o.in_reply_to),
             "created_at": o.created_at.isoformat() if o.created_at else None, "sent_at": o.sent_at.isoformat() if o.sent_at else None,
             "sent_from": o.sent_from, "can_edit": o.status in OPEN}
 

@@ -751,6 +751,7 @@
  "server.mailbox.turnOnImapIn": "在 Zoho 邮箱设置里开启 IMAP；开了两步验证的话需要生成应用专用密码。",
  "server.mailbox.turnOnStepVerification": "需要先开启两步验证，然后在 myaccount.google.com/apppasswords 生成一个 16 位的“应用专用密码”，填在下面。比 OAuth 方式省事，但这个密码能读全部邮件。",
  "server.mailbox.yahooMail": "Yahoo 邮箱",
+ "server.materialMigration.mailInterrupted": "发送这封邮件时程序正在更新。再次发送前，请先查看“已发送”文件夹。",
  "server.messages.add": "新增",
  "server.messages.ahead": "提前",
  "server.messages.aiUsageAlmostUsed": "AI 额度即将用完",
