@@ -240,6 +240,9 @@ def test_a_pdf_is_sent_before_the_word_file_and_a_new_upload_is_the_one_used(app
     # where the file is to be worked on, not sent as it is, the format decides nothing
     assert select([{**doc, "version_id": 1, "document_id": 1, "role": "source", "can_edit": True}, {**word, "can_edit": True}],
                   {**req, "method": "tailor"})["selected"] == 2
+    # a scan has no text to score postings by: it is not put before the Word file that has
+    scan = {**doc, "version_id": 1, "document_id": 1, "can_read": False, "can_send": False, "reasons": ["image_only"], "text": ""}
+    assert select([scan, {**word, "can_read": True}], req)["selected"] == 2
 
     c = TestClient(app)
     ids = []

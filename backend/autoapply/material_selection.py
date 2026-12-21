@@ -254,7 +254,9 @@ def select(candidates: list[dict], requirements: dict) -> dict:
         if why:
             continue
         hits = sorted(terms(c.get("text")) & wants)
-        finished = requirements.get("method", "direct") == "direct" and c.get("format") == "pdf"
+        # (a PDF with its text: a scan has none, and the file chosen here is also the one postings are scored by -
+        # a scan put before the readable Word file left every posting without a score)
+        finished = requirements.get("method", "direct") == "direct" and c.get("format") == "pdf" and c.get("can_read", True)
         rank = (int(c["version_id"] == pinned), int(bool(c.get("directions"))),
                 int(bool(c.get("channels"))), int(bool(c.get("default"))), int(finished), len(hits))
         row["hits"] = hits
