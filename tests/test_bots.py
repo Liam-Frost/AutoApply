@@ -381,3 +381,23 @@ def test_try_again_on_a_card_and_apply_and_retry_from_the_assistant_start_the_ap
     assert started() == 1
     assert chat.perform("retry", [aid]).startswith("retry") and started() == 1
     assert chat.perform("apply", [jid]) == "apply: 1 done, 0 could not be (already sent, offline, or no link to apply)" and started() == 1
+
+
+def test_a_question_card_from_before_cards_named_their_record_is_still_answered(tg):
+    """A card the version before made has no record named on it: after the upgrade it had no buttons, and a reply to
+    it was "no longer open". It asks about the record as it is."""
+    from autoapply import actions
+    from autoapply.models import Draft, Todo
+
+    job, app, did = _posting("needs_input", questions=[("Are you legally entitled to work in Canada?", ["Yes", "No"], "Yes")])
+    with db.session() as s:
+        from autoapply import delivery_review
+        delivery_review.current(s, s.get(Draft, did))      # (the record the upgrade gives every draft)
+        todo = Todo(kind="answer", title="Acme：有问题要你回答", ref=f"draft:{did}", payload={"draft_id": did})
+        s.add(todo)
+        s.flush()
+        tid = todo.id
+    assert [b["data"] for b in actions.for_todo(tid)][-2:] == [f"t:{tid}:opt:0", f"t:{tid}:opt:1"]
+    actions.run(f"t:{tid}:opt:1")
+    with db.session() as s:
+        assert {a["id"]: a["value"] for a in s.get(Draft, did).answers}["o0"] == "No"

@@ -50,7 +50,9 @@ def for_todo(todo_id: int) -> list[dict[str, str]]:
             return [{"label": _t(T("server.actions.done")), "data": f"t:{todo_id}:done"}, {"label": _t(T("server.actions.remindMeTomorrow")), "data": f"t:{todo_id}:snooze"}]
         if kind == "answer" and p.get("draft_id") and not p.get("review"):
             draft = s.get(Draft, int(p["draft_id"]))
-            if not draft or not p.get("manifest_id") or (m := review.latest(s, draft)) is None or m.id != p["manifest_id"]:
+            # (a card made before cards named the record they ask about - the version before this one - asks about
+            # the record as it is: it had no buttons any more, and an answer to it was "no longer open")
+            if not draft or (m := review.latest(s, draft)) is None or (p.get("manifest_id") and m.id != p["manifest_id"]):
                 return []
             q = _open_question(s, int(p["draft_id"]))
             if q is None:
@@ -254,6 +256,8 @@ def answer(draft_id: int, text: str, *, option: int | None = None, suggested: bo
         draft = s.get(Draft, draft_id)
         if p.get("draft_id") != draft_id or not draft:
             raise Done(_t(T("server.actions.thisRecordIsNo")))
+        if not seen.get("manifest_id") and (current := review.latest(s, draft)) is not None:
+            seen = {**seen, **review.reference(current)}      # a card from before cards named their record: the record as it is
         try:
             review.check(review.latest(s, draft), seen)
         except review.Conflict as e:
