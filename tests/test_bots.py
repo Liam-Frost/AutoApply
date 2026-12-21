@@ -360,3 +360,24 @@ def test_a_summary_each_morning_once_when_asked_for(app_env, monkeypatch):
     assert chat.morning(datetime(2026, 11, 24, 12, 0)) is False                        # once a day
     assert chat.morning(datetime(2026, 11, 25, 8, 30)) is True
     assert sent[0] == ("status_update", "早上好：今天的情况", "summary")
+
+
+def test_try_again_on_a_card_and_apply_and_retry_from_the_assistant_start_the_application(tg):
+    """These asked for the application with nothing, as before a request had to name the posting's revision, and
+    every one of them was refused ("version_required", "request_required")."""
+    from autoapply import actions, chat, notify
+    from autoapply.models import Task
+
+    jid, aid, _ = _posting(status="failed")
+    tid = notify.add_todo("failed", "It stopped", ref=f"application:{aid}", payload={"application_id": aid, "job_id": jid})
+
+    def started():
+        with db.session() as s:
+            n = s.query(Task).filter_by(kind="apply", ref=f"job:{jid}").count()
+            s.query(Task).filter_by(kind="apply").delete()
+            return n
+
+    actions.run(f"t:{tid}:retry")
+    assert started() == 1
+    assert chat.perform("retry", [aid]).startswith("retry") and started() == 1
+    assert chat.perform("apply", [jid]) == "apply: 1 done, 0 could not be (already sent, offline, or no link to apply)" and started() == 1

@@ -1479,9 +1479,11 @@ def test_a_code_the_site_mails_after_the_press_is_typed_in_and_confirmed_once(ap
     assert done == ["click", "mail", "click", "type", "click"] + ["click"] * (run.CODE_ACTIONS - 3)
 
 
-def test_the_applicant_can_say_it_was_not_sent_while_only_a_receipt_is_looked_for(app_env):
+@pytest.mark.parametrize("phase", ["unknown", "paused", "reminder", "blocked", "running"])
+def test_the_applicant_can_say_it_was_not_sent_while_only_a_receipt_is_looked_for(app_env, phase):
     """An outcome not known is watched for a receipt ("only checks the receipt, never sends again"); the applicant,
-    who knows it did not go out, said so and was refused (the page was "out of date"). Their word settles it."""
+    who knows it did not go out, said so and was refused (the page was "out of date"). Their word settles it - in
+    every waiting state of a recovery, and from the card as from the page; not while a run has the application."""
     from fastapi.testclient import TestClient
     from autoapply import verification_recovery
     from autoapply.api.main import app
@@ -1491,12 +1493,19 @@ def test_the_applicant_can_say_it_was_not_sent_while_only_a_receipt_is_looked_fo
     review.start_web(aid, _record(aid))
     review.recover_attempts()
     with db.session() as s:
-        s.add(VerificationRecovery(application_id=aid, generation=1, phase="unknown", state={"snapshot": {}}))
+        s.add(VerificationRecovery(application_id=aid, generation=1, phase=phase, state={"snapshot": {}, "due": "2099-01-01T00:00:00", "previous": "paused"}))
+    from autoapply import notify
+    notify.add_todo("failed", "Did it go through?", ref=f"application:{aid}", payload={"application_id": aid})
     client = TestClient(app)
     url = f"/api/applications/{aid}"
     shown = client.get(url).json()
-    assert shown["recovery"]["phase"] == "unknown"
-    response = client.post(url + "/not-submitted", json={**shown["seen"], "request_id": "said-not-sent", "not_submitted": True})
+    assert shown["recovery"]["phase"] == phase
+    card = next(t for t in client.get("/api/todos").json() if t.get("application"))
+    assert card["application"]["seen"] == shown["seen"]      # (what the card's "it was not submitted" is said about)
+    response = client.post(url + "/not-submitted", json={**card["application"]["seen"], "request_id": "said-not-sent", "not_submitted": True})
+    if phase == "running":
+        assert response.status_code == 409
+        return
     assert response.status_code == 200 and response.json()["task_id"], response.text
     with db.session() as s:
         assert s.get(Application, aid).status == "approved" and s.get(VerificationRecovery, aid) is None

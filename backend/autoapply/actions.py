@@ -210,7 +210,7 @@ def run(data: str, value: str = "", *, via: str = "") -> str:
             given = api.todo_code(todo_id, {"code": value})
             return _t(T("server.actions.givenToTheAgent")) if given.get("given") else _t(T("server.actions.theAgentIsNo"))
         if what == "retry":
-            api.make_draft(int(p["job_id"]), {})
+            api.draft_now(int(p["job_id"]))
             api.todo_done(todo_id, {"status": "dismissed", "resume": False})
             return _t(T("server.actions.theAgentHasStarted"))
         if what == "skip":
@@ -236,6 +236,8 @@ def run(data: str, value: str = "", *, via: str = "") -> str:
                           suggested=what == "sug", todo_id=todo_id)
     except HTTPException as e:
         raise Done(str(e.detail)) from e
+    except review.Conflict as e:      # (a refusal with a reason is an answer to give, not an error of the button)
+        raise Done(str(e.reason)) from e
     raise Done(_t(T("server.actions.thisButtonNoLonger")))
 
 
