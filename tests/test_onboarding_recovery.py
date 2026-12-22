@@ -129,25 +129,40 @@ def test_an_export_restores_over_a_library_that_was_used_since_and_keeps_what_we
         s.add(app)
         s.flush()
         mail = Outgoing(application_id=app.id, to="jobs@acme.example", subject="Position", body="Dear team", status="draft")
-        s.add(mail)
+        later = Job(source="manual", source_id="later", title="Other", company="Acme", apply_url="mailto:hr@acme.example", channel="email")
+        s.add_all([mail, later])
         s.flush()
-        aid, oid = app.id, mail.id
+        aid, oid, later_id = app.id, mail.id, later.id
     exported = backup.export()
     with db.session() as s:
         material_versions.update(s, s.get(Document, did), {"state": "revoked"})
-        s.add(DeliveryAttempt(operation_key="mail:1", manifest_id=12, channel="mail", attempt=1, state="sent"))
         mail, app = s.get(Outgoing, oid), s.get(Application, aid)
-        mail.status, mail.message_id, mail.sent_at = "sent", "m-1", now()
+        # the draft the export knew was edited, then sent
+        mail.status, mail.message_id, mail.sent_at, mail.body = "sent", "m-1", now(), "Dear team, as sent"
         app.status, app.submitted_at = "submitted", now()
+        s.add(DeliveryAttempt(operation_key="mail:1", outgoing_id=oid, manifest_id=12, channel="mail", attempt=1, state="sent"))
+        # an application the export does not hold yet (its posting was only queued then): made, mailed and sent since
+        new = Application(job_id=later_id, status="submitted", submitted_at=now())
+        s.add(new)
+        s.flush()
+        second = Outgoing(application_id=new.id, to="hr@acme.example", subject="Other", body="Sent after the export", status="sent", message_id="m-2", sent_at=now())
+        s.add(second)
+        s.flush()
+        new_id, second_id = new.id, second.id
     db.reset_engine()
     told = backup.restore(exported["path"])
-    assert told["sent_mail_kept"] == 1 and told["submitted_kept"] == 1 and told["newer_than_export"] == {"delivery_attempts": 1, "material_permissions": 1}
-    assert told["previous_kept_at"]
+    assert told["sent_mail_kept"] == 2 and told["submitted_kept"] == 2 and told["previous_kept_at"]
+    assert told["newer_than_export"] == {"delivery_attempts": 1, "material_permissions": 1, "outgoing": 1, "applications": 1}
     db.init_db()
     with db.session() as s:
-        assert (s.get(Outgoing, oid).status, s.get(Outgoing, oid).message_id) == ("sent", "m-1")
+        first = s.get(Outgoing, oid)
+        assert (first.status, first.message_id, first.body) == ("sent", "m-1", "Dear team, as sent")      # (as it was sent)
         assert s.get(Application, aid).status == "submitted" and s.get(Application, aid).submitted_at
-        assert material_versions.permitted(s, vid) and not s.query(DeliveryAttempt).count()      # (the export's own state)
+        # (the queued work for the later posting finds its application sent, and its mail on record)
+        assert s.get(Application, new_id).job_id == later_id and s.get(Application, new_id).status == "submitted"
+        assert s.get(Outgoing, second_id).message_id == "m-2"
+        assert [a.state for a in s.query(DeliveryAttempt)] == ["sent"]      # (the attempt that sent the first mail)
+        assert material_versions.permitted(s, vid)      # (the export's own state for everything that can be taken back)
 
 
 def test_only_compatible_release_may_restart_and_unregistered_legacy_dml_is_rejected(app_env):

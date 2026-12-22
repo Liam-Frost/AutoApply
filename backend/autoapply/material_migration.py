@@ -262,12 +262,27 @@ def verify_archive(staging: Path, *, relocating=False):
         saved.commit()
 
 
+def _copy(live, saved, table, where, params) -> list:
+    """Rows of today's data written into the export whole, in the columns both have. Returns their ids."""
+    if table not in _tables(live) or table not in _tables(saved):
+        return []
+    there = {row[1] for row in saved.execute(f'PRAGMA table_info("{table}")')}
+    cols = [row[1] for row in live.execute(f'PRAGMA table_info("{table}")') if row[1] in there]
+    names = ",".join(f'"{c}"' for c in cols)
+    ids = []
+    for row in live.execute(f'SELECT {names} FROM "{table}" WHERE {where}', params).fetchall():
+        saved.execute(f'INSERT OR REPLACE INTO "{table}" ({names}) VALUES ({",".join("?" * len(cols))})', row)
+        ids.append(row[cols.index("id")])
+    return ids
+
+
 def prepare_restore(candidate: Path) -> dict:
     """Going back to an export is the applicant's own choice, and what is replaced is kept beside it (backup.restore):
     it is not refused because the library was used since - a consent changed, a file added, an application approved.
     The one thing a copy cannot take back is what already went out. So the copy is told of it before it becomes the
-    data: a mail it still holds as unsent that has been sent, an application it still holds as open that has been
-    submitted. Returns what was carried over and how much of today's data the export does not hold, for the applicant
+    data: an application submitted since is submitted in it - also one the export does not hold yet, whose posting it
+    has and whose queued work would otherwise send it again - and a mail sent since is in it as it was sent, with the
+    record of what it carried (its text, its files, its attempt), not as the draft the export knew. Returns what was carried over and how much of today's data the export does not hold, for the applicant
     to read. (Every such difference used to refuse the restore with a bare code, so that an export was good only until
     the library was next touched.)"""
     told = {"sent_mail_kept": 0, "submitted_kept": 0, "newer_than_export": {}}
@@ -283,22 +298,35 @@ def prepare_restore(candidate: Path) -> dict:
                 there = saved.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] if table in available else 0
                 if here > there:
                     told["newer_than_export"][table] = here - there
-        if "outgoing" in tables and "outgoing" in available:
-            for oid, status, message_id, thread_id, sent_from, sent_by, sent_at in live.execute(
-                    "SELECT id,status,message_id,thread_id,sent_from,sent_by,sent_at FROM outgoing WHERE status='sent' OR message_id<>''"):
-                old = saved.execute("SELECT status,message_id FROM outgoing WHERE id=?", (oid,)).fetchone()
-                if old and (old[0], old[1]) != (status, message_id):
-                    saved.execute("UPDATE outgoing SET status=?,message_id=?,thread_id=?,sent_from=?,sent_by=?,sent_at=? WHERE id=?",
-                                  (status, message_id, thread_id, sent_from, sent_by, sent_at, oid))
-                    told["sent_mail_kept"] += 1
         if "applications" in tables and "applications" in available:
             for aid, job_id, status, submitted_at, evidence in live.execute(
                     "SELECT id,job_id,status,submitted_at,evidence FROM applications "
-                    "WHERE submitted_at IS NOT NULL OR status IN ('submitted','confirmed')"):
-                old = saved.execute("SELECT status,submitted_at FROM applications WHERE id=? AND job_id=?", (aid, job_id)).fetchone()
-                if old and old[1] is None and old[0] not in ("submitted", "confirmed"):
-                    saved.execute("UPDATE applications SET status=?,submitted_at=?,evidence=? WHERE id=?", (status, submitted_at, evidence, aid))
-                    told["submitted_kept"] += 1
+                    "WHERE submitted_at IS NOT NULL OR status IN ('submitted','confirmed')").fetchall():
+                if not saved.execute("SELECT 1 FROM jobs WHERE id=?", (job_id,)).fetchone():
+                    continue      # (the export has no such posting: nothing in it can apply to it again)
+                old = saved.execute("SELECT id,status,submitted_at FROM applications WHERE job_id=?", (job_id,)).fetchone()
+                if old is None and not saved.execute("SELECT 1 FROM applications WHERE id=?", (aid,)).fetchone():
+                    _copy(live, saved, "applications", "id=?", (aid,))
+                elif old and old[2] is None and old[1] not in ("submitted", "confirmed"):
+                    saved.execute("UPDATE applications SET status=?,submitted_at=?,evidence=? WHERE id=?", (status, submitted_at, evidence, old[0]))
+                else:
+                    continue
+                told["submitted_kept"] += 1
+        if "outgoing" in tables and "outgoing" in available:
+            for oid, app_id, status, message_id in live.execute(
+                    "SELECT id,application_id,status,message_id FROM outgoing WHERE status='sent' OR message_id<>''").fetchall():
+                old = saved.execute("SELECT application_id,status,message_id FROM outgoing WHERE id=?", (oid,)).fetchone()
+                if old and (old[1], old[2]) == (status, message_id):
+                    continue
+                if (old and old[0] != app_id) or (app_id is not None and not saved.execute(
+                        "SELECT 1 FROM applications WHERE id=?", (app_id,)).fetchone()):
+                    continue      # (another application's row has this number in the export, or its application is not in it)
+                _copy(live, saved, "outgoing", "id=?", (oid,))
+                manifests = _copy(live, saved, "application_manifests", "outgoing_id=?", (oid,))
+                for mid in manifests:
+                    _copy(live, saved, "manifest_reviews", "manifest_id=?", (mid,))
+                _copy(live, saved, "delivery_attempts", "outgoing_id=?", (oid,))
+                told["sent_mail_kept"] += 1
         saved.commit()
     return told
 
