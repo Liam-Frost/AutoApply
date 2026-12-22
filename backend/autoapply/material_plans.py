@@ -159,10 +159,7 @@ def _settings():
 
 
 def create(s, job, body):
-    if not body.get("expected_revision"):
-        raise HTTPException(428, "version_required")
-    if body["expected_revision"] != job_revision(job):
-        raise HTTPException(409, "version_changed")
+    # (a plan is made for the posting as it is now - as an application is: a rescan since the page opened refuses nothing)
     method, app_id = body.get("method", "direct"), body.get("application_id")
     if method not in ("direct", "adjust", "compose"):
         raise HTTPException(422, "method")

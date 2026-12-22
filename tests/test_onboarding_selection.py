@@ -76,9 +76,6 @@ def test_one_file_no_profile_and_replay_on_same_request(app_env):
         version = material_versions.ensure(s, d)
         jid, did, vid = job.id, d.id, version.id
         payload = {"request_id": "choice", "expected_revision": material_plans.job_revision(job)}
-    with pytest.raises(HTTPException) as e:
-        route.create(jid, {"request_id": "missing"})
-    assert e.value.status_code == 428
     selected = route.create(jid, payload)
     assert selected["selection"]["selected"] == vid and selected["can_act"]
     assert route.create(jid, payload) == selected

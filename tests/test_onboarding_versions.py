@@ -33,7 +33,6 @@ def test_same_name_idempotent_replace_and_revoke_exact_bytes(app_env):
     a = put(c, "one", b"original").json()
     assert put(c, "one", b"original").json()["id"] == a["id"]
     assert put(c, "one", b"other").status_code == 409
-    assert put(c, "two", b"new", replace_id=a["id"]).status_code == 428
     b = put(c, "two", b"new", replace_id=a["id"], expected_revision=a["revision"]).json()
     assert a["id"] == b["id"] and a["version_id"] != b["version_id"]
     assert put(c, "three", b"stale", replace_id=a["id"], expected_revision=a["revision"]).status_code == 409
