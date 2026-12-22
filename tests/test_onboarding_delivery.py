@@ -1563,7 +1563,8 @@ def test_the_applicant_can_say_it_was_not_sent_while_only_a_receipt_is_looked_fo
     url = f"/api/applications/{aid}"
     shown = client.get(url).json()
     # (a row written before there were three states is read as one of them, with its reason beside it)
-    assert (shown["recovery"]["phase"], shown["recovery"]["why"]) == verification_recovery.place(phase)
+    # (... and a "remind me later" of before as the state it was put off from: it waits for the applicant)
+    assert (shown["recovery"]["phase"], shown["recovery"]["why"]) == verification_recovery.place("paused" if phase == "reminder" else phase)
     card = next(t for t in client.get("/api/todos").json() if t.get("application"))
     assert card["application"]["seen"] == shown["seen"]      # (what the card's "it was not submitted" is said about)
     response = client.post(url + "/not-submitted", json={**card["application"]["seen"], "request_id": "said-not-sent", "not_submitted": True})

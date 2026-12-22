@@ -1122,3 +1122,17 @@ def test_a_receipt_on_another_host_is_tied_by_what_it_says(scenario):
     assert r.matches(receipt, receipt["url"], jid)
     assert not r.matches({**receipt, "ties_to_posting": "The page lists Data Analyst as submitted"}, receipt["url"], jid)
     assert not r.matches({**receipt, "url": "file:///C:/receipt.html"}, "file:///C:/receipt.html", jid)
+
+
+def test_a_reminder_of_before_is_never_taken_for_a_retry(scenario):
+    """A "remind me later" written by an earlier build asked for a reminder, not for the application to be sent: its
+    timed task takes nothing up, and the application waits for the applicant as it did."""
+    ctx, clock = scenario
+    with db.session() as s:
+        a = s.get(Application, ctx["app_id"])
+        row = r.Recovery(application_id=a.id, generation=3, phase="reminder",
+                         state={"previous": "blocked", "due": clock[0].isoformat(), "snapshot": r.signature(a)})
+        s.add_all([row, Task(kind="apply", ref=f"job:{a.job_id}", payload={"job_id": a.job_id, "_recovery": 3}, due_at=clock[0])])
+    clock[0] += timedelta(hours=1)
+    assert not take(ctx)
+    assert (state()["phase"], state()["why"]) == ("needs_you", "blocked")

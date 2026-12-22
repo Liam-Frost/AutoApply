@@ -27,8 +27,8 @@ NEEDS = ("ready", "paused", "blocked", "unavailable", "deadline")     # why the 
 
 def place(reason):
     """(phase, why) of a reason - also of a row written before there were three states, whose phase was the reason."""
-    if reason in RETRY or reason == "reminder":
-        return "retry", "resume" if reason == "reminder" else reason
+    if reason in RETRY:
+        return "retry", reason
     if reason in NEEDS:
         return "needs_you", reason
     if reason == "handoff":
@@ -36,12 +36,21 @@ def place(reason):
     return reason, reason       # idle | running | unknown | retry | needs_you
 
 
+def _reason(row):
+    # A "remind me later" of before: the applicant asked to be reminded, not for a retry. It is the state it was put
+    # off from, waiting for them (its timed task finds nothing to take up - claim).
+    if row.phase == "reminder":
+        previous = (row.state or {}).get("previous")
+        return previous if previous in NEEDS else "paused"
+    return row.phase
+
+
 def phase_of(row):
-    return place(row.phase)[0]
+    return place(_reason(row))[0]
 
 
 def why_of(row):
-    return (row.state or {}).get("why") or place(row.phase)[1]
+    return (row.state or {}).get("why") or place(_reason(row))[1]
 
 
 MESSAGES = {
