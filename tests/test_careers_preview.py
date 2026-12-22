@@ -625,3 +625,37 @@ def test_an_unfollow_while_the_notices_go_out_is_not_undone_by_the_queue(app_env
     with db.session() as s:
         row = s.get(Task, task.id)
         assert row.status == "done" and row.result["status"] == "succeeded" and "results" not in row.result
+
+
+def test_the_list_of_tasks_shows_how_a_site_check_ended_not_what_it_read(app_env, monkeypatch):
+    """The postings a check read are shown in the previews, where their keeping time is applied - the list of tasks
+    shows only how the task ended."""
+    from fastapi.testclient import TestClient
+    from autoapply.api.main import app
+
+    e = setup_follow()
+    monkeypatch.setattr(employers, "rows_for", lambda *args: [dict(source_id="42", title="Sample")])
+    assert careers.execute(e["preview"]["task_id"])["results"][0]["count"] == 1
+    shown, = TestClient(app).get("/api/tasks", params={"task_id": e["preview"]["task_id"]}).json()
+    assert shown["result"] == {"status": "succeeded"}
+    assert careers.history(e["id"])["items"][0]["results"][0]["count"] == 1
+
+
+def test_the_fold_is_held_while_an_update_switches_programs(app_env):
+    from sqlalchemy import inspect, text
+    from autoapply import config
+
+    with db.session() as s:
+        s.execute(text("CREATE TABLE career_batches (id INTEGER PRIMARY KEY, generation VARCHAR, revision VARCHAR, operation VARCHAR, "
+                       "request_id VARCHAR, site_id VARCHAR, task_id INTEGER, status VARCHAR, results JSON, created_at DATETIME)"))
+    mark = config.DATA / "run" / "update-drain"
+    mark.parent.mkdir(parents=True, exist_ok=True)
+    mark.touch()
+    careers._FOLDED = False
+    careers.listing()
+    with db.session() as s:
+        assert "career_batches" in inspect(s.connection()).get_table_names()      # (the old program still reads it)
+    mark.unlink()
+    careers.listing()
+    with db.session() as s:
+        assert "career_batches" not in inspect(s.connection()).get_table_names()

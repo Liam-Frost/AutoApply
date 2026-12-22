@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from sqlalchemy import func, text
 
-from . import db, employers, intake
+from . import config, db, employers, intake
 from .models import CareerFollow, Job, Notification, Setting, Task, now
 from .sources.careers_access import _public_link, inspect_site
 
@@ -140,6 +140,10 @@ def fold_batches(mine: int | None = None) -> int:
         if any(t.id != mine and "revision" not in (t.payload or {})
                for t in s.query(Task).filter(Task.kind == "careers", Task.status == "running")):
             return 0
+        # (nor while an update is switching programs: the old one still answers the pages until it has let go, and
+        # reads the table when the employers are listed. The launcher removes this mark when the switch is over.)
+        if (config.DATA / "run" / "update-drain").exists():
+            return 0
         rows = s.execute(text("SELECT id,generation,revision,operation,request_id,site_id,task_id,status,results FROM career_batches")).all()
         moved = {}      # (generation, the batch's number) -> its task's number
         for bid, generation, revision, operation, request_id, site_id, task_id, status, results in rows:
@@ -160,6 +164,14 @@ def fold_batches(mine: int | None = None) -> int:
         s.execute(text("DROP TABLE career_batches"))
     _FOLDED = True
     return n
+
+
+def task_result(task) -> dict:
+    """What the list of tasks shows of a task's result. Of a careers task only how it ended: the postings it read
+    are shown where their keeping time is applied (history), not in every list of tasks."""
+    if task.kind != "careers" or not isinstance(task.result, dict):
+        return task.result
+    return {"status": Batch(task).status} if task.ref.count(":") == 2 else {k: v for k, v in task.result.items() if k != "results"}
 
 
 def _batch(s, task_id):
