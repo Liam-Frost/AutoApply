@@ -966,3 +966,28 @@ def test_a_task_interrupted_by_the_upgrade_waits_for_the_applicant_s_word_and_is
     tasks.recover()
     with db.session() as s:
         assert all(t.payload.get("expected_revision") for t in s.query(Task).filter_by(kind="profile_init"))
+
+
+def test_many_requests_that_each_read_a_setting_inside_their_session_all_finish(app_env):
+    """Each holds a session and reads a setting (a second connection) - more of them at once than the pool keeps
+    open. With a capped pool they waited for each other until every one timed out."""
+    import threading
+    from sqlalchemy import text
+
+    db.set_setting("persona", {"portal": "ubc"})
+    ready, go, done = threading.Barrier(24), threading.Event(), []
+
+    def request():
+        with db.session() as s:
+            s.execute(text("SELECT 1"))
+            ready.wait(timeout=20)      # (all hold their session before any reads its setting)
+            go.wait(timeout=20)
+            done.append(db.get_setting("persona")["portal"])
+
+    threads = [threading.Thread(target=request) for _ in range(24)]
+    for t in threads:
+        t.start()
+    go.set()
+    for t in threads:
+        t.join(timeout=25)
+    assert done == ["ubc"] * 24

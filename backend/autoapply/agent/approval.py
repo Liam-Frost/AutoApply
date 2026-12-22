@@ -51,17 +51,29 @@ def authorization(draft):
         if name:
             location = config.DATA / path if path else None
             files[name] = content_digest(location) if location and location.is_file() else None
-    return {"record": reviewed(draft), "files": files, "pressed": False}
+    return {"record": reviewed(draft), "files": files}
 
 
-def rearm(draft):
-    """An explicit negative confirmation can release only the exact, unchanged approval."""
+def pressed(draft) -> bool:
+    """Is a send of this application out and not accounted for? There is one record of that: its web attempt
+    (delivery_review), opened before the press and closed when it is known what became of it. A flag on the approval
+    said the same thing and was set and cleared apart from the attempt, in six places; where the two disagreed the
+    application was pressed again, or never again."""
+    from sqlalchemy.orm import object_session
+
+    from ..models import DeliveryAttempt
+
+    s = object_session(draft)
+    return s is not None and s.query(DeliveryAttempt.id).filter(
+        DeliveryAttempt.application_id == draft.application_id, DeliveryAttempt.channel == "web",
+        DeliveryAttempt.state.in_(("sending", "unknown"))).first() is not None
+
+
+def unchanged(draft) -> bool:
+    """Is the approval still of this very record and these files?"""
     permit = (draft.schema or {}).get("submission_authorization")
-    if (not permit or not permit.get("pressed") or draft.schema.get("prior_submission")
-            or authorization(draft) != dict(permit, pressed=False)):
-        return False
-    draft.schema = dict(draft.schema, submission_authorization=dict(permit, pressed=False))
-    return True
+    return bool(permit) and not draft.schema.get("prior_submission") and authorization(draft) == {
+        "record": permit.get("record"), "files": permit.get("files")}
 
 
 def check_page(page, draft):
@@ -116,16 +128,17 @@ def check_page(page, draft):
     return notes
 
 
-def reserve(token, uploaded, *, page=None, preflight=None, session=None):
-    """Mark the approved record as being sent (``preflight``: the check before ``sending``) or check it once more at
-    the press itself (``page``). Returns notes on what the form holds next to the record; stops only when the
-    application or its approval is no longer the one that was read, or a file under an approved name has other bytes."""
+def reserve(token, uploaded, *, page=None, preflight=None, session=None, attempt=None):
+    """Check the approved record before it is sent (``preflight``: before ``sending``, with ``attempt`` the web
+    attempt just opened for it) and once more at the press itself (``page``). Returns notes on what the form holds
+    next to the record; stops only when the application or its approval is no longer the one that was read, a file
+    under an approved name has other bytes, or another send of it is out."""
     if token is None:
         return []
     if session is None:
         with db.session() as own:
             own.execute(text("BEGIN IMMEDIATE"))
-            return reserve(token, uploaded, page=page, preflight=preflight, session=own)
+            return reserve(token, uploaded, page=page, preflight=preflight, session=own, attempt=attempt)
 
     app_id, draft_id, status = token
     app = session.get(Application, app_id)
@@ -138,14 +151,23 @@ def reserve(token, uploaded, *, page=None, preflight=None, session=None):
         verification_recovery.guard(session, app, page is not None)
         return []
     permit = (latest.schema or {}).get("submission_authorization") or authorization(latest)
-    if permit["pressed"] != (page is not None):
+    out = pressed(latest)
+    if (page is None and out and attempt is None) or (page is not None and not out):
         raise ValueError("A send of this record was already started. Verify the outcome.")
     for name, path in uploaded.items():
         if name in permit["files"] and permit["files"][name] not in (None, content_digest(path)):
             raise ValueError(f"The file {name!r} is not the approved version. Upload the approved file under its name.")
     probe = page if page is not None else preflight
     notes = check_page(probe, latest) if probe is not None else []
-    if page is None:
-        latest.schema = {**latest.schema, "submission_authorization": {**permit, "pressed": True}}
+    if page is None and attempt is None:
+        # (a desk that runs without the program's delivery record - none does in the program itself - still leaves
+        # the one record of its press)
+        from ..models import ApplicationManifest, DeliveryAttempt
+
+        key = f"application:{app.id}"
+        manifest = session.query(ApplicationManifest.id).filter_by(draft_id=latest.id).order_by(ApplicationManifest.id.desc()).first()
+        session.add(DeliveryAttempt(operation_key=key, application_id=app.id, manifest_id=manifest[0] if manifest else 0, channel="web",
+                                    attempt=session.query(DeliveryAttempt).filter_by(operation_key=key).count() + 1, state="sending"))
+        session.flush()
     verification_recovery.guard(session, app, page is not None)
     return notes

@@ -164,7 +164,7 @@ const mainKeys = computed(() => {
   if (hasRequests.value) return ['supply']
   if (x.recovery) {
     if (x.unknown) return ['check_mail', 'mark_submitted', 'not_submitted']      // (the applicant's word settles an outcome that is not known, in a recovery too)
-    if (pending.value && !d.value.locked && ['paused', 'ready', 'unavailable', 'reminder', 'network', 'cooldown', 'resume'].includes(x.recovery.phase)) {
+    if (pending.value && !d.value.locked && ['retry', 'needs_you'].includes(x.recovery.phase) && !['blocked', 'rejected', 'deadline'].includes(x.recovery.why)) {
       return d.value.unresolved.length ? ['answer'] : ['approve']
     }
     return []

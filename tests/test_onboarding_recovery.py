@@ -339,7 +339,7 @@ def test_relocated_approval_preserves_only_matching_review_and_recovery(app_env,
         restored = draft.schema["submission_authorization"]
         row = s.get(VerificationRecovery, aid)
         assert row.phase == "paused" and row.generation == 4
-        assert restored["files"] == permit["files"] and not restored["pressed"]
+        assert restored["files"] == permit["files"]
         if changed:
             assert restored == permit and row.state == state
             assert approval.reviewed(draft) != restored["record"]

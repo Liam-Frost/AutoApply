@@ -100,7 +100,7 @@ def _approved(s, draft, prior, items, journal):
     """Check the original user action, answer digest and pre-approval attachment evidence."""
     auth = draft.schema.get("submission_authorization") or {}
     _require(draft.approved_at and auth.get("record") == approval.reviewed(draft)
-             and auth.get("pressed") is False and not draft.schema.get("prior_submission"), "approval_changed")
+             and not approval.pressed(draft) and not draft.schema.get("prior_submission"), "approval_changed")
     _require(s.query(ApplicationEvent.id).filter_by(application_id=draft.application_id, new="approved",
              source="user").filter(ApplicationEvent.at >= draft.approved_at).first(), "approval_missing")
     consent = s.get(MaterialInput, prior.input_id).consent_ids_json

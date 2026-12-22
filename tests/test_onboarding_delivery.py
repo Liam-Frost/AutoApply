@@ -11,6 +11,7 @@ from docx import Document as Word
 from autoapply import consents, db, delivery_review as review, drafts, knowledge, lifecycle, mail, material_versions, outbox
 from autoapply.agent import approval, run, work
 from autoapply.models import UNKNOWN, Application, DeliveryAttempt, Document, Draft, Job, Outgoing, RequestReceipt
+from autoapply.agent import approval as _approval
 
 
 def _app():
@@ -932,7 +933,7 @@ def test_preflight_and_reservation_fail_together_then_allow_one_confirmed_retry(
             with pytest.raises(review.Conflict, match="outcome_unknown"):
                 review.start_web(aid, mid, preflight=page)
         with db.session() as s:
-            assert not s.get(Draft, did).schema["submission_authorization"]["pressed"]
+            assert not _approval.pressed(s.get(Draft, did))
             assert not s.query(DeliveryAttempt).count()
         notes = []      # a field the site added since the approval: a note for the run's record, not a stop
         first = review.start_web(aid, mid, preflight=page, notes=notes)
@@ -959,7 +960,7 @@ def test_preflight_and_reservation_fail_together_then_allow_one_confirmed_retry(
         with pytest.raises(review.Conflict, match="version_changed"), db.session() as s:
             review.resolve_unknown(s, aid, seen={**seen, "request_id": "late"})
         with db.session() as s:
-            assert s.get(Draft, did).schema["submission_authorization"]["pressed"]
+            assert _approval.pressed(s.get(Draft, did))
             assert s.get(DeliveryAttempt, second).state == "unknown"
     finally:
         work._initial_draft.reset(previous)
@@ -1053,19 +1054,20 @@ def test_interrupted_delivery_keeps_attempt_and_recovery_together(delivery_flow,
             assert review.resolution(s, app)["manifest_id"] == flow.mid
             assert not recovery.action(app.id, row.generation, "continue")
             return
-        assert attempt.state == "not_sent" and result["status"] == row.phase == "rejected"
+        assert attempt.state == "not_sent" and result["status"] == recovery.why_of(row) == "rejected" and row.phase == "retry"
         assert row.state["due"] == (flow.clock[0] + timedelta(seconds=4500)).isoformat()
-        assert app.drafts[-1].schema["submission_authorization"]["pressed"]
+        assert not _approval.pressed(app.drafts[-1])      # (the refusal settles the press: its attempt is closed)
         generation = row.generation
     assert not recovery.action(flow.aid, generation, "continue")
     flow.clock[0] += timedelta(seconds=4500)
     assert "skipped" in flow.perform(site)
     # after the cool-down the application is tried again by itself, with the same approval
     with db.session() as s:
-        assert s.get(VerificationRecovery, flow.aid).phase == "resume"
+        row = s.get(VerificationRecovery, flow.aid)
+        assert (row.phase, recovery.why_of(row)) == ("retry", "resume")
         task = s.query(Task).filter_by(kind="apply", status="queued").one()
         assert task.payload["manifest_id"] == flow.mid and task.payload["approved_draft"] == flow.did
-        assert not s.get(Draft, flow.did).schema["submission_authorization"]["pressed"]
+        assert not _approval.pressed(s.get(Draft, flow.did))
 
 
 @pytest.mark.parametrize("action", ["comment", "reanswer"])
@@ -1375,7 +1377,7 @@ def test_a_press_with_no_answer_on_an_employer_site_is_tried_again(delivery_flow
             app = s.get(Application, flow.aid)
             assert app.status == "approved"
             assert [a.state for a in s.query(DeliveryAttempt).order_by(DeliveryAttempt.id)] == ["not_sent"] * (n + 1)
-            assert not app.drafts[-1].schema["submission_authorization"]["pressed"]
+            assert not _approval.pressed(app.drafts[-1])
             again = s.query(Task).filter_by(kind="apply", status="queued").one()
             assert again.due_at is not None and again.payload["manifest_id"] == flow.mid
             assert again.payload["approved_draft"] == flow.did
@@ -1400,7 +1402,7 @@ def test_what_the_agent_reports_after_a_press_is_settled(delivery_flow, outcome,
         app = s.get(Application, flow.aid)
         assert app.status == {"cannot": "failed", "gone": "withdrawn"}[outcome]
         assert [a.state for a in s.query(DeliveryAttempt)] == ["not_sent"]
-        assert not app.drafts[-1].schema["submission_authorization"]["pressed"]
+        assert not _approval.pressed(app.drafts[-1])
         assert not s.query(Task).filter_by(kind="apply", status="queued").count()
 
 
@@ -1561,7 +1563,9 @@ def test_the_applicant_can_say_it_was_not_sent_while_only_a_receipt_is_looked_fo
     client = TestClient(app)
     url = f"/api/applications/{aid}"
     shown = client.get(url).json()
-    assert shown["recovery"]["phase"] == phase
+    # (a row written before there were three states is read as one of them, with its reason beside it)
+    # (... and a "remind me later" of before as the state it was put off from: it waits for the applicant)
+    assert (shown["recovery"]["phase"], shown["recovery"]["why"]) == verification_recovery.place("paused" if phase == "reminder" else phase)
     card = next(t for t in client.get("/api/todos").json() if t.get("application"))
     assert card["application"]["seen"] == shown["seen"]      # (what the card's "it was not submitted" is said about)
     response = client.post(url + "/not-submitted", json={**card["application"]["seen"], "request_id": "said-not-sent", "not_submitted": True})

@@ -92,7 +92,6 @@
   "recovery": {
     "next": "Prochain contrôle · {time}",
     "pause": "Annuler l’attente",
-    "remind": "Me le rappeler dans {minutes} min",
     "continue": "Reprendre la candidature",
     "approved": "Brouillon approuvé",
     "unapproved": "Aucun brouillon approuvé",
@@ -1017,10 +1016,7 @@
       "quiet": "Les retenir aussi jusqu’à la fin des heures calmes",
       "hint": "Désactivé, un rappel dû pendant les heures calmes part à son heure : c’est vous qui l’avez fixée.",
       "byKind": "Rappels par défaut selon le type",
-      "morningHelp": "Les éléments sur toute la journée (la plupart des dates limites, les relances) sont rappelés à cette heure : « 1 jour avant » est cette heure la veille, « Au début » cette heure le jour même. Un rappel de moins d’un jour avant compte comme la veille.",
-      "recovery": "Délai de rappel après une pause de vérification",
-      "recoveryHelp": "Ce délai s’applique au prochain rappel demandé, sans nouvel envoi de candidature.",
-      "invalidRecovery": "Saisissez un nombre entier de minutes entre 1 et 10080 pour le rappel de vérification."
+      "morningHelp": "Les éléments sur toute la journée (la plupart des dates limites, les relances) sont rappelés à cette heure : « 1 jour avant » est cette heure la veille, « Au début » cette heure le jour même. Un rappel de moins d’un jour avant compte comme la veille."
     },
     "summary": {
       "on": "M’envoyer un résumé chaque matin à",

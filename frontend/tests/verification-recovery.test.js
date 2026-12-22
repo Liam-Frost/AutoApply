@@ -24,11 +24,10 @@ for (const language of ['en', 'fr', 'zh']) {
     const locked = await draw('unknown')
     expect(locked).not.toContain('<button')
     expect(locked).toContain(recovery.approved)
-    expect(await draw('cooldown')).toContain(recovery.pause)
-    expect(await draw('ready', true)).toContain(recovery.continue)
-    expect(await draw('blocked')).toContain(recovery.remind)
-    expect(await draw('blocked', true)).toContain(recovery.continue)
-    expect(await draw('blocked')).not.toContain('href=')
-    expect(await draw('network')).toContain(recovery.pause)
+    // three states: a retry that waits can be cancelled, one that needs the applicant can be continued
+    expect(await draw('retry')).toContain(recovery.pause)
+    expect(await draw('needs_you', true)).toContain(recovery.continue)
+    expect(await draw('needs_you')).not.toContain('<button')
+    expect(await draw('needs_you')).not.toContain('href=')
   })
 }

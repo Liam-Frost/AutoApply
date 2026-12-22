@@ -200,7 +200,7 @@ onBeforeUnmount(() => { alive = false; if (st.src) URL.revokeObjectURL(st.src); 
 
   <section v-else-if="win?.mode === 'native'" class="card">
     <p>{{ $t('remote.onlyVerify') }}</p>
-    <VerificationRecovery v-if="win.recovery?.phase === 'handoff'" :state="win.recovery" />
+    <VerificationRecovery v-if="win.recovery?.why === 'handoff'" :state="win.recovery" />
     <router-link v-if="win.application_id" :to="'/applications/' + win.application_id">{{ $t('recovery.detail') }}</router-link>
     <p role="status">{{ $t('remote.phase.' + win.phase) }}</p>
     <div class="rw-bar">

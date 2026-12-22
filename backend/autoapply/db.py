@@ -36,6 +36,12 @@ def get_engine():
         _engine = create_engine(
             f"sqlite:///{config.DB_PATH}",
             connect_args={"check_same_thread": False, "timeout": 30},
+            # A request reads a setting while it holds its own session (get_setting opens one of its own), so it needs
+            # a second connection. With a capped pool, as many requests as the cap each held one and waited for the
+            # other: none could finish, every one timed out after 30 seconds, and the page's polling kept the pool
+            # full - the program answered nothing for over an hour (2026-12-22). A connection to the file is cheap:
+            # beyond the five kept open, as many as are asked for are made and closed again.
+            max_overflow=-1,
             # (what the program wrote keeps its key in JSON columns too: read back, it is said in the reader's language)
             json_serializer=_say.dumps, json_deserializer=_say.loads,
         )

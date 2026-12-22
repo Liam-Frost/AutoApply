@@ -1,4 +1,12 @@
-"""Durable, application-scoped scheduling. Browser ownership stays with the forms worker."""
+"""What happens to an application whose run was cut short by the site: it is tried again at a time, or it needs the
+applicant, or what became of a press is not known.
+
+That is all the states there are (``phase``): ``retry`` (an apply task waits in the queue with its time - the queue is
+the scheduler), ``needs_you`` (a card), ``unknown``, and ``running`` while a run has it. Why it is so is kept beside it
+(``state["why"]``: network, cooldown, rejected, resume / ready, paused, blocked, unavailable, deadline) and only
+chooses the sentence the applicant reads. There were thirteen phases with their own transitions here, a reminder
+timer, and a pause whenever the approval or the policy had changed since; the approval is read by the run that takes
+the application up (work.mode_for), as for every other run."""
 import json
 import re
 from contextvars import ContextVar
@@ -13,13 +21,42 @@ from .models import Application, SENT, UNKNOWN, Task, Todo, VerificationRecovery
 from .say import say as T
 
 current = ContextVar("verification_run", default=None)
-WAIT = ("network", "cooldown", "rejected", "reminder", "resume")
-REVIEWABLE = ("blocked", "network", "cooldown", "resume", "ready", "paused", "unavailable")
+RETRY = ("network", "cooldown", "rejected", "resume")                # why a retry waits in the queue
+NEEDS = ("ready", "paused", "blocked", "unavailable", "deadline")     # why the applicant is needed
+
+
+def place(reason):
+    """(phase, why) of a reason - also of a row written before there were three states, whose phase was the reason."""
+    if reason in RETRY:
+        return "retry", reason
+    if reason in NEEDS:
+        return "needs_you", reason
+    if reason == "handoff":
+        return "running", "handoff"
+    return reason, reason       # idle | running | unknown | retry | needs_you
+
+
+def _reason(row):
+    # A "remind me later" of before: the applicant asked to be reminded, not for a retry. It is the state it was put
+    # off from, waiting for them (its timed task finds nothing to take up - claim).
+    if row.phase == "reminder":
+        previous = (row.state or {}).get("previous")
+        return previous if previous in NEEDS else "paused"
+    return row.phase
+
+
+def phase_of(row):
+    return place(_reason(row))[0]
+
+
+def why_of(row):
+    return (row.state or {}).get("why") or place(_reason(row))[1]
+
+
 MESSAGES = {
     "network": T("server.recovery.network"),
     "cooldown": T("server.recovery.cooldown"),
     "rejected": T("server.recovery.rejected"),
-    "reminder": T("server.recovery.reminder"),
     "resume": T("server.recovery.resume"),
     "ready": T("server.recovery.ready"),
     "paused": T("server.recovery.paused"),
@@ -161,33 +198,37 @@ def clear(s, app):
 
 
 def message(row):
-    if row.phase == "network" and row.state.get("maintenance"):
+    why = why_of(row)
+    if why == "network" and row.state.get("maintenance"):
         return T("server.recovery.maintenance")
-    if row.phase == "cooldown" and row.state.get("restricted"):
+    if why == "cooldown" and row.state.get("restricted"):
         return T("server.recovery.restricted")
-    return MESSAGES[row.phase]
+    return MESSAGES[why]
 
 
-def transition(s, app, row, phase, delay=0, *, approved_draft=None, requested=False, **fields):
+def transition(s, app, row, reason, delay=0, *, approved_draft=None, requested=False, **fields):
+    """Put the application in one of the states, for ``reason``. A retry is an apply task with its time; needing the
+    applicant is a card; an unknown outcome is looked for in the mailbox."""
+    phase, why = place(reason)
     due = None
-    if phase in WAIT:
+    if phase == "retry":
         try:
             due = now() + timedelta(seconds=delay)
         except OverflowError:
-            phase = "blocked"
+            phase, why = "needs_you", "blocked"
         end = deadline(app.job)
         if due and end and due >= end and not unsafe(app.job, now()):
             # Shorten our own backoff near closing, never the employer's requested wait.
             server_due = fields.get("server_due", (row.state or {}).get("server_due"))
             earliest = datetime.fromisoformat(server_due) if server_due else now()
-            if earliest < end and phase in ("network", "cooldown") and not fields.get("restricted"):
+            if earliest < end and why in ("network", "cooldown") and not fields.get("restricted"):
                 due = max(earliest, now() + max(timedelta(minutes=1), (end - now()) / 2))
                 fields["earliest"] = due.isoformat()
         if due and unsafe(app.job, due):
-            phase, due = "deadline", None
+            phase, why, due = "needs_you", "deadline", None
     row.phase = phase
     row.generation = (row.generation or 0) + 1
-    row.state = dict(row.state or {}, **fields, due=due.isoformat() if due else None)
+    row.state = dict(row.state or {}, **fields, why=why, due=due.isoformat() if due else None)
     ref = f"job:{app.job_id}"
     for task in s.query(Task).filter(Task.kind == "apply", Task.ref == ref, Task.status.in_(("queued", "held"))):
         task.status = "cancelled"
@@ -210,43 +251,41 @@ def transition(s, app, row, phase, delay=0, *, approved_draft=None, requested=Fa
         if approved_draft is not None:
             payload["approved_draft"] = approved_draft
         s.add(Task(kind="apply", ref=ref, payload=payload, due_at=due, priority=30))
-    if phase == "network":
+    if why == "network":
         # No user action is needed. The application detail shows the scheduled check.
         lifecycle.move(app, "recon", source="resume")
         return
-    if phase in ("running", "handoff", "idle"):
+    if phase in ("running", "idle"):
         return
     if phase == "unknown":
         lifecycle.move(app, UNKNOWN, source="recover")
+        s.add(Task(kind="mail", ref=f"confirm:{app.id}", payload={}, priority=10))
     elif app.status != UNKNOWN:
         lifecycle.move(app, "needs_human", source="run")
-    if phase == "unknown":
-        s.add(Task(kind="mail", ref=f"confirm:{app.id}", payload={}, priority=10))
-    if phase != "resume":
+    if why != "resume":
         s.add(Todo(kind="failed", ref=f"recovery:{app.id}", title=T("server.recovery.title", p0=app.job.company),
                    body=message(row), payload=dict(application_id=app.id, job_id=app.job_id,
-                       recovery=phase, due=row.state["due"], generation=row.generation)))
+                       recovery=why, due=row.state["due"], generation=row.generation)))
 
 
 def _reviewable(row):
-    phase = row.state.get("previous") if row.phase == "reminder" else row.phase
-    return phase in REVIEWABLE and not row.state.get("intent") and not row.state.get("all_rejected")
+    return (phase_of(row) in ("retry", "needs_you") and why_of(row) not in ("rejected", "deadline")
+            and not row.state.get("intent") and not row.state.get("all_rejected"))
 
 
 def edited(s, app):
-    row = s.get(Recovery, app.id)
-    if row and _reviewable(row):
-        # Invalidate any outstanding claim without approving the new contents.
-        transition(s, app, row, "paused")
+    """The applicant changed the record of an application that waits here. Nothing is paused for it: the run that
+    takes the application up reads the record and its approval as they are then."""
+    return None
 
 
 def reschedule_review(s, app, draft, *, prepare_only=False):
     """A correction or approval keeps the original cooldown and gets its own bound task."""
     row = s.get(Recovery, app.id)
-    if not row or row.phase == "idle":
+    if not row or phase_of(row) == "idle":
         return False
     if not _reviewable(row):
-        raise ValueError(str(MESSAGES[row.phase]))
+        raise ValueError(str(message(row)))
     earliest = row.state.get("earliest")
     delay = max(0, ceil((datetime.fromisoformat(earliest) - now()).total_seconds())) if earliest else 0
     transition(s, app, row, "resume", delay, owner=None, requested=True,
@@ -260,17 +299,17 @@ def reschedule_review(s, app, draft, *, prepare_only=False):
 
 def view(s, app):
     row = s.get(Recovery, app.id)
-    if not row or row.phase == "idle" or app.status in SENT or app.status == "withdrawn":
+    if not row or phase_of(row) == "idle" or app.status in SENT or app.status == "withdrawn":
         return None
     data = row.state
     snapshot = signature(app)
     # An explicit retry may proceed when Retry-After expires, even if our own backoff was longer.
     resume_at = data.get("server_due") or data.get("earliest")
-    return dict(phase=row.phase, generation=row.generation, due=data.get("due"),
-                message=message(row), reminder_minutes=db.get_setting("recovery.reminder_minutes"),
-                can_continue=row.phase in ("ready", "paused", "unavailable", "blocked") and app.status != UNKNOWN
-                and snapshot["review"] != "pending"
-                and not unsafe(app.job, now()) and snapshot == data["snapshot"]
+    return dict(phase=phase_of(row), why=why_of(row), generation=row.generation, due=data.get("due"),
+                message=message(row),
+                can_continue=phase_of(row) == "needs_you" and why_of(row) != "deadline" and app.status != UNKNOWN
+                and snapshot["review"] != "pending"      # (a record that waits for their approval is approved, not continued)
+                and not unsafe(app.job, now())
                 and (not resume_at or datetime.fromisoformat(resume_at) <= now()),
                 backend=data.get("backend"), next_backend="nodriver" if data.get("pinned") else None,
                 approved=snapshot["review"] == "approved", deadline_known=deadline(app.job) is not None)
@@ -288,10 +327,10 @@ def continue_recovery(s, app, state):
         draft = app.drafts[-1] if app.drafts else None
         if draft and draft.review_status == "approved":
             from .agent import approval
-            if not approval.rearm(draft):
+            if not approval.unchanged(draft):
                 return False
     transition(s, app, row, "resume", requested=True, all_rejected=False, intent=False)
-    return row.phase == "resume"
+    return phase_of(row) == "retry"
 
 
 def action(app_id, generation, command):
@@ -302,10 +341,8 @@ def action(app_id, generation, command):
         state = view(s, app) if app and row else None
         if not state or row.generation != generation or app.status == UNKNOWN:
             return False
-        if command == "pause" and row.phase in ("cooldown", "network", "reminder", "resume"):
-            transition(s, app, row, row.state["previous"] if row.phase == "reminder" else "paused")
-        elif command == "remind" and row.phase in ("paused", "blocked", "unavailable", "ready"):
-            transition(s, app, row, "reminder", state["reminder_minutes"] * 60, previous=row.phase)
+        if command == "pause" and phase_of(row) == "retry":
+            transition(s, app, row, "paused")
         elif command == "continue":
             return continue_recovery(s, app, state)
         else:
@@ -316,7 +353,7 @@ def action(app_id, generation, command):
 def now_due(s, app, generation):
     """The applicant said "do it now" for a scheduled recovery: its waiting time is over."""
     row = s.get(Recovery, app.id) if app else None
-    if row and row.generation == generation and row.phase in WAIT:
+    if row and row.generation == generation and phase_of(row) == "retry":
         server_due = row.state.get("server_due")
         earliest = datetime.fromisoformat(server_due) if server_due else None
         if earliest and earliest > now():
@@ -334,54 +371,46 @@ def claim(s, app, task, mode):
     if not row:
         return generation is None
     data = row.state
-    ctx["pinned"] = data.get("pinned") and row.phase != "idle"
+    phase, why = phase_of(row), why_of(row)
+    ctx["pinned"] = data.get("pinned") and phase != "idle"
     ctx["prior_handoff"] = data.get("handed")
     ctx["settled"] = data.get("settled")
-    if row.phase == "idle":
+    if phase == "idle":
         if generation is not None:
             return False
-    elif row.phase not in WAIT or generation != row.generation or now() < datetime.fromisoformat(data["due"]):
+    elif phase != "retry" or generation != row.generation or now() < datetime.fromisoformat(data["due"]):
         return False
-    elif row.phase == "reminder":
-        transition(s, app, row, data["previous"])
-        ctx["alert"] = row.phase
-        return False
-    elif row.phase == "rejected":
+    elif why == "rejected":
         # The site refused the human verification. After the cool-down the application is tried again by itself
         # (a fresh verification is handed to the applicant if the site asks again) - unless something was pressed
-        # since the refusal, which is looked for first. A look for a confirmation mail goes alongside.
+        # since the refusal, which the applicant is told. A look for a confirmation mail goes alongside. The try is a
+        # task of its own: this one was started as a look at a pressed approval, and the approval stands again only now.
         s.add(Task(kind="mail", ref=f"confirm:{app.id}", payload={}, priority=10))
         from .agent.work import folder_of
         draft = app.drafts[-1] if app.drafts else None
-        again = not history(folder_of(app.id), data.get("settled")) and app.status != UNKNOWN
-        if again and draft is not None and draft.review_status == "approved":
-            from .agent import approval
-            permit = (draft.schema or {}).get("submission_authorization")
-            if permit and permit.get("pressed") and not approval.rearm(draft):
-                draft.schema = {**draft.schema, "submission_authorization": {**permit, "pressed": False}}
-        if again:
-            transition(s, app, row, "resume", all_rejected=False, intent=False, snapshot=signature(app))
-        else:
+        if history(folder_of(app.id), data.get("settled")) or app.status == UNKNOWN:
             transition(s, app, row, "ready")
             ctx["alert"] = "rejected"
-        return False
-    elif data["snapshot"] != ctx["snapshot"]:
-        transition(s, app, row, "paused", snapshot=ctx["snapshot"])
-        ctx["alert"] = row.phase
+            return False
+        from . import delivery_review
+        out = delivery_review._pending(s, app.id)
+        if out is not None and out.channel == "web" and out.state == "sending":
+            delivery_review.finish(s, out.id, "not_sent", "verification_rejected")      # (the approval stands again)
+        transition(s, app, row, "resume", all_rejected=False, intent=False, snapshot=signature(app))
         return False
     if app.status == UNKNOWN or mode == "verify":
         transition(s, app, row, "unknown")
         return False
     if unsafe(app.job, now()):
         transition(s, app, row, "deadline")
-        ctx["alert"] = row.phase
+        ctx["alert"] = "deadline"
         return False
     if data.get("pinned") and not db.get_setting("browser.nodriver_enabled"):
         transition(s, app, row, "unavailable")
-        ctx["alert"] = row.phase
+        ctx["alert"] = "unavailable"
         return False
-    ctx["scheduled"] = row.phase in ("network", "cooldown")
-    ctx["check"] = row.phase == "cooldown" or (row.phase == "resume" and data.get("checked"))
+    ctx["scheduled"] = why in ("network", "cooldown")
+    ctx["check"] = why == "cooldown" or (why in ("resume", "rejected") and data.get("checked"))
     ctx["claimed"] = generation
     transition(s, app, row, "running", owner=ctx["task"], snapshot=ctx["snapshot"])
     ctx["phase"] = "running"
@@ -446,9 +475,9 @@ def remember(phase, delay=0, *, attempt_id=None, **fields):
         transition(s, app, row, phase, delay, snapshot=ctx["snapshot"], owner=ctx["task"],
                    pinned=ctx.get("pinned", False), backend=ctx.get("backend"), **fields)
         ctx["generation"] = row.generation
-        ctx["phase"] = row.phase
-        if row.phase not in ("idle", "running", "handoff", "network"):
-            ctx["alert"] = row.phase
+        ctx["phase"] = why_of(row)      # (the reason, as the run's result names it: "rejected", "cooldown", "unknown" ...)
+        if ctx["phase"] not in ("idle", "running", "handoff", "network"):
+            ctx["alert"] = ctx["phase"]
             ctx["alert_message"] = message(row)
     return True
 
@@ -473,13 +502,10 @@ def guard(s, app, clicking):
         if ctx and not clicking:
             ctx["intent"] = True
         return
-    if ctx and (ctx["app_id"] != app.id or ctx["snapshot"] != signature(app)
-                or app.job.status == "closed" or not app.job.online or app.job.archived_at
-                or (deadline(app.job) and deadline(app.job) <= now())):
-        raise ValueError("The target or submission policy changed.")
-    if (not ctx or ctx.get("generation") != row.generation or row.phase != "running"
-            or unsafe(app.job, now()) or row.state["snapshot"] != signature(app)):
-        raise ValueError("Recovery is paused or approval changed.")
+    if ctx and (ctx["app_id"] != app.id or unsafe(app.job, now())):
+        raise ValueError("The posting closed, or its deadline passed.")
+    if not ctx or ctx.get("generation") != row.generation or phase_of(row) != "running":
+        raise ValueError("Another run has taken this application up.")
     if ctx and not clicking:
         if ctx.get("intent"):
             raise ValueError("A previous send needs verification.")
@@ -546,7 +572,7 @@ def notify_result(ctx):
 
 def interrupted(s, app, task):
     row = s.get(Recovery, app.id)
-    if not row or row.phase not in ("running", "handoff") or row.state["owner"] != task.id:
+    if not row or phase_of(row) != "running" or row.state["owner"] != task.id:
         return False
     if row.state.get("intent"):
         transition(s, app, row, "unknown")
@@ -559,7 +585,7 @@ def interrupted(s, app, task):
 
 def queued(s, app):
     row = s.get(Recovery, app.id)
-    if row and row.phase in WAIT:
+    if row and phase_of(row) == "retry":
         for t in s.query(Task).filter_by(kind="apply", ref=f"job:{app.job_id}", status="queued"):
             if t.payload.get("_recovery") == row.generation:
                 return t.id
