@@ -159,11 +159,16 @@ def test_an_export_restores_over_a_library_that_was_used_since_and_keeps_what_we
         # ... with a file made after the export
         from autoapply import config
         from autoapply.models import ApplicationManifest
-        carried = config.DATA / "material-versions" / "made-later.pdf"
-        carried.parent.mkdir(parents=True, exist_ok=True)
-        carried.write_bytes(b"made after the export")
+        from autoapply.models import MaterialVersion
+        made = config.FILES / "made-later.txt"
+        made.write_bytes(b"made after the export")
+        letter = Document(kind="source", path=str(made), name=made.name)
+        s.add(letter)
+        version = material_versions.ensure(s, letter)
+        later_version = version.id
         s.add(ApplicationManifest(application_id=new.id, outgoing_id=second.id, revision=1, body_json={"kind": "application"},
-                                  items_json=[{"name": "Letter.pdf", "storage_key": str(carried), "sha256": ""}]))
+                                  items_json=[{"name": "Letter.txt", "storage_key": version.storage_key, "sha256": version.sha256,
+                                               "version_id": version.id, "document_id": letter.id, "source_version_ids": []}]))
         # a mail handed to the mailbox with no answer: it may be out
         s.get(Outgoing, unanswered_id).status = "failed"
         s.get(Application, waiting_id).status = "submit_unknown"
@@ -171,7 +176,7 @@ def test_an_export_restores_over_a_library_that_was_used_since_and_keeps_what_we
     db.reset_engine()
     told = backup.restore(exported["path"])
     assert told["sent_mail_kept"] == 3 and told["submitted_kept"] == 3 and told["previous_kept_at"]
-    assert told["newer_than_export"] == {"delivery_attempts": 2, "material_permissions": 1, "outgoing": 1, "applications": 1}
+    assert told["newer_than_export"] == {"delivery_attempts": 2, "material_permissions": 2, "outgoing": 1, "applications": 1, "documents": 1}
     db.init_db()
     with db.session() as s:
         first = s.get(Outgoing, oid)
@@ -184,6 +189,9 @@ def test_an_export_restores_over_a_library_that_was_used_since_and_keeps_what_we
         assert s.get(Application, waiting_id).status == "submit_unknown" and s.get(Outgoing, unanswered_id).status == "failed"
         item, = s.query(ApplicationManifest).filter_by(outgoing_id=second_id).one().items_json
         assert Path(item["storage_key"]).read_bytes() == b"made after the export"      # (the file the mail carried is there)
+        assert s.get(MaterialVersion, later_version).sha256 == item["sha256"]             # (with the stored version it names)
+    assert backup.export()["path"]      # (and the restored data can be exported again: every manifest finds its versions)
+    with db.session() as s:
         assert material_versions.permitted(s, vid)      # (the export's own state for everything that can be taken back)
 
 

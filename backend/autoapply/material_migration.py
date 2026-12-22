@@ -276,6 +276,19 @@ def _copy(live, saved, table, where, params) -> list:
     return ids
 
 
+def _carry_file(key, candidate) -> None:
+    """A stored file of today's data, copied to its place in the staged export (the export's folders replace today's)."""
+    source = Path(str(key or ""))
+    try:
+        inside = source.resolve().relative_to(config.DATA.resolve())
+    except (ValueError, OSError):
+        return
+    target = Path(candidate).parent / inside
+    if source.is_file() and not target.exists():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+
+
 def prepare_restore(candidate: Path) -> dict:
     """Going back to an export is the applicant's own choice, and what is replaced is kept beside it (backup.restore):
     it is not refused because the library was used since - a consent changed, a file added, an application approved.
@@ -334,15 +347,17 @@ def prepare_restore(candidate: Path) -> dict:
                     # the files the mail carried, as they were stored: the export's folders replace today's
                     for (items,) in live.execute("SELECT items_json FROM application_manifests WHERE id=?", (mid,)):
                         for item in json.loads(items or "[]"):
-                            source = Path(str(item.get("storage_key") or ""))
-                            try:
-                                inside = source.resolve().relative_to(config.DATA.resolve())
-                            except (ValueError, OSError):
-                                continue
-                            target = Path(candidate).parent / inside
-                            if source.is_file() and not target.exists():
-                                target.parent.mkdir(parents=True, exist_ok=True)
-                                shutil.copy2(source, target)
+                            # (and the stored versions it names, with what they may be used for: the next export
+                            # checks every manifest against them)
+                            for vid in [item.get("version_id"), *(item.get("source_version_ids") or [])]:
+                                if vid is not None and not saved.execute("SELECT 1 FROM material_versions WHERE id=?", (vid,)).fetchone():
+                                    _copy(live, saved, "material_versions", "id=?", (vid,))
+                                    _copy(live, saved, "material_permissions", "material_version_id=?", (vid,))
+                                    for key, document in live.execute("SELECT storage_key,document_id FROM material_versions WHERE id=?", (vid,)).fetchall():
+                                        _carry_file(key, candidate)
+                                        if document is not None and not saved.execute("SELECT 1 FROM documents WHERE id=?", (document,)).fetchone():
+                                            _copy(live, saved, "documents", "id=?", (document,))
+                            _carry_file(item.get("storage_key"), candidate)
                 _copy(live, saved, "delivery_attempts", "outgoing_id=?", (oid,))
                 told["sent_mail_kept"] += 1
         saved.commit()

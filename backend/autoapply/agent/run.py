@@ -1282,7 +1282,7 @@ class Desk:
                                           missing=info["missing"], image_allowed=image_copy_allowed)
         if decision == "Confirm absent and continue":
             decision = "Upload redacted copy"
-        kept = []
+        kept, shown = [], []
         if decision == "Upload redacted copy" and not blocked:
             # A region the program is not sure of is the agent's to judge, from the source it compares the regions
             # with: covered unless the agent says to keep it (a repeat of the field elsewhere, a picture). What it
@@ -1290,6 +1290,8 @@ class Desk:
             wanted = {str(i) for i in keep or []}
             for hit in info["regions"]:
                 if hit["review"]:
+                    if len(shown) < 16:      # (what the agent judges it from: the region as the source shows it)
+                        shown.append((hit, pdf.process(source, fields, version, [hit["id"]], preview=True)))
                     if hit["id"] in wanted and (hit.get("repeated") or hit["field"] == "image"):
                         kept.append(hit["id"])
                     self.write("note", text=f"{file}: an uncertain {hit['field']} region on page {hit['page']} was "
@@ -1300,7 +1302,16 @@ class Desk:
             self._pdf_kept = kept
             self._pdf_absent = info["missing"]
             info["regions"] = [h for h in info["regions"] if h["id"] not in kept]
-        return json.dumps({**info, "decision": decision, "ready": ready})
+        said = json.dumps({**info, "decision": decision, "ready": ready})
+        if not ready or not shown:
+            return said
+        from .. import llm
+
+        blocks = [{"type": "text", "text": said + "\nThe regions marked `review`, as the source shows them - call again with "
+                   "`keep` naming those that need not be covered (a seal, a logo, a repeat that is not the applicant's):"}]
+        for hit, crop in shown:
+            blocks += [{"type": "text", "text": f"{hit['id']} ({hit['field']}, page {hit['page']}):"}, llm.image_block(crop)]
+        return blocks
 
     def redact_pdf(self, file, version, fields, regions):
         from . import pdf_redaction as pdf
