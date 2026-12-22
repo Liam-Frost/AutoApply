@@ -282,7 +282,8 @@ def prepare_restore(candidate: Path) -> dict:
     The one thing a copy cannot take back is what already went out. So the copy is told of it before it becomes the
     data: an application submitted since is submitted in it - also one the export does not hold yet, whose posting it
     has and whose queued work would otherwise send it again - and a mail sent since is in it as it was sent, with the
-    record of what it carried (its text, its files, its attempt), not as the draft the export knew. Returns what was carried over and how much of today's data the export does not hold, for the applicant
+    record of what it carried (its text, its files, its attempt), not as the draft the export knew. A send whose
+    outcome is not known is kept as not known, for the same reason: it may be out. Returns what was carried over and how much of today's data the export does not hold, for the applicant
     to read. (Every such difference used to refuse the restore with a bare code, so that an export was good only until
     the library was next touched.)"""
     told = {"sent_mail_kept": 0, "submitted_kept": 0, "newer_than_export": {}}
@@ -301,22 +302,27 @@ def prepare_restore(candidate: Path) -> dict:
         if "applications" in tables and "applications" in available:
             for aid, job_id, status, submitted_at, evidence in live.execute(
                     "SELECT id,job_id,status,submitted_at,evidence FROM applications "
-                    "WHERE submitted_at IS NOT NULL OR status IN ('submitted','confirmed')").fetchall():
+                    "WHERE submitted_at IS NOT NULL OR status IN ('submitted','confirmed','submit_unknown')").fetchall():
                 if not saved.execute("SELECT 1 FROM jobs WHERE id=?", (job_id,)).fetchone():
                     continue      # (the export has no such posting: nothing in it can apply to it again)
                 old = saved.execute("SELECT id,status,submitted_at FROM applications WHERE job_id=?", (job_id,)).fetchone()
                 if old is None and not saved.execute("SELECT 1 FROM applications WHERE id=?", (aid,)).fetchone():
                     _copy(live, saved, "applications", "id=?", (aid,))
-                elif old and old[2] is None and old[1] not in ("submitted", "confirmed"):
+                elif old and old[2] is None and old[1] not in ("submitted", "confirmed") and old[1] != status:
                     saved.execute("UPDATE applications SET status=?,submitted_at=?,evidence=? WHERE id=?", (status, submitted_at, evidence, old[0]))
                 else:
                     continue
                 told["submitted_kept"] += 1
         if "outgoing" in tables and "outgoing" in available:
+            out = "1=0"
+            if "delivery_attempts" in tables:      # (also a mail handed to the mailbox with no answer: it may be out)
+                out = "id IN (SELECT outgoing_id FROM delivery_attempts WHERE state IN ('sent','unknown','sending') AND outgoing_id IS NOT NULL)"
             for oid, app_id, status, message_id in live.execute(
-                    "SELECT id,application_id,status,message_id FROM outgoing WHERE status='sent' OR message_id<>''").fetchall():
+                    f"SELECT id,application_id,status,message_id FROM outgoing WHERE status IN ('sent','sending','unknown') OR message_id<>'' OR {out}").fetchall():
                 old = saved.execute("SELECT application_id,status,message_id FROM outgoing WHERE id=?", (oid,)).fetchone()
-                if old and (old[1], old[2]) == (status, message_id):
+                attempts = [r[0] for r in live.execute("SELECT state FROM delivery_attempts WHERE outgoing_id=? ORDER BY id", (oid,))] if "delivery_attempts" in tables else []
+                known = [r[0] for r in saved.execute("SELECT state FROM delivery_attempts WHERE outgoing_id=? ORDER BY id", (oid,))] if "delivery_attempts" in available else []
+                if old and (old[1], old[2]) == (status, message_id) and attempts == known:
                     continue
                 if (old and old[0] != app_id) or (app_id is not None and not saved.execute(
                         "SELECT 1 FROM applications WHERE id=?", (app_id,)).fetchone()):
@@ -325,6 +331,18 @@ def prepare_restore(candidate: Path) -> dict:
                 manifests = _copy(live, saved, "application_manifests", "outgoing_id=?", (oid,))
                 for mid in manifests:
                     _copy(live, saved, "manifest_reviews", "manifest_id=?", (mid,))
+                    # the files the mail carried, as they were stored: the export's folders replace today's
+                    for (items,) in live.execute("SELECT items_json FROM application_manifests WHERE id=?", (mid,)):
+                        for item in json.loads(items or "[]"):
+                            source = Path(str(item.get("storage_key") or ""))
+                            try:
+                                inside = source.resolve().relative_to(config.DATA.resolve())
+                            except (ValueError, OSError):
+                                continue
+                            target = Path(candidate).parent / inside
+                            if source.is_file() and not target.exists():
+                                target.parent.mkdir(parents=True, exist_ok=True)
+                                shutil.copy2(source, target)
                 _copy(live, saved, "delivery_attempts", "outgoing_id=?", (oid,))
                 told["sent_mail_kept"] += 1
         saved.commit()

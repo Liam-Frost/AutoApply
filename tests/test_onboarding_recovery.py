@@ -130,9 +130,16 @@ def test_an_export_restores_over_a_library_that_was_used_since_and_keeps_what_we
         s.flush()
         mail = Outgoing(application_id=app.id, to="jobs@acme.example", subject="Position", body="Dear team", status="draft")
         later = Job(source="manual", source_id="later", title="Other", company="Acme", apply_url="mailto:hr@acme.example", channel="email")
-        s.add_all([mail, later])
+        lost = Job(source="manual", source_id="lost", title="Third", company="Acme", apply_url="mailto:it@acme.example", channel="email")
+        s.add_all([mail, later, lost])
         s.flush()
-        aid, oid, later_id = app.id, mail.id, later.id
+        waiting = Application(job_id=lost.id, status="needs_human")
+        s.add(waiting)
+        s.flush()
+        unanswered = Outgoing(application_id=waiting.id, to="it@acme.example", subject="Third", body="Dear team", status="draft")
+        s.add(unanswered)
+        s.flush()
+        aid, oid, later_id, waiting_id, unanswered_id = app.id, mail.id, later.id, waiting.id, unanswered.id
     exported = backup.export()
     with db.session() as s:
         material_versions.update(s, s.get(Document, did), {"state": "revoked"})
@@ -149,10 +156,22 @@ def test_an_export_restores_over_a_library_that_was_used_since_and_keeps_what_we
         s.add(second)
         s.flush()
         new_id, second_id = new.id, second.id
+        # ... with a file made after the export
+        from autoapply import config
+        from autoapply.models import ApplicationManifest
+        carried = config.DATA / "material-versions" / "made-later.pdf"
+        carried.parent.mkdir(parents=True, exist_ok=True)
+        carried.write_bytes(b"made after the export")
+        s.add(ApplicationManifest(application_id=new.id, outgoing_id=second.id, revision=1, body_json={"kind": "application"},
+                                  items_json=[{"name": "Letter.pdf", "storage_key": str(carried), "sha256": ""}]))
+        # a mail handed to the mailbox with no answer: it may be out
+        s.get(Outgoing, unanswered_id).status = "failed"
+        s.get(Application, waiting_id).status = "submit_unknown"
+        s.add(DeliveryAttempt(operation_key="mail:3", application_id=waiting_id, outgoing_id=unanswered_id, manifest_id=13, channel="mail", attempt=1, state="unknown"))
     db.reset_engine()
     told = backup.restore(exported["path"])
-    assert told["sent_mail_kept"] == 2 and told["submitted_kept"] == 2 and told["previous_kept_at"]
-    assert told["newer_than_export"] == {"delivery_attempts": 1, "material_permissions": 1, "outgoing": 1, "applications": 1}
+    assert told["sent_mail_kept"] == 3 and told["submitted_kept"] == 3 and told["previous_kept_at"]
+    assert told["newer_than_export"] == {"delivery_attempts": 2, "material_permissions": 1, "outgoing": 1, "applications": 1}
     db.init_db()
     with db.session() as s:
         first = s.get(Outgoing, oid)
@@ -161,7 +180,10 @@ def test_an_export_restores_over_a_library_that_was_used_since_and_keeps_what_we
         # (the queued work for the later posting finds its application sent, and its mail on record)
         assert s.get(Application, new_id).job_id == later_id and s.get(Application, new_id).status == "submitted"
         assert s.get(Outgoing, second_id).message_id == "m-2"
-        assert [a.state for a in s.query(DeliveryAttempt)] == ["sent"]      # (the attempt that sent the first mail)
+        assert [a.state for a in s.query(DeliveryAttempt).order_by(DeliveryAttempt.id)] == ["sent", "unknown"]
+        assert s.get(Application, waiting_id).status == "submit_unknown" and s.get(Outgoing, unanswered_id).status == "failed"
+        item, = s.query(ApplicationManifest).filter_by(outgoing_id=second_id).one().items_json
+        assert Path(item["storage_key"]).read_bytes() == b"made after the export"      # (the file the mail carried is there)
         assert material_versions.permitted(s, vid)      # (the export's own state for everything that can be taken back)
 
 
