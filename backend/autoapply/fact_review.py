@@ -1,8 +1,8 @@
 """The applicant's saved experience, item by item, and the exclusions they set.
 
 Everything the applicant saved (profile, stories, résumés) is the agent's to use. A choice recorded here can only
-take an item out ("exclude"); nothing has to be granted first. Explicit grants ("applications", "once", "lock") are
-still recorded and returned by ``permitted`` for the callers that pin exactly what an approval rested on."""
+take an item out ("exclude"); nothing has to be granted first. The other choices ("applications", "once", "lock")
+are the applicant's preferences about which item is shown first; ``usable`` gives every item that is not excluded."""
 
 from __future__ import annotations
 
@@ -173,36 +173,6 @@ def review(s, body):
                            permitted_scope=scope, application_id=app_id, confirmed_at=now()))
     s.flush()
     return _snapshot(s)
-
-
-def permitted(s, application_id=None, requirements=None, *, readonly=False):
-    """Return only exact, current evidence. Conflicting confirmed variants are not blended."""
-    records = _latest(s)
-    result = {}
-    for row in _snapshot(s, readonly=readonly)["items"]:
-        if row.get("missing") or row.get("ambiguous") or row["scope"] in ("", "exclude"):
-            continue
-        f = records[row["key"]]
-        if not f.confirmed_at or f.revoked_at or f.permitted_scope not in {"once", "lock", "applications"}:
-            continue
-        if f.permitted_scope == "once" and (not application_id or application_id != f.application_id):
-            continue
-        if f.source_kind == "document":
-            from . import material_versions
-
-            perm = material_versions.permission(s, int(f.source_ref))
-            if material_selection.scope_problem(perm.allowed_for_json, requirements or {}):
-                continue
-        group = row["group"]
-        if group in result:
-            prior = result[group]
-            if not prior or prior["bullets"] != row["bullets"]:
-                result[group] = None
-                continue
-            if row["scope"] != "lock":
-                continue
-        result[group] = {**row, "ref": {"id": f.id, "fact_key": f.fact_key, "revision": f.revision, "project_key": f.project_key}}
-    return [p for p in result.values() if p]
 
 
 def _excluded(s):

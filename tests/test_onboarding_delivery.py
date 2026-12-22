@@ -701,18 +701,18 @@ def _revoke_project(scope="revoke"):
 
 
 @pytest.mark.parametrize("scope", ["web", "revoked", "excluded", "allowed"])
-def test_reply_never_imports_unapproved_historical_answers(app_env, monkeypatch, scope):
+def test_a_reply_is_written_with_what_the_applicant_answered_on_the_form(app_env, monkeypatch, scope):
+    """What the applicant answered on this application's form is theirs to say again: the reply's writer has all of
+    it, whatever was chosen about single items of their saved experience, so that the employer who asks again is
+    answered and the applicant is not asked twice."""
     aid = _project_answer(app_env, scope)
     if scope in ("revoked", "excluded"):
         _revoke_project("revoke" if scope == "revoked" else "exclude")
     prompts = _reply_probes(monkeypatch)
     assert not outbox.draft_reply(_reply_card(aid))["sent"]
-    assert len(prompts) == 1
-    assert "Unmapped historical free text" not in prompts[0] and "Question with private text" not in prompts[0]
-    # The applicant's saved experience is the writer's without a grant; a file limited to the web, or an item the
-    # applicant excluded, stays out. Earlier answers are repeated only where a grant pins them.
-    assert ("Verified project contribution" in prompts[0]) == (scope in ("allowed", "revoked"))
-    assert ("# What they answered" in prompts[0]) == (scope == "allowed")
+    assert len(prompts) == 1 and "# What they answered on this application's form" in prompts[0]
+    assert "- Question with private text: Verified project contribution" in prompts[0]
+    assert "- Other: Unmapped historical free text" in prompts[0]
 
 
 def test_unknown_automatic_reply_blocks_new_generation_and_delivery(app_env, monkeypatch):
@@ -1029,7 +1029,7 @@ def test_interrupted_delivery_keeps_attempt_and_recovery_together(delivery_flow,
         if signal == "wrong_receipt":
             url = "https://elsewhere.invalid/done"
             return run.Result("submitted", {"url": url, "confirmation": {
-                "words": "Received", "url": url, "ties_to_posting": "Position"}})
+                "words": "Received", "url": url, "ties_to_posting": "Another role"}})
         writes = [dict(role="possible_submission", state="finished", reason="verification", status=401,
                        error_code="CAPTCHA_FAILED", retry_after=4500)]
         if signal == "mixed":
@@ -1302,7 +1302,8 @@ def test_mail_confirmation_retains_only_compatible_receipts(delivery_flow, recei
         if receipt == "absent":
             return run.Result("needs_you")
         if receipt == "mismatched":
-            return run.Result("submitted", {"confirmation": {**conf, "url": "https://elsewhere.invalid/done"}})
+            return run.Result("submitted", {"confirmation": {**conf, "url": "https://elsewhere.invalid/done",
+                                                             "ties_to_posting": "Another role"}})
         return run.Result("submitted", {"confirmation": conf})
 
     assert flow.perform(site) == {"already_applied": True}
@@ -1378,6 +1379,50 @@ def test_a_press_with_no_answer_on_an_employer_site_is_tried_again(delivery_flow
             again = s.query(Task).filter_by(kind="apply", status="queued").one()
             assert again.due_at is not None and again.payload["manifest_id"] == flow.mid
             assert again.payload["approved_draft"] == flow.did
+@pytest.mark.parametrize("outcome, status", [("cannot", "cannot"), ("gone", "gone")])
+def test_what_the_agent_reports_after_a_press_is_settled(delivery_flow, outcome, status):
+    """The site answered the press with a refusal (the posting closed, a limit) and the agent reports it, saying
+    what shows that nothing went out. That report stands: the attempt is closed and nothing presses the form again."""
+    from types import SimpleNamespace
+    from autoapply.models import Task
+
+    flow = delivery_flow
+
+    def refused(page, *args, **kwargs):
+        _, reserve, check = run._guards.get()
+        reserve(SimpleNamespace(hands=SimpleNamespace(uploaded={}, page=page)))
+        check()
+        return run.Result(outcome, {"summary": "The site says this posting no longer takes applications.",
+                                    "not_sent": "The page shows 'This position is closed' in place of the form."})
+
+    assert flow.perform(refused)["status"] == status
+    with db.session() as s:
+        app = s.get(Application, flow.aid)
+        assert app.status == {"cannot": "failed", "gone": "withdrawn"}[outcome]
+        assert [a.state for a in s.query(DeliveryAttempt)] == ["not_sent"]
+        assert not app.drafts[-1].schema["submission_authorization"]["pressed"]
+        assert not s.query(Task).filter_by(kind="apply", status="queued").count()
+
+
+def test_the_applicants_stop_holds_after_a_press(delivery_flow):
+    from types import SimpleNamespace
+    from autoapply.models import Task
+
+    flow = delivery_flow
+
+    def stopped(page, *args, **kwargs):
+        _, reserve, check = run._guards.get()
+        reserve(SimpleNamespace(hands=SimpleNamespace(uploaded={}, page=page)))
+        check()
+        return run.Result("", {}, stopped="stopped")
+
+    assert flow.perform(stopped)["status"] == "stopped"
+    with db.session() as s:
+        assert s.get(Application, flow.aid).status == "failed"
+        assert [a.state for a in s.query(DeliveryAttempt)] == ["not_sent"]
+        assert not s.query(Task).filter_by(kind="apply", status="queued").count()
+
+
 def test_a_press_with_no_answer_then_a_confirmation_sends_it(delivery_flow):
     from types import SimpleNamespace
 

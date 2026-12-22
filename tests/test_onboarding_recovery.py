@@ -113,27 +113,93 @@ def test_corrupt_backup_does_not_touch_current_library(app_env):
     assert path.read_bytes() == b"stable"
 
 
-@pytest.mark.parametrize("operation", ["revoke", "sent", "unknown"])
-def test_older_export_never_overwrites_delivery_or_revocation(app_env, operation):
+def test_an_export_restores_over_a_library_that_was_used_since_and_keeps_what_went_out(app_env):
+    """Going back to an export is the applicant's choice; what is replaced is kept beside it. A consent changed, a
+    file stopped, an attempt recorded since the export does not refuse it. What went out since is carried into the
+    restored data: the mail the export holds as a draft is sent, the application it holds as open is submitted."""
     from autoapply import backup, db, material_versions
-    from autoapply.models import DeliveryAttempt, Document
+    from autoapply.models import Application, DeliveryAttempt, Document, Job, Outgoing, now
 
     did, vid, _ = _source()
+    with db.session() as s:
+        job = Job(source="manual", source_id="restore", title="Position", company="Acme", apply_url="mailto:jobs@acme.example", channel="email")
+        s.add(job)
+        s.flush()
+        app = Application(job_id=job.id, status="needs_human")
+        s.add(app)
+        s.flush()
+        mail = Outgoing(application_id=app.id, to="jobs@acme.example", subject="Position", body="Dear team", status="draft")
+        later = Job(source="manual", source_id="later", title="Other", company="Acme", apply_url="mailto:hr@acme.example", channel="email")
+        lost = Job(source="manual", source_id="lost", title="Third", company="Acme", apply_url="mailto:it@acme.example", channel="email")
+        s.add_all([mail, later, lost])
+        s.flush()
+        waiting = Application(job_id=lost.id, status="needs_human")
+        s.add(waiting)
+        s.flush()
+        unanswered = Outgoing(application_id=waiting.id, to="it@acme.example", subject="Third", body="Dear team", status="draft")
+        s.add(unanswered)
+        s.flush()
+        aid, oid, later_id, waiting_id, unanswered_id = app.id, mail.id, later.id, waiting.id, unanswered.id
     exported = backup.export()
     with db.session() as s:
-        if operation == "revoke":
-            material_versions.update(s, s.get(Document, did), {"state": "revoked"})
-        else:
-            s.add(DeliveryAttempt(operation_key="mail:1", manifest_id=12, channel="mail", attempt=1, state=operation))
+        material_versions.update(s, s.get(Document, did), {"state": "revoked"})
+        mail, app = s.get(Outgoing, oid), s.get(Application, aid)
+        # the draft the export knew was edited, then sent
+        mail.status, mail.message_id, mail.sent_at, mail.body = "sent", "m-1", now(), "Dear team, as sent"
+        app.status, app.submitted_at = "submitted", now()
+        s.add(DeliveryAttempt(operation_key="mail:1", outgoing_id=oid, manifest_id=12, channel="mail", attempt=1, state="sent"))
+        # an application the export does not hold yet (its posting was only queued then): made, mailed and sent since
+        new = Application(job_id=later_id, status="submitted", submitted_at=now())
+        s.add(new)
+        s.flush()
+        second = Outgoing(application_id=new.id, to="hr@acme.example", subject="Other", body="Sent after the export", status="sent", message_id="m-2", sent_at=now())
+        s.add(second)
+        s.flush()
+        new_id, second_id = new.id, second.id
+        # ... with a file made after the export
+        from autoapply import config
+        from autoapply.models import ApplicationManifest
+        from autoapply.models import MaterialVersion
+        made = config.FILES / "made-later.txt"
+        made.write_bytes(b"made after the export")
+        project = config.MATERIALS / "made-later-project.zip"
+        project.parent.mkdir(parents=True, exist_ok=True)
+        project.write_bytes(b"its source project")
+        letter = Document(kind="source", path=str(made), name=made.name, meta={"project": str(project), "project_sha256": "x"})
+        s.add(letter)
+        version = material_versions.ensure(s, letter)
+        later_version = version.id
+        s.add(ApplicationManifest(application_id=new.id, outgoing_id=second.id, revision=1, body_json={"kind": "application"},
+                                  items_json=[{"name": "Letter.txt", "storage_key": version.storage_key, "sha256": version.sha256,
+                                               "version_id": version.id, "document_id": letter.id, "source_version_ids": []}]))
+        # a mail handed to the mailbox with no answer: it may be out
+        s.get(Outgoing, unanswered_id).status = "failed"
+        s.get(Application, waiting_id).status = "submit_unknown"
+        s.add(DeliveryAttempt(operation_key="mail:3", application_id=waiting_id, outgoing_id=unanswered_id, manifest_id=13, channel="mail", attempt=1, state="unknown"))
     db.reset_engine()
-    with pytest.raises(ValueError, match="restore_would_lose|verify_before_takeover"):
-        backup.restore(exported["path"])
+    told = backup.restore(exported["path"])
+    assert told["sent_mail_kept"] == 3 and told["submitted_kept"] == 3 and told["previous_kept_at"]
+    assert told["newer_than_export"] == {"delivery_attempts": 2, "material_permissions": 2, "outgoing": 1, "applications": 1, "documents": 1}
     db.init_db()
     with db.session() as s:
-        if operation == "revoke":
-            assert not material_versions.permitted(s, vid)
-        else:
-            assert [a.state for a in s.query(DeliveryAttempt)] == [operation]
+        first = s.get(Outgoing, oid)
+        assert (first.status, first.message_id, first.body) == ("sent", "m-1", "Dear team, as sent")      # (as it was sent)
+        assert s.get(Application, aid).status == "submitted" and s.get(Application, aid).submitted_at
+        # (the queued work for the later posting finds its application sent, and its mail on record)
+        assert s.get(Application, new_id).job_id == later_id and s.get(Application, new_id).status == "submitted"
+        assert s.get(Outgoing, second_id).message_id == "m-2"
+        assert [a.state for a in s.query(DeliveryAttempt).order_by(DeliveryAttempt.id)] == ["sent", "unknown"]
+        assert s.get(Application, waiting_id).status == "submit_unknown" and s.get(Outgoing, unanswered_id).status == "failed"
+        item, = s.query(ApplicationManifest).filter_by(outgoing_id=second_id).one().items_json
+        assert Path(item["storage_key"]).read_bytes() == b"made after the export"      # (the file the mail carried is there)
+        assert s.get(MaterialVersion, later_version).sha256 == item["sha256"]             # (with the stored version it names)
+        # (its document is as it is today, file and newest version agreeing: it can still be used)
+        newest = material_versions.current(s, s.get(MaterialVersion, later_version).document_id)
+        assert newest.id == later_version and material_versions.valid(s, newest.id)
+        assert Path(s.get(Document, newest.document_id).meta["project"]).read_bytes() == b"its source project"
+    assert backup.export()["path"]      # (and the restored data can be exported again: every manifest finds its versions)
+    with db.session() as s:
+        assert material_versions.permitted(s, vid)      # (the export's own state for everything that can be taken back)
 
 
 def test_only_compatible_release_may_restart_and_unregistered_legacy_dml_is_rejected(app_env):

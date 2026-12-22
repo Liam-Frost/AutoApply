@@ -16,7 +16,8 @@ def test_mixed_batch_and_stale_client_do_not_delete_new_revisions(app_env):
     a, b, other = (_upload(c, f"item-{i}") for i in range(3))
     path = f"/api/documents/{a['id']}"
     assert c.patch(path, json={"request_id": "no-version", "active": False}).status_code == 428
-    assert c.patch(path, json={"expected_revision": a["revision"], "active": False}).status_code == 428
+    # (a caller that names no request is served: the version it read is what guards the change)
+    assert c.patch(f"/api/documents/{other['id']}", json={"expected_revision": other["revision"], "active": False}).status_code == 200
     assert c.post("/api/documents/bulk", json={"ids": [a["id"]], "action": "stop"}).status_code == 428
     request = {"action": "stop", "request_id": "mixed", "items": [
         {"id": a["id"], "expected_revision": a["revision"]}, {"id": b["id"], "expected_revision": "stale"}, {"id": other["id"]}]}

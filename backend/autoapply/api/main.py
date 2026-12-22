@@ -186,6 +186,12 @@ def _start_up() -> None:
         from ..agent.work import recover_material_reviews
         recover_material_reviews()
         db.set_setting("migrated.material_reviews", True)
+    try:      # (before the chain is looked at: what an upgrade parked is work in the queue again)
+        from .. import material_migration as _migration
+
+        _migration.release_held()
+    except Exception:  # noqa: BLE001
+        logging.getLogger("autoapply").exception("what the upgrade parked could not be put back in the queue")
     try:      # every unfinished application has work in the queue or a card with the applicant - also what was left standing before this was checked
         from .. import chain
 
@@ -825,12 +831,12 @@ def _start_draft(job_id: int, body: dict[str, Any], *, from_chat: bool = False) 
                 if task.due_at:
                     return {"task_id": tid, "waiting": state["message"]}
                 return {"task_id": tid}
-            body["expected_revision"] = material_plans.job_revision(job)
         scope = f"draft_job:{job_id}"
         if old := delivery_review.request(s, scope, body):
             return {"task_id": int(old.result_ref)}
         j = _404(s.get(Job, job_id))
-        _check_material_job(j, body)
+        # (the posting as it is now is what is applied to: a rescan since the page was opened - a description, a
+        # deadline, a place that changed - used to refuse the press with "posting_changed")
         if s.query(Task.id).filter_by(kind="apply", ref=f"job:{job_id}", status="running").first():
             raise HTTPException(409, "application_in_progress")
         if j.application and j.application.status in SENT:
@@ -852,23 +858,19 @@ def _start_draft(job_id: int, body: dict[str, Any], *, from_chat: bool = False) 
         if body.get("input_id") is not None:
             payload["input_id"] = material_plans.require_input(s, j, body["input_id"]).id
         prio = tasks.deadline_priority(j.deadline)
-        return _queue_material(s, scope, "apply", job_id, body["request_id"], payload, prio)
-
-
-def _check_material_job(job, body):
-    if not body.get("expected_revision"):
-        raise HTTPException(428, "version_required")
-    if body["expected_revision"] != material_plans.job_revision(job):
-        raise HTTPException(409, "posting_changed")
+        return _queue_material(s, scope, "apply", job_id, body.get("request_id"), payload, prio)
 
 
 def _queue_material(s, scope, kind, job_id, request_id, payload, priority):
     from ..models import RequestReceipt
 
-    payload["request_id"] = request_id
+    request_id = str(request_id or "").strip()
+    if request_id:
+        payload["request_id"] = request_id
     tid = tasks.enqueue(kind, ref=f"job:{job_id}", payload=payload, priority=priority, session=s)
-    receipt = s.query(RequestReceipt).filter_by(scope=scope, request_id=request_id.strip()).one()
-    receipt.result_ref = str(tid)
+    if request_id:
+        receipt = s.query(RequestReceipt).filter_by(scope=scope, request_id=request_id).one()
+        receipt.result_ref = str(tid)
     return {"task_id": tid}
 
 
@@ -883,7 +885,6 @@ def tailor_job(job_id: int, body: dict[str, Any] = Body(default={})) -> dict[str
         if old := delivery_review.request(s, scope, body):
             return {"task_id": int(old.result_ref)}
         j = _404(s.get(Job, job_id))
-        _check_material_job(j, body)
         if len(j.jd_text or "") < 200:
             raise HTTPException(400, T("server.api.main.thisPostingHasNo"))
         payload = {"job_id": job_id, "instructions": body.get("instructions", "")}

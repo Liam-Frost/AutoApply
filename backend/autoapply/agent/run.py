@@ -227,7 +227,6 @@ class Desk:
         self.upgrade_checkpoint = False
         self.sending_started = False
         self.send_requested = False
-        self._send_refused = False
         self.check_access = None
         self.before_send = None
         self.submission: dict[str, Any] = {}
@@ -369,8 +368,6 @@ class Desk:
             if self.check_access:
                 self.check_access()
 
-            if name in ("click", "press", "script") and self._send_refused:
-                raise ValueError("Sending was not authorized. Report the draft or resolve the refusal before submitting.")
             if self.sending_started and name in ("click", "press"):
                 from . import approval, work
                 if len(self._said()) != self.heard_at_send:
@@ -380,8 +377,6 @@ class Desk:
                 previous = self.submission_observation
                 if previous and previous.result is not None and previous.clicked and previous.receipt_seen:
                     self.receipt_navigation = True
-                if not self.receipt_navigation and not self._attachments_ready():
-                    raise ValueError("The attachment changed. Check the files again.")
                 approval.reserve(work._initial_draft.get(), self.hands.uploaded, page=self.hands.page)
             if self.sending_started and name == "click" and (self.submission_observation is None or self.submission_observation.result is not None):
                 from .submission import Observation
@@ -471,18 +466,30 @@ class Desk:
         self.write("log", text=str(text)[:1000])
         return "written down."
 
-    def _attachments_ready(self):
-        targets = getattr(getattr(self, "hands", None), "supplement_targets", {})
-        for name, entries in targets.items():
-            if name not in self.attachment_rows:
-                return False
-            expected = "site" if self.hands.package_id is None else "package"
-            # A listbox can be unmounted after selection. Read the current value
-            # from the very control that owned the previously verified option.
-            self.verify_attachment(name, *self.attachment_rows[name])
+    def _unread_documents(self) -> list[str]:
+        """The chosen documents the page does not show back as attached. That is a note kept with the run
+        (supplements.outcome), never a stop: a site that shortens a file's name, or shows only "Uploaded", has the
+        file all the same, and whether to go on is the agent's to judge from what it sees."""
+        unread = []
+        expected = "site" if getattr(self.hands, "package_id", None) is None else "package"
+        for name, entries in getattr(getattr(self, "hands", None), "supplement_targets", {}).items():
+            if name in self.attachment_rows:
+                # A listbox can be unmounted after selection. Read the current value
+                # from the very control that owned the previously verified option.
+                try:
+                    self.verify_attachment(name, *self.attachment_rows[name])
+                except Exception as e:  # noqa: BLE001 - the row is gone from this page: it is not read back, and noted
+                    self.write("attachment_unread", file=name, why=type(e).__name__)
             if any(self.supplement_evidence.get(entry["id"]) != expected for entry in entries):
-                return False
-        return True
+                unread.append(name)
+        return unread
+
+    def _attachments_ready(self) -> bool:
+        return not self._unread_documents()
+
+    def _unread_notes(self) -> list[str]:
+        return [f"{name!r} was chosen for this application; the page did not show it back as attached."
+                for name in self._unread_documents()]
 
     def sending(self, button: str = "", answers: list[dict] | None = None, files: list[dict] | None = None) -> str:
         """Called immediately before the press that sends the application. If the run is cut off after this and
@@ -491,16 +498,18 @@ class Desk:
         from .. import delivery_review
         # A failed local check is not a send. Correcting the form can itself require
         # opening a file picker or moving to another page before calling sending again.
+        # (a refusal here says why and leaves the agent its hands: it used to switch off click, press and script
+        # for the rest of the run, so one mistaken call ended the work on the form)
         if self.mode in ("prepare", "hand_over", "verify"):
-            self._send_refused = True
-            return "This run does not send the application (see Mode). Do not press it."
-        if getattr(self, "supplements", None) or not self._attachments_ready():
-            return "Missing documents. Recheck the selected attachments with verify_attachment and retry sending before submission."
+            return "This run does not send the application (see Mode). Do not press it; go on with the rest of your work."
+        if getattr(self, "supplements", None):
+            return "Missing documents: the form asks for one that none of the applicant's files is. Do not submit."
+        unread = self._unread_notes()
         if self.material_task:
             return "The required cover letter is pending. Do not submit."
         from . import approval, work
 
-        if self.asked and not self.before_send:
+        if self.asked:
             return ("A question to the applicant is still open: " + "; ".join(repr(str(q.get("question"))[:80]) for q in self.asked[:4]) + ". If their "
                     "materials answer it (the résumé, the profile, their documents, what they said before), enter that and close it with `answered` "
                     "(`found`: where it is from), then press again. Only what none of their materials hold waits for them: then do not submit.")
@@ -518,8 +527,11 @@ class Desk:
                         raise ValueError("The merged attachment was rebuilt. Upload the current copy.")
             notes: list[str] = []
             if self.before_send:
-                if self.asked or self.mailed or self.email_delivery or answers is None or files is None:
-                    raise delivery_review.Conflict("approval_required")
+                if self.mailed or self.email_delivery:
+                    return "This application goes out as an e-mail, not through this form. Do not press it."
+                if answers is None or files is None:
+                    return ("Call `sending` again with `answers` and `files`: what the form holds now, as you would report it. "
+                            "Nothing was pressed.")
                 if any(pw in json.dumps(answers, ensure_ascii=False) for pw in self.hidden):
                     raise delivery_review.Conflict("unverified_answer")
                 self.submission = {"answers": answers, "files": files, "asked": []}
@@ -542,10 +554,9 @@ class Desk:
                 probe = {"page" if self.sending_started else "preflight": self.hands.page}
                 notes += approval.reserve(work._initial_draft.get(), self.hands.uploaded, **probe) or []
         except (ValueError, delivery_review.Conflict):
-            self._send_refused = True
             self.write("submission_diagnostic", state="local_block")
             raise
-        notes = list(dict.fromkeys(notes))
+        notes = list(dict.fromkeys([*notes, *unread]))
         self.send_notes = notes
         for line in notes:
             self.write("note", text=line[:600])
@@ -555,7 +566,6 @@ class Desk:
         self.sending_started = True
         self.submission_observation = None
         self.receipt_navigation = False
-        self._send_refused = False
         self.heard_at_send = self.heard
         self.write("sending", button=str(button)[:120], url=self.hands.page.url)
         return ("noted. Press it now. Complete any remaining steps and check for a receipt. You can retry a web form."
@@ -578,8 +588,10 @@ class Desk:
     def hand_window(self, minutes: float = 20) -> str:
         """The window is the applicant's: they look the application over and press the last button themselves. Waits
         until they close the window or the time is up, then gives it back."""
-        if getattr(self, "supplements", None) or not self._attachments_ready():
-            return "Missing documents. Stop without handing over."
+        if getattr(self, "supplements", None):
+            return "Missing documents: the form asks for one that none of the applicant's files is. Stop without handing over."
+        for line in self._unread_notes():
+            self.write("note", text=line)
         start = time.monotonic()
         try:
             if getattr(getattr(self.hands.page, "context", None), "_background_only", False):
@@ -657,8 +669,8 @@ class Desk:
                          and submission_question(q["question"]))]
 
     def ask(self, question: str, about: str = "applicant", options: list[str] | None = None, why: str = "", suggest: str = "") -> str:
-        from .work import legacy_permission
-        if legacy_permission(question):
+        from .work import submission_question
+        if submission_question(question):
             return self._approval_message()
         return self._question(question, about, options, why, suggest, "fact")
 
@@ -702,8 +714,8 @@ class Desk:
             choices = [" ".join(str(o).split()) for o in options if str(o).strip()][:40]
         label = str(label or "")
         own = " ".join(str(question or "").split())
-        from .work import legacy_permission
-        if legacy_permission(own):      # (an approval is the program's, never a question about a field: the site's words stand)
+        from .work import submission_question
+        if submission_question(own):      # (an approval is the program's, never a question about a field: the site's words stand)
             own = ""
         if not own and not label.strip():
             return "Say in `question` what the form asks, in your own words. No question recorded."
@@ -1226,9 +1238,8 @@ class Desk:
             (self.folder / "questions.json").write_text(json.dumps(self.asked, ensure_ascii=False), encoding="utf-8")
         return "pending"
 
-    def inspect_pdf(self, file, fields, optional, image_copy_allowed, upload_chosen):
+    def inspect_pdf(self, file, fields, optional, image_copy_allowed, upload_chosen, keep=None):
         from . import pdf_redaction as pdf
-        import base64
 
         self._pdf_plan = None
         source = self.hands.files[file]
@@ -1271,34 +1282,36 @@ class Desk:
                                           missing=info["missing"], image_allowed=image_copy_allowed)
         if decision == "Confirm absent and continue":
             decision = "Upload redacted copy"
-        kept = []
+        kept, shown = [], []
         if decision == "Upload redacted copy" and not blocked:
+            # A region the program is not sure of is the agent's to judge, from the source it compares the regions
+            # with: covered unless the agent says to keep it (a repeat of the field elsewhere, a picture). What it
+            # chose is written down with the run. The applicant used to get one question for every such region.
+            wanted = {str(i) for i in keep or []}
             for hit in info["regions"]:
                 if hit["review"]:
-                    question = f"Redact the highlighted {hit['field']} on page {hit['page']}? [{hit['id']}]"
-                    crop = pdf.process(source, fields, version, [hit["id"]], preview=True)
-                    options = ["Redact region", "Choose another document"]
-                    if optional:
-                        options.append("Skip attachment")
-                    if hit.get("repeated") or hit["field"] == "image":
-                        options.append("Keep region")
-                    answer = self._pdf_question(question, options,
-                                                preview=base64.b64encode(crop).decode("ascii"),
-                                                field=hit["field"], page=hit["page"])
-                    if answer == "Keep region":
+                    if len(shown) < 16:      # (what the agent judges it from: the region as the source shows it)
+                        shown.append((hit, pdf.process(source, fields, version, [hit["id"]], preview=True)))
+                    if hit["id"] in wanted and (hit.get("repeated") or hit["field"] == "image"):
                         kept.append(hit["id"])
-                    elif answer in ("Choose another document", "Skip attachment"):
-                        decision = answer
-                        break
-                    elif answer != "Redact region":
-                        decision = answer
+                    self.write("note", text=f"{file}: an uncertain {hit['field']} region on page {hit['page']} was "
+                                            + ("kept" if hit["id"] in kept else "covered") + f" [{hit['id']}].")
         ready = decision == "Upload redacted copy" and not blocked
         if ready:
             self._pdf_plan = (file, version, info["fields"])
             self._pdf_kept = kept
             self._pdf_absent = info["missing"]
             info["regions"] = [h for h in info["regions"] if h["id"] not in kept]
-        return json.dumps({**info, "decision": decision, "ready": ready})
+        said = json.dumps({**info, "decision": decision, "ready": ready})
+        if not ready or not shown:
+            return said
+        from .. import llm
+
+        blocks = [{"type": "text", "text": said + "\nThe regions marked `review`, as the source shows them - call again with "
+                   "`keep` naming those that need not be covered (a seal, a logo, a repeat that is not the applicant's):"}]
+        for hit, crop in shown:
+            blocks += [{"type": "text", "text": f"{hit['id']} ({hit['field']}, page {hit['page']}):"}, llm.image_block(crop)]
+        return blocks
 
     def redact_pdf(self, file, version, fields, regions):
         from . import pdf_redaction as pdf
@@ -1862,7 +1875,7 @@ class Desk:
                                           "language, signed with their name; `files`: what to attach, by the names of the files (make_file first when the posting wants "
                                           "one document or a file name of its own). Ends this run. You never open a webmail site for this.",
                      spec(["to", "subject", "body"], to=s, subject=s, body=s, files=arr, cc=s), self.email_application),
-            llm.Tool("inspect_pdf", "For a source PDF requiring redaction, inspect before upload. When verified_copy is returned, use that file directly without calling redact_pdf. Supported fields: student_id, birthdate, graduation_date, attendance_years. For resumes include expected graduation and education attendance when requested. Compare the returned regions with the source before upload. Set optional from the form, image_copy_allowed false if searchable or signed originals are required, upload_chosen true only with a matching applicant choice for a redacted copy. Respect pending or skipped decisions. Never substitute the original.", spec(["file","fields","optional","image_copy_allowed","upload_chosen"], file=s, fields=arr, optional=b, image_copy_allowed=b, upload_chosen=b), self.inspect_pdf),
+            llm.Tool("inspect_pdf", "For a source PDF requiring redaction, inspect before upload. When verified_copy is returned, use that file directly without calling redact_pdf. Supported fields: student_id, birthdate, graduation_date, attendance_years. For resumes include expected graduation and education attendance when requested. Compare the returned regions with the source before upload. Set optional from the form, image_copy_allowed false if searchable or signed originals are required, upload_chosen true only with a matching applicant choice for a redacted copy. Respect pending or skipped decisions. Never substitute the original. A region marked `review` is one the program is not sure of: it is covered, unless you name its id in `keep` (only where it is a repeat of the field that need not be hidden, or a picture) - judge it against the source.", spec(["file","fields","optional","image_copy_allowed","upload_chosen"], file=s, fields=arr, optional=b, image_copy_allowed=b, upload_chosen=b, keep=arr), self.inspect_pdf),
             llm.Tool("redact_pdf", "After inspect_pdf reports ready, provide its file, version, fields and all approved region IDs. Upload the verified output by name.", spec(["file","version","fields","regions"], file=s, version=s, fields=arr, regions=arr), self.redact_pdf),
             llm.Tool("make_file", "Make one PDF out of the applicant's files, when a posting or a form wants them in another shape than you were given them: several "
                                   "put together in the order you give (\"résumé, cover letter and transcript as one document\"), some pages of one, or one under "

@@ -74,7 +74,10 @@ def test_stale_worker_cannot_publish_but_a_saved_profile_does_not_discard_the_wo
         material_inputs.check_task(s)      # the profile was saved meanwhile: the result is still published
 
 
-def test_job_actions_reject_stale_pages_and_an_overlapping_plan(app_env):
+def test_applying_takes_the_posting_as_it_is_and_one_run_at_a_time(app_env):
+    """Pressing Apply starts the application on the posting as it is now - from a page opened before a rescan, and
+    from a caller that names no request (chat, the phone). A press repeated with the same request gets the same task;
+    a second application while one is running is refused."""
     from autoapply.models import Job
 
     with db.session() as s:
@@ -85,10 +88,10 @@ def test_job_actions_reject_stale_pages_and_an_overlapping_plan(app_env):
     client = TestClient(app)
     path = f"/api/jobs/{jid}"
     request = {"request_id": "initial", "expected_revision": client.get(path).json()["material_revision"]}
-    assert client.post(path + "/draft", json={}).status_code == 428
-    assert client.post(path + "/draft", json={**request, "expected_revision": "stale"}).status_code == 409
-    accepted = client.post(path + "/draft", json=request)
+    accepted = client.post(path + "/draft", json={**request, "expected_revision": "stale"})
     assert accepted.status_code == 200
+    request["expected_revision"] = "stale"
+    assert client.post(path + "/draft", json={}).json()["task_id"] == accepted.json()["task_id"]      # (already queued)
     with db.session() as s:
         s.get(Task, accepted.json()["task_id"]).status = "running"
     assert client.post(path + "/draft", json=request).json() == accepted.json()

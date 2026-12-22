@@ -135,10 +135,13 @@ def matches(confirmation, page_url, job_id):
         job = s.get(Job, job_id)
         target = urlsplit(job.apply_url)
         receipt = urlsplit(confirmation["url"])
-        if receipt.scheme not in ("https", "http") or receipt.hostname != target.hostname:
+        if receipt.scheme not in ("https", "http"):
             return False
-        if target.path.rstrip("/") == receipt.path.rstrip("/") and target.query == receipt.query:
+        if receipt.hostname == target.hostname and target.path.rstrip("/") == receipt.path.rstrip("/") and target.query == receipt.query:
             return True
+        # (a receipt is often on another host than the posting - the employer's careers page hands over to the
+        # applicant-tracking site: what ties it to the posting is what it says, not where it is. Such a receipt used to
+        # be turned down, and its application waited as "outcome unknown" for a mail or the applicant.)
         # The agent's own words tie the receipt to this posting: its title, or its number as the site writes it. The
         # program's key ("acme:R-0000123456") is not what a site shows: a real receipt that named the requisition as
         # "R-0000123456" was filed as an unknown outcome, and its application waited for a check it did not need.

@@ -186,7 +186,7 @@ def restore(zip_path: str | Path) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(dir=config.DATA.parent) as temp:
         stage = Path(temp)
         manifest = unpack(Path(zip_path), stage, relocating=True)
-        material_migration.check_restore(stage / "data" / "app.db")
+        told = material_migration.prepare_restore(stage / "data" / "app.db")
         before.mkdir()
         paths = [(stage / key, target, before / target.name)
                  for key, target in folders(manifest.get("sessions")).items() if key.startswith("data/")]
@@ -215,7 +215,7 @@ def restore(zip_path: str | Path) -> dict[str, Any]:
                 raise
     for folder in (config.FILES, config.MATERIALS, config.KNOWLEDGE, config.PLAYBOOKS):
         folder.mkdir(exist_ok=True, parents=True)
-    return {"restored": manifest["files"], "from_version": manifest.get("version"),
+    return {**told, "restored": manifest["files"], "from_version": manifest.get("version"),
             "created": manifest.get("created"), "previous_kept_at": [str(p) for p in (before, notes) if p.exists()]}
 
 

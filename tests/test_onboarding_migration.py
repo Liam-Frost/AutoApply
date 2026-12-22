@@ -48,7 +48,7 @@ def test_upgrade_twice_keeps_identifiers_and_does_not_certify_yesterdays_file(le
 
     db.init_db()
     checkpoint = db.get_setting(migration.GUARD)
-    assert checkpoint["held_tasks"] == [9] and checkpoint["sha256"]
+    assert "held_tasks" not in checkpoint and checkpoint["sha256"]
     assert (config.DATA / "upgrade-backups" / checkpoint["archive"]).is_file()
     db.reset_engine()
     db.init_db()
@@ -61,7 +61,7 @@ def test_upgrade_twice_keeps_identifiers_and_does_not_certify_yesterdays_file(le
         assert versions[8].evidence_state == "missing"
         assert Path(versions[3].storage_key).read_bytes() == b"newer file"
         assert s.get(Draft, 24).review_status == "approved"
-        assert s.get(Outgoing, 42).status == "sent" and s.get(Task, 9).status == "waiting_human"
+        assert s.get(Outgoing, 42).status == "sent" and s.get(Task, 9).status == "queued"      # (what waited in the queue still does)
         assert not s.query(DeliveryAttempt).count()
         records = s.query(ApplicationManifest).all()
         assert len(records) == 2 and all(m.items_json[0]["legacy"] and not m.items_json[0]["sha256"] for m in records)
@@ -188,3 +188,20 @@ def test_manual_retry_of_legacy_profile_binds_only_a_missing_revision(legacy):
     tasks.retry(9)
     with db.session() as s:
         assert s.get(Task, 9).payload["expected_revision"] == "previous"
+
+
+def test_what_an_earlier_upgrade_parked_goes_back_in_the_queue(legacy):
+    """An upgrade to an earlier build parked every queued task as "waiting for you", with no card and no reason. At
+    the next start they are queued again; a task that waits for something the applicant can answer stays."""
+    from autoapply import db, material_migration as migration
+    from autoapply.models import Task
+
+    db.init_db()
+    with db.session() as s:
+        s.get(Task, 9).status = "waiting_human"
+        s.add(Task(id=10, kind="apply", ref="job:16", status="waiting_human", payload={"job_id": 16, "waits_for": "draft:1"}))
+    db.set_setting(migration.GUARD, {**db.get_setting(migration.GUARD), "held_tasks": [9, 10]})
+    assert migration.release_held() == 1
+    with db.session() as s:
+        assert s.get(Task, 9).status == "queued" and s.get(Task, 10).status == "waiting_human"
+    assert "held_tasks" not in db.get_setting(migration.GUARD) and migration.release_held() == 0

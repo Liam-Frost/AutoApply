@@ -130,8 +130,13 @@ def test_optional_review_and_incomplete_page(tmp_path, monkeypatch):
     obj.answers[question["question"]] = "Skip attachment"
     assert json.loads(obj.inspect_pdf(*args))["decision"] == "Skip attachment"
     obj.answers[question["question"]] = "Upload redacted copy"
-    assert not json.loads(obj.inspect_pdf(*args))["ready"]
-    assert all(q["pdf"]["preview"] for q in obj.asked)
+    said = obj.inspect_pdf(*args)
+    chosen = json.loads(said[0]["text"].split("\nThe regions marked", 1)[0])
+    # the applicant chose the redacted copy: the uncertain regions are the agent's to judge - from a picture of each,
+    # as the source shows it - and nothing more is asked
+    assert chosen["ready"] and not obj.asked and any(hit["review"] for hit in chosen["regions"])
+    pictures = [b for b in said if b["type"] == "image"]
+    assert len(pictures) == sum(1 for hit in chosen["regions"] if hit["review"]) and pictures[0]["source"]["data"]
     transcript(path, blank=True)
     info = json.loads(obj.inspect_pdf(*args))
     assert info["unchecked_pages"] == [2] and not info["ready"]
@@ -188,17 +193,17 @@ def test_skip_during_region_review_revokes_previously_verified_copy(tmp_path, mo
     obj = desk(tmp_path)
     fields = ["student_id", "student_id"]
     args = (source.name, fields, True, True, True)
-    obj.inspect_pdf(*args)
-    for question in obj.asked:
-        assert "Skip attachment" in question["options"]
-        obj.answers[question["question"]] = "Redact region"
-    ready = json.loads(obj.inspect_pdf(*args))
+    ready = json.loads(obj.inspect_pdf(*args)[0]["text"].split("\nThe regions marked", 1)[0])
+    # (a region the program is not sure of is covered and noted, never a question to the applicant for each one)
+    assert ready["ready"] and not obj.asked and any(hit["review"] for hit in ready["regions"])
     obj.redact_pdf(source.name, ready["version"], fields, [hit["id"] for hit in ready["regions"]])
     files = {source.name: str(source)}
     copy, = pdf.restored(tmp_path, files)
     obj.check_attachment(copy)
+    unchosen = (source.name, fields, True, True, False)
+    obj.inspect_pdf(*unchosen)
     obj.answers[obj.asked[0]["question"]] = "Skip attachment"
-    skipped = json.loads(obj.inspect_pdf(*args))
+    skipped = json.loads(obj.inspect_pdf(*unchosen))
     assert skipped["decision"] == "Skip attachment" and not skipped["ready"]
     assert not pdf.restored(tmp_path, files)
     with pytest.raises(ValueError, match="no longer approved"):

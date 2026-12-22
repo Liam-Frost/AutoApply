@@ -96,6 +96,26 @@ def _hold_running(db, *, restoring=False) -> list[int]:
     return held
 
 
+def release_held() -> int:
+    """Put back in the queue what an upgrade to an earlier build of this version parked without a word: the queued
+    tasks it listed as ``held_tasks`` and that still wait with no card to answer. Returns how many went back."""
+    from . import db as store
+    from .models import Task
+
+    record = store.get_setting(GUARD)
+    held = (record or {}).get("held_tasks") if isinstance(record, dict) else None
+    if not held:
+        return 0
+    back = []
+    with store.session() as s:
+        for task in s.query(Task).filter(Task.id.in_([int(i) for i in held]), Task.status == "waiting_human"):
+            if not (task.payload or {}).get("waits_for"):
+                task.status, task.error = "queued", ""
+                back.append(task.id)
+    store.set_setting(GUARD, {**{k: v for k, v in record.items() if k != "held_tasks"}, "released_tasks": back})
+    return len(back)
+
+
 def _active(db, tables, states=LIVE):
     for table, clause in states:
         if table in tables and db.execute(f"SELECT 1 FROM {table} WHERE {clause} LIMIT 1").fetchone():
@@ -242,26 +262,126 @@ def verify_archive(staging: Path, *, relocating=False):
         saved.commit()
 
 
-def check_restore(candidate: Path):
-    """A snapshot cannot undo a delivery, a confirmed review or a withdrawn permission."""
-    if not config.DB_PATH.is_file():
+def _copy(live, saved, table, where, params) -> list:
+    """Rows of today's data written into the export whole, in the columns both have. Returns their ids."""
+    if table not in _tables(live) or table not in _tables(saved):
+        return []
+    there = {row[1] for row in saved.execute(f'PRAGMA table_info("{table}")')}
+    cols = [row[1] for row in live.execute(f'PRAGMA table_info("{table}")') if row[1] in there]
+    names = ",".join(f'"{c}"' for c in cols)
+    ids = []
+    for row in live.execute(f'SELECT {names} FROM "{table}" WHERE {where}', params).fetchall():
+        saved.execute(f'INSERT OR REPLACE INTO "{table}" ({names}) VALUES ({",".join("?" * len(cols))})', row)
+        ids.append(row[cols.index("id")])
+    return ids
+
+
+def _carry_file(key, candidate, *, replace=False) -> None:
+    """A stored file of today's data, copied to its place in the staged export (the export's folders replace today's)."""
+    source = Path(str(key or ""))
+    try:
+        inside = source.resolve().relative_to(config.DATA.resolve())
+    except (ValueError, OSError):
         return
-    with _read(config.DB_PATH) as live, _read(candidate) as saved:
+    target = Path(candidate).parent / inside
+    if source.is_file() and (replace or not target.exists()):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+
+
+def prepare_restore(candidate: Path) -> dict:
+    """Going back to an export is the applicant's own choice, and what is replaced is kept beside it (backup.restore):
+    it is not refused because the library was used since - a consent changed, a file added, an application approved.
+    The one thing a copy cannot take back is what already went out. So the copy is told of it before it becomes the
+    data: an application submitted since is submitted in it - also one the export does not hold yet, whose posting it
+    has and whose queued work would otherwise send it again - and a mail sent since is in it as it was sent, with the
+    record of what it carried (its text, its files, its attempt), not as the draft the export knew. A send whose
+    outcome is not known is kept as not known, for the same reason: it may be out. Returns what was carried over and how much of today's data the export does not hold, for the applicant
+    to read. (Every such difference used to refuse the restore with a bare code, so that an export was good only until
+    the library was next touched.)"""
+    told = {"sent_mail_kept": 0, "submitted_kept": 0, "newer_than_export": {}}
+    if not config.DB_PATH.is_file():
+        return told
+    with _read(config.DB_PATH) as live, closing(sqlite3.connect(candidate)) as saved:
+        saved.create_function("autoapply_writer_v1", 0, lambda: 1)
         tables, available = _tables(live), _tables(saved)
-        if _guard(live, tables) and not _guard(saved, available):
-            raise ValueError("older_writer")
-        _active(live, tables)
-        for table, selected in (
-            ("delivery_attempts", "1"), ("action_consents", "1"), ("manifest_reviews", "1"),
-            ("material_permissions", "1"), ("fact_revisions", "1"),
-            ("outgoing", "status='sent' OR message_id<>''"),
-            ("applications", "submitted_at IS NOT NULL OR status IN ('submitted','confirmed')"),
-        ):
-            if table not in tables:
-                continue
-            for record in live.execute(f"SELECT * FROM {table} WHERE {selected}"):
-                if table not in available or saved.execute(f"SELECT * FROM {table} WHERE id=?", (record[0],)).fetchone() != record:
-                    raise ValueError(f"restore_would_lose:{table}")
+        for table in ("delivery_attempts", "action_consents", "manifest_reviews", "material_permissions", "fact_revisions",
+                      "outgoing", "applications", "documents", "drafts"):
+            if table in tables:
+                here = live.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                there = saved.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] if table in available else 0
+                if here > there:
+                    told["newer_than_export"][table] = here - there
+        if "applications" in tables and "applications" in available:
+            for aid, job_id, status, submitted_at, evidence in live.execute(
+                    "SELECT id,job_id,status,submitted_at,evidence FROM applications "
+                    "WHERE submitted_at IS NOT NULL OR status IN ('submitted','confirmed','submit_unknown')").fetchall():
+                if not saved.execute("SELECT 1 FROM jobs WHERE id=?", (job_id,)).fetchone():
+                    continue      # (the export has no such posting: nothing in it can apply to it again)
+                old = saved.execute("SELECT id,status,submitted_at FROM applications WHERE job_id=?", (job_id,)).fetchone()
+                if old is None and not saved.execute("SELECT 1 FROM applications WHERE id=?", (aid,)).fetchone():
+                    _copy(live, saved, "applications", "id=?", (aid,))
+                elif old and old[2] is None and old[1] not in ("submitted", "confirmed") and old[1] != status:
+                    saved.execute("UPDATE applications SET status=?,submitted_at=?,evidence=? WHERE id=?", (status, submitted_at, evidence, old[0]))
+                else:
+                    continue
+                told["submitted_kept"] += 1
+        if "outgoing" in tables and "outgoing" in available:
+            out = "1=0"
+            if "delivery_attempts" in tables:      # (also a mail handed to the mailbox with no answer: it may be out)
+                out = "id IN (SELECT outgoing_id FROM delivery_attempts WHERE state IN ('sent','unknown','sending') AND outgoing_id IS NOT NULL)"
+            for oid, app_id, status, message_id in live.execute(
+                    f"SELECT id,application_id,status,message_id FROM outgoing WHERE status IN ('sent','sending','unknown') OR message_id<>'' OR {out}").fetchall():
+                old = saved.execute("SELECT application_id,status,message_id FROM outgoing WHERE id=?", (oid,)).fetchone()
+                attempts = [r[0] for r in live.execute("SELECT state FROM delivery_attempts WHERE outgoing_id=? ORDER BY id", (oid,))] if "delivery_attempts" in tables else []
+                known = [r[0] for r in saved.execute("SELECT state FROM delivery_attempts WHERE outgoing_id=? ORDER BY id", (oid,))] if "delivery_attempts" in available else []
+                if old and (old[1], old[2]) == (status, message_id) and attempts == known:
+                    continue
+                if (old and old[0] != app_id) or (app_id is not None and not saved.execute(
+                        "SELECT 1 FROM applications WHERE id=?", (app_id,)).fetchone()):
+                    continue      # (another application's row has this number in the export, or its application is not in it)
+                _copy(live, saved, "outgoing", "id=?", (oid,))
+                manifests = _copy(live, saved, "application_manifests", "outgoing_id=?", (oid,))
+                for mid in manifests:
+                    _copy(live, saved, "manifest_reviews", "manifest_id=?", (mid,))
+                    # the files the mail carried, as they were stored: the export's folders replace today's
+                    for (items,) in live.execute("SELECT items_json FROM application_manifests WHERE id=?", (mid,)):
+                        for item in json.loads(items or "[]"):
+                            # (and the stored versions it names, with what they may be used for: the next export
+                            # checks every manifest against them)
+                            for vid in [item.get("version_id"), *(item.get("source_version_ids") or [])]:
+                                if vid is not None and not saved.execute("SELECT 1 FROM material_versions WHERE id=?", (vid,)).fetchone():
+                                    _copy(live, saved, "material_versions", "id=?", (vid,))
+                                    _copy(live, saved, "material_permissions", "material_version_id=?", (vid,))
+                                    for key, document in live.execute("SELECT storage_key,document_id FROM material_versions WHERE id=?", (vid,)).fetchall():
+                                        _carry_file(key, candidate)
+                                        if document is None:
+                                            continue
+                                        # The file's document is carried as it is today, with its own file: the
+                                        # version just written is its newest, and a document is valid only when
+                                        # its newest version and its file agree (material_versions.valid).
+                                        newest = live.execute("SELECT MAX(revision) FROM material_versions WHERE document_id=?", (document,)).fetchone()[0]
+                                        _copy(live, saved, "material_versions", "document_id=? AND revision=?", (document, newest))
+                                        for (latest,) in live.execute("SELECT id FROM material_versions WHERE document_id=? AND revision=?", (document, newest)).fetchall():
+                                            _copy(live, saved, "material_permissions", "material_version_id=?", (latest,))
+                                        for (stored,) in live.execute("SELECT storage_key FROM material_versions WHERE document_id=? AND revision=?", (document, newest)).fetchall():
+                                            _carry_file(stored, candidate)
+                                        _copy(live, saved, "documents", "id=?", (document,))
+                                        for path, meta in live.execute("SELECT path,meta FROM documents WHERE id=?", (document,)).fetchall():
+                                            _carry_file(path, candidate, replace=True)
+                                            # (and what its record names beside it: a generated document's source project)
+                                            try:
+                                                named = json.loads(meta) if isinstance(meta, str) else (meta or {})
+                                            except ValueError:
+                                                named = {}
+                                            for value in (named.values() if isinstance(named, dict) else []):
+                                                if isinstance(value, str) and value:
+                                                    _carry_file(value, candidate, replace=True)
+                            _carry_file(item.get("storage_key"), candidate)
+                _copy(live, saved, "delivery_attempts", "outgoing_id=?", (oid,))
+                told["sent_mail_kept"] += 1
+        saved.commit()
+    return told
 
 
 def check_capacity(db):
@@ -312,11 +432,11 @@ def take_over(c, checkpoint):
                            "WHEN autoapply_writer_v1() IS NOT 1 BEGIN SELECT RAISE(ABORT,'incompatible_writer'); END")
     if checkpoint is None:
         return
-    queued = [row[0] for row in db.execute("SELECT id FROM tasks WHERE status='queued' AND kind IN "
-                                          "('apply','submit','send','deliver','draft','auto_apply','discover','tailor','cover_letter','profile_init')")]
-    if queued:
-        db.executemany("UPDATE tasks SET status='waiting_human' WHERE id=?", [(i,) for i in queued])
-    record = {**checkpoint, "writer": WRITER_VERSION, "held_tasks": queued, "interrupted_tasks": _hold_running(db),
+    # What waited in the queue goes on waiting in the queue: nothing of it has run, so nothing of it can have gone
+    # out twice, and an upgrade does not take the applicant's automation away. (It used to be parked as "waiting for
+    # you" with no card and nothing to press - release_held puts back what an earlier start parked.) Only work that
+    # was cut off in the middle of sending is held, with its reason.
+    record = {**checkpoint, "writer": WRITER_VERSION, "interrupted_tasks": _hold_running(db),
               "interrupted_mail": _interrupted_mail(db)}
     db.execute("INSERT INTO settings(key,value) VALUES (?,?)", (GUARD, json.dumps(record)))
 

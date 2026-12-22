@@ -25,17 +25,20 @@ def test_once_never_leaks_and_story_example_is_removed(app_env):
         aid = a.id
     snap = fact_review.snapshot()
     assert len(snap["items"]) == 2
-    with db.session() as s:
-        assert not fact_review.permitted(s, aid)
+    with db.session() as s:      # (nothing has to be granted first: what the applicant saved is the agent's to use)
+        assert len(fact_review.usable(s, aid)) == 2
     after = _review(snap, "once", aid)
     with db.session() as s:
-        assert len(fact_review.permitted(s, aid)) == 2 and not fact_review.permitted(s, aid + 1)
+        assert len(fact_review.usable(s, aid)) == 2 and len(fact_review.usable(s, aid + 1)) == 2
     with pytest.raises(HTTPException) as exc:
         _review(snap, "lock", rid="late")
     assert exc.value.status_code == 409
-    _review(after, "revoke", rid="withdraw")
+    excluded = _review(after, "exclude", rid="exclude")
+    with db.session() as s:      # (the one choice that takes an item out)
+        assert not fact_review.usable(s, aid)
+    _review(excluded, "revoke", rid="withdraw")
     with db.session() as s:
-        assert not fact_review.permitted(s, aid)
+        assert len(fact_review.usable(s, aid)) == 2
 
 
 def test_short_profile_with_todo_retained(app_env, monkeypatch):
@@ -97,9 +100,9 @@ def test_scoped_document_cannot_supply_projects_outside_the_authorised_channel(a
         material_versions.update(s, doc, {"channels": ["mail"], "directions": ["test"]})
     _review(fact_review.snapshot())
     with db.session() as s:
-        assert fact_review.permitted(s, requirements={"channel": "mail", "direction": "test"})
-        assert not fact_review.permitted(s, requirements={"channel": "web", "direction": "test"})
-        assert not fact_review.permitted(s, requirements={"channel": "mail", "direction": "other"})
+        assert fact_review.usable(s, requirements={"channel": "mail", "direction": "test"})
+        assert not fact_review.usable(s, requirements={"channel": "web", "direction": "test"})
+        assert not fact_review.usable(s, requirements={"channel": "mail", "direction": "other"})
 
 
 
