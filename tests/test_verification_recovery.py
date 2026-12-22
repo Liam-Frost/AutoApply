@@ -1111,3 +1111,17 @@ def test_transient_http_retry_starts_soon_and_backs_off(scenario, status):
         clock[0] += timedelta(seconds=seconds)
         assert state()["due"] == clock[0].isoformat()
         assert take(ctx)
+
+
+def test_a_receipt_on_another_host_is_tied_by_what_it_says(scenario):
+    """The employer's careers page hands over to the applicant-tracking site, and the receipt is there. Its words
+    name the posting: that is the tie. A receipt elsewhere that names another position still is not this one's."""
+    ctx, _ = scenario
+    with db.session() as s:
+        job = s.get(Application, ctx["app_id"]).job
+        job.title, jid = "Backend Developer Intern", job.id
+    receipt = dict(words="Thank you for applying", url="https://acme.wd1.myworkdayjobs.example/userHome",
+                   ties_to_posting="The page lists Backend Developer Intern as submitted today")
+    assert r.matches(receipt, receipt["url"], jid)
+    assert not r.matches({**receipt, "ties_to_posting": "The page lists Data Analyst as submitted"}, receipt["url"], jid)
+    assert not r.matches({**receipt, "url": "file:///C:/receipt.html"}, "file:///C:/receipt.html", jid)

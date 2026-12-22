@@ -34,12 +34,16 @@ def writer(s: Any) -> None:
 
 
 def request(s: Any, scope: str, seen: dict | None, payload: Any = None) -> RequestReceipt | None:
-    """The internal caller owns an object. Public transports must pass the caller's actual request, even if empty."""
+    """Has this very request been taken already (a button pressed twice, a retried call)? A caller that names its
+    request gets the first result again; one that names none is given a name of its own and done - it used to be
+    refused with "request_required", which broke every caller that had not been taught the field (chat, the phone
+    buttons)."""
     if seen is None:
         return None
     rid = str(seen.get("request_id") or "").strip()
     if not rid:
-        raise Conflict("request_required", 428)
+        import uuid
+        rid = seen["request_id"] = "unnamed-" + uuid.uuid4().hex
     if len(rid) > 160:
         raise Conflict("invalid_request", 400)
     signature = digest([seen, payload])
@@ -55,7 +59,7 @@ def request(s: Any, scope: str, seen: dict | None, payload: Any = None) -> Reque
 
 
 def remember_task(s: Any, scope: str, seen: dict | None, task_id: int) -> int:
-    if seen is not None:
+    if seen is not None and str(seen.get("request_id") or "").strip():
         s.flush()
         receipt = s.query(RequestReceipt).filter_by(scope=scope, request_id=str(seen["request_id"]).strip()).one()
         receipt.result_ref = str(task_id)
@@ -459,7 +463,7 @@ def _used_facts(s, app, channel, plan):
         return []
     req = {"channel": channel, "direction": material_plans._direction(s, app.job)}
     keys = plan.constraints_json.get("projects") if plan else None
-    return [p["ref"] for p in fact_review.permitted(s, app.id, req)
+    return [p["ref"] for p in fact_review.usable(s, app.id, req)
             if keys is None or p["kind"] == "history" or p["key"] in keys]
 
 

@@ -90,21 +90,17 @@ def _mail_facts(s: Any, app: Application) -> list[dict]:
     from . import fact_review, material_plans
 
     requirements = {"channel": "mail", "direction": material_plans._direction(s, app.job)}
-    return fact_review.permitted(s, app.id, requirements, readonly=True)
+    return fact_review.usable(s, app.id, requirements, readonly=True)
 
 
 def _reply_answers(s: Any, app: Application) -> str:
-    """A web answer is not permission to reuse its prose or question on another channel.
-    Only repeat exact evidence present both when the form was recorded and in today's mail grant."""
+    """What the applicant answered on this application's form is their material: the reply is written with it, as it
+    was before 2.2.1, so that an employer who asks again for what the form already asked is answered and the
+    applicant is not asked a second time. (It was given only where a per-item grant, an approved draft and a line
+    identical to a saved bullet all met - in practice never.) What they marked as not to be shown is left out."""
     draft = app.drafts[-1] if app.drafts else None
-    manifest = review.latest(s, draft) if draft and draft.review_status == "approved" else None
-    inputs = s.get(MaterialInput, manifest.input_id) if manifest and manifest.input_id else None
-    if not inputs or not inputs.fact_refs_json or review.conflicts(s, manifest):
-        return ""
-    values = {a["value"] for a in manifest.body_json.get("answers", [])
-              if isinstance(a.get("value"), str) and not a.get("sensitive") and not a.get("dropped")}
-    return "\n".join("- " + line for item in _mail_facts(s, app) if item["ref"] in inputs.fact_refs_json
-                     for line in item["bullets"] if line and line in values)[:6000]
+    return "\n".join(f"- {a.get('label')}: {a.get('value')}" for a in ((draft.answers or []) if draft else [])
+                     if a.get("value") not in ("", None, []) and not a.get("sensitive") and not a.get("dropped"))[:6000]
 
 
 def _reply_version(s: Any, todo: Todo, app: Application) -> str:
@@ -268,8 +264,9 @@ def _authorized(s: Any, o: Outgoing, m: Any, by: str) -> None:
         app = s.get(Application, o.application_id) if o.application_id else None
         if not app:
             raise review.Conflict("application_closed")
-        choice = work.policy(app.job.company)
-        if choice == "hand_over":
+        # "I send these myself" is about what goes out by itself: the applicant's own press on Send is that sending.
+        # (It was refused too, and the card that asked them to send the mail could not send it.)
+        if by == "auto" and work.policy(app.job.company) == "hand_over":
             raise review.Conflict("manual_only")
         if app.drafts:
             d = app.drafts[-1]

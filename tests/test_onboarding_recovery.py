@@ -113,27 +113,41 @@ def test_corrupt_backup_does_not_touch_current_library(app_env):
     assert path.read_bytes() == b"stable"
 
 
-@pytest.mark.parametrize("operation", ["revoke", "sent", "unknown"])
-def test_older_export_never_overwrites_delivery_or_revocation(app_env, operation):
+def test_an_export_restores_over_a_library_that_was_used_since_and_keeps_what_went_out(app_env):
+    """Going back to an export is the applicant's choice; what is replaced is kept beside it. A consent changed, a
+    file stopped, an attempt recorded since the export does not refuse it. What went out since is carried into the
+    restored data: the mail the export holds as a draft is sent, the application it holds as open is submitted."""
     from autoapply import backup, db, material_versions
-    from autoapply.models import DeliveryAttempt, Document
+    from autoapply.models import Application, DeliveryAttempt, Document, Job, Outgoing, now
 
     did, vid, _ = _source()
+    with db.session() as s:
+        job = Job(source="manual", source_id="restore", title="Position", company="Acme", apply_url="mailto:jobs@acme.example", channel="email")
+        s.add(job)
+        s.flush()
+        app = Application(job_id=job.id, status="needs_human")
+        s.add(app)
+        s.flush()
+        mail = Outgoing(application_id=app.id, to="jobs@acme.example", subject="Position", body="Dear team", status="draft")
+        s.add(mail)
+        s.flush()
+        aid, oid = app.id, mail.id
     exported = backup.export()
     with db.session() as s:
-        if operation == "revoke":
-            material_versions.update(s, s.get(Document, did), {"state": "revoked"})
-        else:
-            s.add(DeliveryAttempt(operation_key="mail:1", manifest_id=12, channel="mail", attempt=1, state=operation))
+        material_versions.update(s, s.get(Document, did), {"state": "revoked"})
+        s.add(DeliveryAttempt(operation_key="mail:1", manifest_id=12, channel="mail", attempt=1, state="sent"))
+        mail, app = s.get(Outgoing, oid), s.get(Application, aid)
+        mail.status, mail.message_id, mail.sent_at = "sent", "m-1", now()
+        app.status, app.submitted_at = "submitted", now()
     db.reset_engine()
-    with pytest.raises(ValueError, match="restore_would_lose|verify_before_takeover"):
-        backup.restore(exported["path"])
+    told = backup.restore(exported["path"])
+    assert told["sent_mail_kept"] == 1 and told["submitted_kept"] == 1 and told["newer_than_export"] == {"delivery_attempts": 1, "material_permissions": 1}
+    assert told["previous_kept_at"]
     db.init_db()
     with db.session() as s:
-        if operation == "revoke":
-            assert not material_versions.permitted(s, vid)
-        else:
-            assert [a.state for a in s.query(DeliveryAttempt)] == [operation]
+        assert (s.get(Outgoing, oid).status, s.get(Outgoing, oid).message_id) == ("sent", "m-1")
+        assert s.get(Application, aid).status == "submitted" and s.get(Application, aid).submitted_at
+        assert material_versions.permitted(s, vid) and not s.query(DeliveryAttempt).count()      # (the export's own state)
 
 
 def test_only_compatible_release_may_restart_and_unregistered_legacy_dml_is_rejected(app_env):

@@ -96,6 +96,26 @@ def _hold_running(db, *, restoring=False) -> list[int]:
     return held
 
 
+def release_held() -> int:
+    """Put back in the queue what an upgrade to an earlier build of this version parked without a word: the queued
+    tasks it listed as ``held_tasks`` and that still wait with no card to answer. Returns how many went back."""
+    from . import db as store
+    from .models import Task
+
+    record = store.get_setting(GUARD)
+    held = (record or {}).get("held_tasks") if isinstance(record, dict) else None
+    if not held:
+        return 0
+    back = []
+    with store.session() as s:
+        for task in s.query(Task).filter(Task.id.in_([int(i) for i in held]), Task.status == "waiting_human"):
+            if not (task.payload or {}).get("waits_for"):
+                task.status, task.error = "queued", ""
+                back.append(task.id)
+    store.set_setting(GUARD, {**{k: v for k, v in record.items() if k != "held_tasks"}, "released_tasks": back})
+    return len(back)
+
+
 def _active(db, tables, states=LIVE):
     for table, clause in states:
         if table in tables and db.execute(f"SELECT 1 FROM {table} WHERE {clause} LIMIT 1").fetchone():
@@ -242,26 +262,45 @@ def verify_archive(staging: Path, *, relocating=False):
         saved.commit()
 
 
-def check_restore(candidate: Path):
-    """A snapshot cannot undo a delivery, a confirmed review or a withdrawn permission."""
+def prepare_restore(candidate: Path) -> dict:
+    """Going back to an export is the applicant's own choice, and what is replaced is kept beside it (backup.restore):
+    it is not refused because the library was used since - a consent changed, a file added, an application approved.
+    The one thing a copy cannot take back is what already went out. So the copy is told of it before it becomes the
+    data: a mail it still holds as unsent that has been sent, an application it still holds as open that has been
+    submitted. Returns what was carried over and how much of today's data the export does not hold, for the applicant
+    to read. (Every such difference used to refuse the restore with a bare code, so that an export was good only until
+    the library was next touched.)"""
+    told = {"sent_mail_kept": 0, "submitted_kept": 0, "newer_than_export": {}}
     if not config.DB_PATH.is_file():
-        return
-    with _read(config.DB_PATH) as live, _read(candidate) as saved:
+        return told
+    with _read(config.DB_PATH) as live, closing(sqlite3.connect(candidate)) as saved:
+        saved.create_function("autoapply_writer_v1", 0, lambda: 1)
         tables, available = _tables(live), _tables(saved)
-        if _guard(live, tables) and not _guard(saved, available):
-            raise ValueError("older_writer")
-        _active(live, tables)
-        for table, selected in (
-            ("delivery_attempts", "1"), ("action_consents", "1"), ("manifest_reviews", "1"),
-            ("material_permissions", "1"), ("fact_revisions", "1"),
-            ("outgoing", "status='sent' OR message_id<>''"),
-            ("applications", "submitted_at IS NOT NULL OR status IN ('submitted','confirmed')"),
-        ):
-            if table not in tables:
-                continue
-            for record in live.execute(f"SELECT * FROM {table} WHERE {selected}"):
-                if table not in available or saved.execute(f"SELECT * FROM {table} WHERE id=?", (record[0],)).fetchone() != record:
-                    raise ValueError(f"restore_would_lose:{table}")
+        for table in ("delivery_attempts", "action_consents", "manifest_reviews", "material_permissions", "fact_revisions",
+                      "outgoing", "applications", "documents", "drafts"):
+            if table in tables:
+                here = live.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                there = saved.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] if table in available else 0
+                if here > there:
+                    told["newer_than_export"][table] = here - there
+        if "outgoing" in tables and "outgoing" in available:
+            for oid, status, message_id, thread_id, sent_from, sent_by, sent_at in live.execute(
+                    "SELECT id,status,message_id,thread_id,sent_from,sent_by,sent_at FROM outgoing WHERE status='sent' OR message_id<>''"):
+                old = saved.execute("SELECT status,message_id FROM outgoing WHERE id=?", (oid,)).fetchone()
+                if old and (old[0], old[1]) != (status, message_id):
+                    saved.execute("UPDATE outgoing SET status=?,message_id=?,thread_id=?,sent_from=?,sent_by=?,sent_at=? WHERE id=?",
+                                  (status, message_id, thread_id, sent_from, sent_by, sent_at, oid))
+                    told["sent_mail_kept"] += 1
+        if "applications" in tables and "applications" in available:
+            for aid, job_id, status, submitted_at, evidence in live.execute(
+                    "SELECT id,job_id,status,submitted_at,evidence FROM applications "
+                    "WHERE submitted_at IS NOT NULL OR status IN ('submitted','confirmed')"):
+                old = saved.execute("SELECT status,submitted_at FROM applications WHERE id=? AND job_id=?", (aid, job_id)).fetchone()
+                if old and old[1] is None and old[0] not in ("submitted", "confirmed"):
+                    saved.execute("UPDATE applications SET status=?,submitted_at=?,evidence=? WHERE id=?", (status, submitted_at, evidence, aid))
+                    told["submitted_kept"] += 1
+        saved.commit()
+    return told
 
 
 def check_capacity(db):
@@ -312,11 +351,11 @@ def take_over(c, checkpoint):
                            "WHEN autoapply_writer_v1() IS NOT 1 BEGIN SELECT RAISE(ABORT,'incompatible_writer'); END")
     if checkpoint is None:
         return
-    queued = [row[0] for row in db.execute("SELECT id FROM tasks WHERE status='queued' AND kind IN "
-                                          "('apply','submit','send','deliver','draft','auto_apply','discover','tailor','cover_letter','profile_init')")]
-    if queued:
-        db.executemany("UPDATE tasks SET status='waiting_human' WHERE id=?", [(i,) for i in queued])
-    record = {**checkpoint, "writer": WRITER_VERSION, "held_tasks": queued, "interrupted_tasks": _hold_running(db),
+    # What waited in the queue goes on waiting in the queue: nothing of it has run, so nothing of it can have gone
+    # out twice, and an upgrade does not take the applicant's automation away. (It used to be parked as "waiting for
+    # you" with no card and nothing to press - release_held puts back what an earlier start parked.) Only work that
+    # was cut off in the middle of sending is held, with its reason.
+    record = {**checkpoint, "writer": WRITER_VERSION, "interrupted_tasks": _hold_running(db),
               "interrupted_mail": _interrupted_mail(db)}
     db.execute("INSERT INTO settings(key,value) VALUES (?,?)", (GUARD, json.dumps(record)))
 

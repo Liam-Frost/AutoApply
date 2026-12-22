@@ -174,7 +174,10 @@ def test_the_agent_hands_an_applications_mail_over_and_the_applicants_setting_de
     with db.session() as s:
         assert s.get(Application, app_id).status == "needs_human"
     oid = outbox.of_application(app_id)[0]["id"]
+    with db.session() as s:      # (an employer whose applications they send themselves: their own press is that sending)
+        db.set_setting("policy.manual_companies", [s.get(Application, app_id).job.company])
     outbox.send(oid)                                             # the applicant presses send
+    db.set_setting("policy.manual_companies", [])
     with db.session() as s:
         assert s.get(Application, app_id).status == "submitted" and len(mailbox) == 1
     db.set_setting("mail.send", "auto")

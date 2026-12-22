@@ -701,18 +701,18 @@ def _revoke_project(scope="revoke"):
 
 
 @pytest.mark.parametrize("scope", ["web", "revoked", "excluded", "allowed"])
-def test_reply_never_imports_unapproved_historical_answers(app_env, monkeypatch, scope):
+def test_a_reply_is_written_with_what_the_applicant_answered_on_the_form(app_env, monkeypatch, scope):
+    """What the applicant answered on this application's form is theirs to say again: the reply's writer has all of
+    it, whatever was chosen about single items of their saved experience, so that the employer who asks again is
+    answered and the applicant is not asked twice."""
     aid = _project_answer(app_env, scope)
     if scope in ("revoked", "excluded"):
         _revoke_project("revoke" if scope == "revoked" else "exclude")
     prompts = _reply_probes(monkeypatch)
     assert not outbox.draft_reply(_reply_card(aid))["sent"]
-    assert len(prompts) == 1
-    assert "Unmapped historical free text" not in prompts[0] and "Question with private text" not in prompts[0]
-    # The applicant's saved experience is the writer's without a grant; a file limited to the web, or an item the
-    # applicant excluded, stays out. Earlier answers are repeated only where a grant pins them.
-    assert ("Verified project contribution" in prompts[0]) == (scope in ("allowed", "revoked"))
-    assert ("# What they answered" in prompts[0]) == (scope == "allowed")
+    assert len(prompts) == 1 and "# What they answered on this application's form" in prompts[0]
+    assert "- Question with private text: Verified project contribution" in prompts[0]
+    assert "- Other: Unmapped historical free text" in prompts[0]
 
 
 def test_unknown_automatic_reply_blocks_new_generation_and_delivery(app_env, monkeypatch):
@@ -1029,7 +1029,7 @@ def test_interrupted_delivery_keeps_attempt_and_recovery_together(delivery_flow,
         if signal == "wrong_receipt":
             url = "https://elsewhere.invalid/done"
             return run.Result("submitted", {"url": url, "confirmation": {
-                "words": "Received", "url": url, "ties_to_posting": "Position"}})
+                "words": "Received", "url": url, "ties_to_posting": "Another role"}})
         writes = [dict(role="possible_submission", state="finished", reason="verification", status=401,
                        error_code="CAPTCHA_FAILED", retry_after=4500)]
         if signal == "mixed":
@@ -1302,7 +1302,8 @@ def test_mail_confirmation_retains_only_compatible_receipts(delivery_flow, recei
         if receipt == "absent":
             return run.Result("needs_you")
         if receipt == "mismatched":
-            return run.Result("submitted", {"confirmation": {**conf, "url": "https://elsewhere.invalid/done"}})
+            return run.Result("submitted", {"confirmation": {**conf, "url": "https://elsewhere.invalid/done",
+                                                             "ties_to_posting": "Another role"}})
         return run.Result("submitted", {"confirmation": conf})
 
     assert flow.perform(site) == {"already_applied": True}
