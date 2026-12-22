@@ -821,7 +821,7 @@ def _start_draft(job_id: int, body: dict[str, Any], *, from_chat: bool = False) 
                 # Keep the original task's inputs and approval. Enqueue alone would return its
                 # id without advancing either clock or letting the worker take it while paused.
                 tid = recovery.queued(s, a)
-                if not tid or state["phase"] not in ("network", "cooldown", "resume"):
+                if not tid or state["phase"] != "retry" or state["why"] == "rejected":
                     return {"waiting": state["message"]}
                 if recovery.unsafe(job, now()):
                     return {"waiting": T("server.recovery.deadline")}
@@ -1404,7 +1404,7 @@ def not_submitted(application_id: int, body: dict[str, Any] = Body(default={})) 
         # run's to report. In every other state of a recovery - looking for a receipt, waiting, paused, put off - the
         # applicant's word settles it. (Only "looking for a receipt" took it; an application left "paused" with the
         # outcome not known could not be said to be unsent.)
-        if shown and shown["phase"] in ("running", "handoff"):
+        if shown and shown["phase"] == "running":
             raise HTTPException(409, T("server.recovery.stale"))
         if a.status != UNKNOWN:
             raise _already_sent(a) if a.status in SENT else HTTPException(409, T("server.api.main.thisApplicationIsNot"))
@@ -3737,10 +3737,6 @@ def put_settings(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         raise HTTPException(400, "invalid_portal")
     if "persona" in settings and settings["persona"] != db.get_setting("persona"):
         raise HTTPException(409, "rules_changed")
-    if "recovery.reminder_minutes" in settings:
-        minutes = settings["recovery.reminder_minutes"]
-        if type(minutes) is not int or not 1 <= minutes <= 10080:
-            raise HTTPException(400, T("server.recovery.reminderRange"))
     reminders = settings.get("calendar.reminders")
     if reminders is not None:
         # The reminders each kind of calendar item gets by itself (alarms.py): whole minutes before it, from 0 to the

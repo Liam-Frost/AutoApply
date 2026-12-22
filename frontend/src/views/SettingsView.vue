@@ -170,10 +170,6 @@ async function save() {
   try {
     // (ui.run: what the server refused stays on the page, next to the button, until it is saved again)
     const done = await runAction(async () => {
-      if (keys.includes('recovery.reminder_minutes')) {
-        const delay = s.value['recovery.reminder_minutes']
-        if (!Number.isInteger(delay) || delay < 1 || delay > 10080) throw new Error(T('settings.reminders.invalidRecovery'))
-      }
       const st = {}
       for (const k of keys) st[k] = clone(s.value[k])       // Keep edits made during the request dirty.
       if (keys.some(k => k.startsWith('cover_letter.'))) {
@@ -442,12 +438,6 @@ onMounted(() => { load(); loadDiscord() })
             <label for="f-keep">{{ $t('settings.page.whenARecordWaits') }}<HelpPop :text="$t('settings.page.whenARecordIs')" /></label>
             <div class="set-val"><input id="f-keep" v-model.number="s['agent.keep_window_minutes']" class="w-num" type="number" min="0" max="120" /><span class="unit">{{ $t('settings.page.minutesAtMost2') }}</span>
               <input v-model.number="s['agent.keep_window_most']" class="w-num" type="number" min="1" max="6" :aria-label="$t('settings.page.atMostHowMany')" /><span class="unit">{{ $t('settings.page.items') }}</span></div>
-            <label for="recovery-minutes">{{ $t('settings.reminders.recovery') }}</label>
-            <div class="set-val">
-              <input id="recovery-minutes" v-model.number="s['recovery.reminder_minutes']" type="number" class="w-num" min="1" max="10080" step="1" required aria-describedby="recovery-delay-help" />
-              <span class="unit">{{ $t('settings.page.minutes') }}</span>
-              <span id="recovery-delay-help" class="hint">{{ $t('settings.reminders.recoveryHelp') }}</span>
-            </div>
             <label for="f-show-window">{{ $t('settings.page.theBrowserWindowWhile') }}<HelpPop :text="$t('settings.page.whenOnTheBrowser')" /></label>
             <div class="set-val"><label><input id="f-show-window" v-model="s['agent.show_window']" type="checkbox" /> {{ $t('settings.page.showItOnScreen') }}</label></div>
           </div>

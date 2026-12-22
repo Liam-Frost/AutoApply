@@ -1089,8 +1089,6 @@
  "server.recovery.paused": "Application verification recovery status or action.",
  "server.recovery.ready": "Application verification recovery status or action.",
  "server.recovery.rejected": "Application verification recovery status or action.",
- "server.recovery.reminder": "Application verification recovery status or action.",
- "server.recovery.reminderRange": "Settings validation error for the delay chosen for a manual reminder.",
  "server.recovery.restricted": "The employer site temporarily restricted access before submission.",
  "server.recovery.resume": "Application verification recovery status or action.",
  "server.recovery.running": "Application verification recovery status or action.",

@@ -545,7 +545,7 @@ def test_an_explicit_retry_resumes_the_same_record_from_a_card_or_chat(tg, phase
     with db.session() as s:
         task = s.query(Task).filter_by(kind="apply", status="queued").one()
         row = s.get(VerificationRecovery, aid)
-        assert row.phase == "resume" and task.payload["_recovery"] == row.generation
+        assert recovery.why_of(row) == "resume" and row.phase == "retry" and task.payload["_recovery"] == row.generation
         assert task.payload["approved_draft"] == did and task.payload["_by_hand"]
         assert s.get(Todo, tid).status != "open"
     assert tasks._claim("forms", only_by_hand=True).id == task.id

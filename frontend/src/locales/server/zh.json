@@ -1089,8 +1089,6 @@
  "server.recovery.paused": "恢复已暂停。",
  "server.recovery.ready": "请核对结果，再决定是否重试。",
  "server.recovery.rejected": "站方拒绝验证，稍后会查回执并提醒你。",
- "server.recovery.reminder": "已安排提醒，不会自动投递。",
- "server.recovery.reminderRange": "验证提醒间隔须为 1 到 10080 之间的整数分钟。",
  "server.recovery.restricted": "招聘网站暂时限制访问，稍后会自动重试。",
  "server.recovery.resume": "已排队恢复。",
  "server.recovery.running": "正在恢复申请。",

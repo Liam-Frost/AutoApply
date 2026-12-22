@@ -1089,8 +1089,6 @@
  "server.recovery.paused": "Recovery paused.",
  "server.recovery.ready": "Check the outcome before choosing to try again.",
  "server.recovery.rejected": "The site rejected verification. We will check for a receipt and remind you.",
- "server.recovery.reminder": "Reminder scheduled. No automatic submission.",
- "server.recovery.reminderRange": "Enter a whole number of minutes from 1 to 10080 for the verification reminder.",
  "server.recovery.restricted": "The hiring site temporarily restricted access. We’ll try again later.",
  "server.recovery.resume": "Queued to resume.",
  "server.recovery.running": "Resuming application.",

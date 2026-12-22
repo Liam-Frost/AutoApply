@@ -1089,8 +1089,6 @@
  "server.recovery.paused": "Reprise suspendue.",
  "server.recovery.ready": "Vérifiez le résultat avant de réessayer.",
  "server.recovery.rejected": "Vérification refusée. Nous chercherons un reçu et vous préviendrons.",
- "server.recovery.reminder": "Rappel prévu. Aucun envoi automatique.",
- "server.recovery.reminderRange": "Saisissez un nombre entier de minutes entre 1 et 10080 pour le rappel de vérification.",
  "server.recovery.restricted": "Le site de recrutement limite temporairement l’accès. Une nouvelle tentative est prévue.",
  "server.recovery.resume": "Reprise en attente.",
  "server.recovery.running": "Reprise en cours.",

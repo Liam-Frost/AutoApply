@@ -57,7 +57,7 @@ def test_network_retries_survive_restart(scenario):
         clock[0] = due
         assert take(ctx)
     r.remember("network")
-    assert state()["phase"] == "network"
+    assert state()["why"] == "network"
     assert state()["due"] == (clock[0] + timedelta(hours=1)).isoformat()
 
 
@@ -84,7 +84,7 @@ def test_disabled_driver_never_falls_back(scenario):
     clock[0] += timedelta(hours=1)
     db.set_setting("browser.nodriver_enabled", False)
     assert not take(ctx)
-    assert state()["phase"] == "unavailable"
+    assert state()["why"] == "unavailable"
     with db.session() as s:
         other = Application(job=Job(source="manual", source_id="other"))
         s.add(other)
@@ -118,7 +118,7 @@ def test_deadline(scenario):
         job = s.get(Application, ctx["app_id"]).job
         assert r.unsafe(job, clock[0] + timedelta(minutes=20))
         assert not r.unsafe(job, clock[0] + timedelta(minutes=19))
-    assert state()["phase"] == "deadline"
+    assert state()["why"] == "deadline"
     assert state()["due"] is None
 
 
@@ -160,7 +160,7 @@ def test_complete_rejection_is_tried_again_after_the_cool_down(scenario):
     assert not take(ctx)
     clock[0] += timedelta(minutes=15)
     assert not take(ctx)              # (the cool-down is over: the recovery schedules the next try at once)
-    assert state()["phase"] == "resume"
+    assert state()["why"] == "resume" and state()["phase"] == "retry"
     with db.session() as s:
         assert not s.get(Draft, ctx["snapshot"]["draft"]).schema["submission_authorization"]["pressed"]
         assert s.query(Task).filter_by(kind="mail", ref=f"confirm:{ctx['app_id']}").count() == 1
@@ -172,7 +172,7 @@ def test_complete_rejection_is_tried_again_after_the_cool_down(scenario):
     with pytest.raises(ValueError):
         approval.reserve(token, {})
     tasks.recover()
-    assert state()["phase"] == "unknown"
+    assert state()["why"] == "unknown"
 
 
 def test_complete_rejection_with_a_later_press_is_looked_into_first(scenario):
@@ -188,7 +188,7 @@ def test_complete_rejection_with_a_later_press_is_looked_into_first(scenario):
         f.write('{"at": "2030-01-01T00:10:00", "kind": "sending"}\n')
     clock[0] += timedelta(hours=2)
     assert not take(ctx)
-    assert state()["phase"] == "ready"
+    assert state()["why"] == "ready"
 
 
 def test_receipt_cancels_pending_once(scenario):
@@ -206,8 +206,7 @@ def test_retry_header():
     assert not r.retry_seconds({"retry-after": "bad"})
 
 
-@pytest.mark.parametrize("with_reminder", [False, True])
-def test_the_applicants_own_edit_keeps_the_approval_and_the_retry_time(scenario, with_reminder):
+def test_the_applicants_own_edit_keeps_the_approval_and_the_retry_time(scenario):
     """Their edit is their word on the record: the approval stays, and the recovery goes on with the edited version
     at the time it had (it used to need a fresh approval)."""
     from autoapply import drafts
@@ -225,14 +224,12 @@ def test_the_applicants_own_edit_keeps_the_approval_and_the_retry_time(scenario,
     due = state()["due"]
     assert r.action(ctx["app_id"], state()["generation"], "pause")
     stale = state()["generation"]
-    if with_reminder:
-        assert r.action(ctx["app_id"], state()["generation"], "remind")
     drafts.edit_answer(did, "q1", "May")
     assert state()["approved"]
     assert not r.action(ctx["app_id"], stale, "continue")
     with pytest.raises(drafts.AlreadyApproved):
         drafts.approve(did)
-    assert state()["phase"] == "resume" and state()["due"] == due
+    assert state()["why"] == "resume" and state()["due"] == due
     assert state()["next_backend"] == "nodriver"
     with db.session() as s:
         task = s.query(Task).filter_by(kind="apply", status="queued").one()
@@ -595,7 +592,7 @@ def test_rejected_history_survives_fresh_context(scenario):
     assert r.finish()["status"] == "rejected"
     clock[0] += timedelta(hours=2)
     assert not take(ctx)
-    assert state()["phase"] == "resume"      # (tried again by itself after the cool-down)
+    assert state()["why"] == "resume"      # (tried again by itself after the cool-down)
     db.reset_engine()
     fresh = dict(app_id=ctx["app_id"])
     token = r.current.set(fresh)
@@ -635,7 +632,7 @@ def test_wrong_posting_cannot_settle(scenario):
     result = run.Result(outcome="submitted", record={"confirmation": dict(
         words="Received", url="https://example.invalid/jobs/other", ties_to_posting="different position")})
     work.settle(ctx["app_id"], jid, "", "", "send", result, work.folder_of(ctx["app_id"]))
-    assert state()["phase"] == "unknown"
+    assert state()["why"] == "unknown"
 
 
 def test_a_receipt_naming_the_number_as_the_site_writes_it_settles(scenario):
@@ -678,7 +675,7 @@ def test_native_exposure_after_click(scenario, monkeypatch):
                            wait_for_timeout=lambda ms: None)
     assert verification.handoff(page, Writer().write, pressed=True) == "check_result"
     assert r.finish()["status"] == "unknown"
-    assert state()["phase"] == "unknown"
+    assert state()["why"] == "unknown"
 
 
 def test_card_and_detail_share_recovery(scenario):
@@ -694,7 +691,7 @@ def test_card_and_detail_share_recovery(scenario):
     with pytest.raises(HTTPException) as conflict:
         recovery_action(ctx["app_id"], payload)
     assert conflict.value.status_code == 409
-    assert state()["phase"] == "paused"
+    assert state()["why"] == "paused"
 
 
 def test_success_clears_cards(scenario):
@@ -833,7 +830,7 @@ def test_a_recovery_run_that_fails_on_its_way_is_tried_again(scenario, monkeypat
     monkeypatch.setattr(work, "_work", fails)
     with pytest.raises(RuntimeError):
         work.work(jid, task_id=tid)
-    assert state()["phase"] == "network"
+    assert state()["why"] == "network"
     with db.session() as s:
         again = s.query(Task).filter_by(kind="apply", status="queued").one()
         assert again.id != tid and again.payload["_recovery"] == state()["generation"] and again.due_at is not None
@@ -851,7 +848,7 @@ def test_a_receipt_naming_a_longer_number_does_not_settle(scenario):
         words="Application Received", url="https://example.invalid/home/completed",
         ties_to_posting="The list shows Job Req R-00001234567 with status Application Received")})
     work.settle(ctx["app_id"], jid, "", "", "send", result, work.folder_of(ctx["app_id"]))
-    assert state()["phase"] == "unknown"
+    assert state()["why"] == "unknown"
 
 def isolated_verification_page(test):
     # UI tests keep a Playwright loop on the main thread. Preserve the recovery context in the worker.
@@ -975,7 +972,7 @@ def test_scheduled_outage_respects_retry_after_and_explicit_pause(scenario):
     assert not take(ctx)
     assert r.action(ctx["app_id"], state()["generation"], "pause")
     clock[0] += timedelta(hours=3)
-    assert state()["phase"] == "paused"
+    assert state()["why"] == "paused"
     assert state()["due"] is None
 
 
@@ -1125,3 +1122,17 @@ def test_a_receipt_on_another_host_is_tied_by_what_it_says(scenario):
     assert r.matches(receipt, receipt["url"], jid)
     assert not r.matches({**receipt, "ties_to_posting": "The page lists Data Analyst as submitted"}, receipt["url"], jid)
     assert not r.matches({**receipt, "url": "file:///C:/receipt.html"}, "file:///C:/receipt.html", jid)
+
+
+def test_a_reminder_of_before_is_never_taken_for_a_retry(scenario):
+    """A "remind me later" written by an earlier build asked for a reminder, not for the application to be sent: its
+    timed task takes nothing up, and the application waits for the applicant as it did."""
+    ctx, clock = scenario
+    with db.session() as s:
+        a = s.get(Application, ctx["app_id"])
+        row = r.Recovery(application_id=a.id, generation=3, phase="reminder",
+                         state={"previous": "blocked", "due": clock[0].isoformat(), "snapshot": r.signature(a)})
+        s.add_all([row, Task(kind="apply", ref=f"job:{a.job_id}", payload={"job_id": a.job_id, "_recovery": 3}, due_at=clock[0])])
+    clock[0] += timedelta(hours=1)
+    assert not take(ctx)
+    assert (state()["phase"], state()["why"]) == ("needs_you", "blocked")
