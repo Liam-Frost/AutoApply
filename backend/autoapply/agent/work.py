@@ -158,7 +158,8 @@ def policy_from_before() -> str | None:
 
 
 def mode_for(app_status: str, draft: Draft | None, company: str = "") -> str:
-    if app_status == UNKNOWN or (draft and ((draft.schema or {}).get("submission_authorization") or {}).get("pressed")):
+    from . import approval
+    if app_status == UNKNOWN or (draft is not None and approval.pressed(draft)):
         return "verify"
     if draft is not None and draft.review_status == "approved":
         # their approval is of the record; who presses the last button stays as they set it
@@ -276,20 +277,14 @@ def _told_not_sent(result: run.Result) -> bool:
 
 
 def _press_closed(app_id: int, attempt_id: int, why: str) -> None:
-    """Close a web attempt whose press is accounted for; the approval it was marked for stands for the next try."""
+    """Close a web attempt whose press is accounted for: the approval stands for the next try."""
     from .. import delivery_review
-    from . import approval
 
     with db.session() as s:
         delivery_review.writer(s)
-        app = s.get(Application, app_id)
         attempt = s.get(delivery_review.DeliveryAttempt, attempt_id)
         if attempt is not None and attempt.state in ("sending", "unknown"):
             delivery_review.finish(s, attempt_id, "not_sent", why)
-        latest = app.drafts[-1] if app.drafts else None
-        permit = ((latest.schema or {}).get("submission_authorization") or {}) if latest is not None else {}
-        if permit.get("pressed") and not approval.rearm(latest):
-            latest.schema = {**latest.schema, "submission_authorization": {**permit, "pressed": False}}
 
 
 def _press_unanswered(app_id: int, job_id: int, title: str, attempt_id: int | None, folder: Path, rec: dict,
@@ -323,11 +318,7 @@ def _press_unanswered(app_id: int, job_id: int, title: str, attempt_id: int | No
         if attempt_id:
             delivery_review.finish(s, attempt_id, "not_sent", "no_answer")
         latest = app.drafts[-1] if app.drafts else None
-        if latest is not None and ((latest.schema or {}).get("submission_authorization") or {}).get("pressed"):
-            # the approval stands for the next try: the press it was marked for did not go through
-            permit = latest.schema["submission_authorization"]
-            if not approval.rearm(latest):
-                latest.schema = {**latest.schema, "submission_authorization": {**permit, "pressed": False}}
+        # (the attempt is closed as not sent: the approval stands for the next try)
         # (a one-off run is tried once: it ends here, and the approval stays for when the applicant starts it again)
         lifecycle.move(app, "failed" if single else "approved" if latest is not None and latest.review_status == "approved" else "draft_ready",
                        source="run", not_sent=True, note=T("server.agent.work.thePressGotNo"))
@@ -1513,18 +1504,18 @@ def _verified(app_id: int, job_id: int, title: str, result: run.Result, *, began
         with db.session() as s:
             delivery_review.writer(s)
             app = s.get(Application, app_id)
-            latest = app.drafts[-1] if app.drafts else None
-            permit = ((latest.schema or {}).get("submission_authorization") or {}) if latest is not None else {}
             manifest_id = delivery_review.resolution(s, app).get("manifest_id")
+            out = delivery_review._pending(s, app_id)
             if app.status == UNKNOWN:
                 if not delivery_review.site_outcome(s, app, result.record or {}, sent=False, began=began):
                     return {"status": app.status, "steps": result.steps}
-            elif not permit.get("pressed"):
+            elif not out or out.channel != "web" or out.state not in ("sending", "unknown"):
                 return {"status": app.status, "steps": result.steps}
-            if permit.get("pressed"):
-                # The site shows nothing was sent: the press the approval was marked for did not go through. The
+            out = delivery_review._pending(s, app_id)
+            if out is not None and out.channel == "web" and out.state in ("sending", "unknown"):
+                # The site shows nothing was sent: the press did not go through. Its attempt is closed, and the
                 # approval stands for the next try (resubmitting a web application costs nothing).
-                latest.schema = {**latest.schema, "submission_authorization": {**permit, "pressed": False}}
+                delivery_review.finish(s, out.id, "not_sent", "site_shows_unsent")
             note = T("server.agent.work.theSiteShowsThis")
             if payload.get("single_run"):
                 # The attempt is settled. An approved application would be queued again by chain.mend.
