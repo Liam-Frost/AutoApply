@@ -367,8 +367,16 @@ def prepare_restore(candidate: Path) -> dict:
                                         for (stored,) in live.execute("SELECT storage_key FROM material_versions WHERE document_id=? AND revision=?", (document, newest)).fetchall():
                                             _carry_file(stored, candidate)
                                         _copy(live, saved, "documents", "id=?", (document,))
-                                        for (path,) in live.execute("SELECT path FROM documents WHERE id=?", (document,)).fetchall():
+                                        for path, meta in live.execute("SELECT path,meta FROM documents WHERE id=?", (document,)).fetchall():
                                             _carry_file(path, candidate, replace=True)
+                                            # (and what its record names beside it: a generated document's source project)
+                                            try:
+                                                named = json.loads(meta) if isinstance(meta, str) else (meta or {})
+                                            except ValueError:
+                                                named = {}
+                                            for value in (named.values() if isinstance(named, dict) else []):
+                                                if isinstance(value, str) and value:
+                                                    _carry_file(value, candidate, replace=True)
                             _carry_file(item.get("storage_key"), candidate)
                 _copy(live, saved, "delivery_attempts", "outgoing_id=?", (oid,))
                 told["sent_mail_kept"] += 1

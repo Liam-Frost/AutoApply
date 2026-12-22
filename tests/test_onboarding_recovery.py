@@ -162,7 +162,10 @@ def test_an_export_restores_over_a_library_that_was_used_since_and_keeps_what_we
         from autoapply.models import MaterialVersion
         made = config.FILES / "made-later.txt"
         made.write_bytes(b"made after the export")
-        letter = Document(kind="source", path=str(made), name=made.name)
+        project = config.MATERIALS / "made-later-project.zip"
+        project.parent.mkdir(parents=True, exist_ok=True)
+        project.write_bytes(b"its source project")
+        letter = Document(kind="source", path=str(made), name=made.name, meta={"project": str(project), "project_sha256": "x"})
         s.add(letter)
         version = material_versions.ensure(s, letter)
         later_version = version.id
@@ -193,6 +196,7 @@ def test_an_export_restores_over_a_library_that_was_used_since_and_keeps_what_we
         # (its document is as it is today, file and newest version agreeing: it can still be used)
         newest = material_versions.current(s, s.get(MaterialVersion, later_version).document_id)
         assert newest.id == later_version and material_versions.valid(s, newest.id)
+        assert Path(s.get(Document, newest.document_id).meta["project"]).read_bytes() == b"its source project"
     assert backup.export()["path"]      # (and the restored data can be exported again: every manifest finds its versions)
     with db.session() as s:
         assert material_versions.permitted(s, vid)      # (the export's own state for everything that can be taken back)
