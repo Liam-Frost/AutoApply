@@ -716,15 +716,14 @@ def test_renamed_upload_history_distinguishes_a_changed_selection(tmp_path):
     assert "version not checked" in run.journal_text(tmp_path, {})
 
 @pytest.mark.parametrize("mode", ["prepare", "hand_over"])
-def test_refused_submission_stops_direct_and_batched_presses(desk, mode):
+def test_a_refused_sending_leaves_the_agent_its_hands(desk, mode):
+    """A run that does not send says so when `sending` is called - and the agent goes on with the form: its click,
+    press and script are not switched off for the rest of the run."""
     d = desk.make(mode)
     tools = {t.name: t.fn for t in d.guard(desk.hands.tools())}
     assert "does not send" in d.sending("Submit")
-    for name, kw in [("click", {"selector": "#go"}), ("press", {"keys": "Enter"}),
-                     ("steps", {"actions": [{"do": "click", "selector": "#go"}]})]:
-        with pytest.raises(ValueError, match="not authorized"):
-            tools[name](**kw)
-    assert not desk.page.evaluate("window.sent")
+    tools["press"](keys="Tab")
+    tools["script"](code="() => document.title")
 
 
 def test_retry_uses_another_observation_including_batches(desk, monkeypatch):
@@ -758,26 +757,22 @@ def test_receipt_navigation_does_not_require_the_previous_form(desk, monkeypatch
     monkeypatch.setattr(submission.Observation, "wait", lambda self: setattr(self, "result", {"done": True}))
     d.sending("Submit")
     tools["click"](selector="#go")
-    monkeypatch.setattr(d, "_attachments_ready", lambda: False)
+    monkeypatch.setattr(d, "_unread_documents", lambda: ["Certificate.pdf"])
     d.submission_observation.clicked = True
-    with pytest.raises(ValueError, match="attachment changed"):
-        tools["click"](selector="#go")
     d.submission_observation.receipt_seen = True
     _show(desk.page, desk.folder, '<button id="track" onclick="this.textContent=123">Track application</button>')
     tools["click"](selector="#track")
     assert desk.page.locator("#track").inner_text() == "123"
-    assert "Missing documents" in d.sending("Submit")
 
 
-def test_missing_document_allows_correcting_the_page_before_a_send(desk, monkeypatch):
+def test_a_document_the_page_does_not_show_back_is_a_note_not_a_stop(desk, monkeypatch):
+    """A site that shortens a file's name, or shows only "Uploaded", has the file all the same: the send goes on and
+    the run keeps a note for the applicant. Only a document the form asks for and nothing fits stops it."""
     d = desk.make("send")
-    _show(desk.page, desk.folder, '<button id="choose" onclick="this.textContent=123">Choose a file</button>')
-    tools = {t.name: t.fn for t in d.guard(desk.hands.tools())}
-    monkeypatch.setattr(d, "_attachments_ready", lambda: False)
-    assert "Missing documents" in d.sending("Submit")
-    assert not d.sending_started and not d.send_requested
-    tools["click"](selector="#choose")
-    assert desk.page.locator("#choose").inner_text() == "123"
-    monkeypatch.setattr(d, "_attachments_ready", lambda: True)
-    assert "noted" in d.sending("Submit")
-    assert d.sending_started and d.send_requested
+    monkeypatch.setattr(d, "_unread_documents", lambda: ["Certificate.pdf"])
+    said = d.sending("Submit")
+    assert d.sending_started and "Press it now" in said and "'Certificate.pdf' was chosen" in said
+    assert any("Certificate.pdf" in n for n in d.send_notes)
+    other = desk.make("send")
+    other.supplements = [{"label": "Work permit", "control": "upload"}]
+    assert "Missing documents" in other.sending("Submit") and not other.sending_started

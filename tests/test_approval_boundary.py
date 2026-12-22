@@ -51,10 +51,27 @@ def test_employer_statement_is_preserved(app_env, tmp_path):
     hands = Hands(None)
     hands.controls = lambda: hands._seen.update({"7": '[7] checkbox "I authorize processing my application" not checked'})
     desk = run.Desk(tmp_path, hands, site="local", mode="send")
-    desk.ask_field(ref="7", question="Approve my resume?", options=["submit"], tried="profile: no consent on record")
+    desk.ask_field(ref="7", question="Can I submit now?", options=["submit"], tried="profile: no consent on record")
     assert desk.asked[0]["question"] == "I authorize processing my application"
     assert desk.asked[0]["options"] == ["Yes", "No"]
     assert run.Desk(tmp_path, hands, site="local", mode="send").asked == desk.asked
+
+
+@pytest.mark.parametrize("question", [
+    "Do you authorize us to keep your resume on file for future openings?",
+    "Have you been approved for a security clearance? The application requires an answer.",
+])
+def test_a_consent_the_form_asks_for_reaches_the_applicant(app_env, tmp_path, question):
+    """Only "may I send now?" is the program's to answer. A question that mentions authorizing or approving is the
+    form's own: it is put to the applicant in the agent's words, also where the field's label could not be read."""
+    hands = Hands(None)
+    hands.controls = lambda: hands._seen.update({"9": '[9] button "Select One"'})
+    desk = run.Desk(tmp_path, hands, site="local", mode="prepare")
+    desk.ask_field(ref="9", question=question, options=["Yes", "No"], tried="profile and earlier answers: nothing on this")
+    assert [q["question"] for q in desk.asked] == [question]
+    other = run.Desk(tmp_path / "other", Hands(None), site="local", mode="prepare")
+    other.ask(question)
+    assert [q["question"] for q in other.asked] == [question]
 
 
 def test_a_question_carries_the_agents_own_words_and_what_it_looked_through(app_env, tmp_path):

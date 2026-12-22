@@ -215,17 +215,11 @@ class DraftChanged(Exception):
     """A running task no longer owns the record it read."""
 
 
-def legacy_permission(question):
-    """Recognize old internal prompts. New form labels come directly from browser controls."""
-    q = " ".join(str(question).casefold().split())
-    return submission_question(q) or bool(re.search(
-        r"(?:审核|审阅|批准|同意|允许|授权).{0,240}(?:简历|草稿|草案|提交申请|申请提交|现在提交)"
-        r"|(?:简历|草稿|草案).{0,160}(?:审核|审阅|批准).{0,80}提交"
-        r"|\b(?:approve|approved|reviewed|authorize|permission to)\b.{0,200}\b(?:resum[eé]|résumé|draft|submit|submission|application)\b",
-        q))
-
-
 def submission_question(question):
+    """Is this the agent asking whether it may send now? That alone is the program's to answer (the approval). A
+    question that only mentions approving, authorizing, a résumé or an application is the form's own - "Do you
+    authorize us to keep your résumé on file?" is a consent the applicant gives, and a wider pattern used to drop it."""
+    question = " ".join(str(question).split())
     return re.fullmatch(r"(?:[\w .&-]{1,60}[：:]\s*)?(?:申请表(?:和遮盖版成绩单)?都?已准备好[，,]\s*)?"
                         r"(?:现在可以提交吗|现在是否可以提交|是否同意现在提交|(?:can|may|should) I submit (?:the application )?now)[?？]?",
                         question.strip(), re.I) is not None
@@ -274,6 +268,28 @@ def _unconfirmed_attempt(app_id: int, attempt_id: int, title: str) -> dict:
         lifecycle.move(app, UNKNOWN, source="run")
     lifecycle.outcome_unknown(app_id, title, T("server.agent.work.theAgentWasAbout"))
     return {"status": UNKNOWN}
+
+
+def _told_not_sent(result: run.Result) -> bool:
+    """Did the agent report, after it said it was sending, what shows that nothing went out?"""
+    return bool(result.outcome and result.outcome != "submitted" and str((result.record or {}).get("not_sent") or "").strip())
+
+
+def _press_closed(app_id: int, attempt_id: int, why: str) -> None:
+    """Close a web attempt whose press is accounted for; the approval it was marked for stands for the next try."""
+    from .. import delivery_review
+    from . import approval
+
+    with db.session() as s:
+        delivery_review.writer(s)
+        app = s.get(Application, app_id)
+        attempt = s.get(delivery_review.DeliveryAttempt, attempt_id)
+        if attempt is not None and attempt.state in ("sending", "unknown"):
+            delivery_review.finish(s, attempt_id, "not_sent", why)
+        latest = app.drafts[-1] if app.drafts else None
+        permit = ((latest.schema or {}).get("submission_authorization") or {}) if latest is not None else {}
+        if permit.get("pressed") and not approval.rearm(latest):
+            latest.schema = {**latest.schema, "submission_authorization": {**permit, "pressed": False}}
 
 
 def _press_unanswered(app_id: int, job_id: int, title: str, attempt_id: int | None, folder: Path, rec: dict,
@@ -645,7 +661,15 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
         if attempt_id:
             conf = (result.record or {}).get("confirmation") or {}
             confirmed = result.outcome == "submitted" and all(str(conf.get(k) or "").strip() for k in ("url", "words", "ties_to_posting"))
-            if not confirmed:
+            halted = result.stopped == "stopped" and not result.outcome
+            if not confirmed and (halted or _told_not_sent(result)):
+                # What the agent read after the press is its report like any other: the site refused the form (the
+                # posting closed, a limit, a sign-in, one more required question), and it says what shows that nothing
+                # went out. So is the applicant's stop. The attempt is closed and the report settled - it used to be
+                # thrown away for "a press that got no answer", and the form pressed again until the budget ran out.
+                _press_closed(app_id, attempt_id, "stopped" if halted else "agent_report")
+                attempt_id = None
+            elif not confirmed:
                 interrupted = recovery.finish(attempt_id=attempt_id)
                 if interrupted:
                     return interrupted
@@ -692,7 +716,7 @@ def _after(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
     notify.close_todos("submit", f"application:{app_id}")      # the window is done with: the card that pointed at it has nothing left to point at
     ctx = recovery.current.get()
     if ctx and result.outcome != "submitted":
-        if result.stopped == "stopped" and not ctx.get("intent"):
+        if result.stopped == "stopped":
             if ctx.get("generation"):
                 recovery.remember("idle", intent=False)
             return _without_report(app_id, job_id, title, result, folder, payload=task_payload)
@@ -1140,6 +1164,9 @@ def settle(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
         _sent(app_id, title, conf, was_auto)
         _sign_in_not_needed(site)
         return {"status": "submitted", "steps": result.steps, "seconds": result.seconds}
+    if result.stopped == "stopped" and not result.outcome and mode != "verify":
+        # The applicant's stop holds after a press too: nothing is started again for it until they say so.
+        return _without_report(app_id, job_id, title, result, folder, payload=payload)
     if _was_sending(folder, began) and mode != "verify":
         # Resume web work even when the previous browser lost its response.
         return _press_unanswered(app_id, job_id, title, attempt_id, folder, rec, payload, steps=result.steps)

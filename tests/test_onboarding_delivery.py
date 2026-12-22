@@ -1378,6 +1378,50 @@ def test_a_press_with_no_answer_on_an_employer_site_is_tried_again(delivery_flow
             again = s.query(Task).filter_by(kind="apply", status="queued").one()
             assert again.due_at is not None and again.payload["manifest_id"] == flow.mid
             assert again.payload["approved_draft"] == flow.did
+@pytest.mark.parametrize("outcome, status", [("cannot", "cannot"), ("gone", "gone")])
+def test_what_the_agent_reports_after_a_press_is_settled(delivery_flow, outcome, status):
+    """The site answered the press with a refusal (the posting closed, a limit) and the agent reports it, saying
+    what shows that nothing went out. That report stands: the attempt is closed and nothing presses the form again."""
+    from types import SimpleNamespace
+    from autoapply.models import Task
+
+    flow = delivery_flow
+
+    def refused(page, *args, **kwargs):
+        _, reserve, check = run._guards.get()
+        reserve(SimpleNamespace(hands=SimpleNamespace(uploaded={}, page=page)))
+        check()
+        return run.Result(outcome, {"summary": "The site says this posting no longer takes applications.",
+                                    "not_sent": "The page shows 'This position is closed' in place of the form."})
+
+    assert flow.perform(refused)["status"] == status
+    with db.session() as s:
+        app = s.get(Application, flow.aid)
+        assert app.status == {"cannot": "failed", "gone": "withdrawn"}[outcome]
+        assert [a.state for a in s.query(DeliveryAttempt)] == ["not_sent"]
+        assert not app.drafts[-1].schema["submission_authorization"]["pressed"]
+        assert not s.query(Task).filter_by(kind="apply", status="queued").count()
+
+
+def test_the_applicants_stop_holds_after_a_press(delivery_flow):
+    from types import SimpleNamespace
+    from autoapply.models import Task
+
+    flow = delivery_flow
+
+    def stopped(page, *args, **kwargs):
+        _, reserve, check = run._guards.get()
+        reserve(SimpleNamespace(hands=SimpleNamespace(uploaded={}, page=page)))
+        check()
+        return run.Result("", {}, stopped="stopped")
+
+    assert flow.perform(stopped)["status"] == "stopped"
+    with db.session() as s:
+        assert s.get(Application, flow.aid).status == "failed"
+        assert [a.state for a in s.query(DeliveryAttempt)] == ["not_sent"]
+        assert not s.query(Task).filter_by(kind="apply", status="queued").count()
+
+
 def test_a_press_with_no_answer_then_a_confirmation_sends_it(delivery_flow):
     from types import SimpleNamespace
 

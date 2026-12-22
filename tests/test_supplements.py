@@ -607,9 +607,8 @@ def test_same_category_slot_and_fresh_evidence_before_send(agent, tmp_path):
         page.locator("#ok").evaluate("e => e.dataset.documentId='a'")
         desk.verify_attachment("Proof.pdf", "#ok")
         page.locator("#ok").evaluate("e => e.innerText += ' rejected'")
-        assert "Missing documents" in desk.sending()
-        assert not desk.sending_started and letter["id"] not in desk.supplement_evidence
-        assert "Missing documents" in desk.hand_window()
+        assert desk._unread_documents() == ["Proof.pdf"] and letter["id"] not in desk.supplement_evidence
+        assert desk._unread_notes() == ["'Proof.pdf' was chosen for this application; the page did not show it back as attached."]
         browser.close()
 
 
