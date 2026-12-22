@@ -840,7 +840,7 @@ def start_web(app_id: int, manifest_id: int, *, uploaded: dict[str, str] | None 
             token = work._initial_draft.get()
             if not token or token[0] != app_id or (m.draft_id and token[1] != m.draft_id):
                 raise Conflict("approval_required")
-            found = approval.reserve(token, uploaded or {}, preflight=preflight, session=s)
+            found = approval.reserve(token, uploaded or {}, preflight=preflight, session=s, attempt=attempt)
             if notes is not None:
                 notes += found or []
         return attempt
@@ -909,12 +909,12 @@ def resolve_unknown(s: Any, application_id: int, *, seen: dict) -> None:
     if attempt := _pending(s, application_id):
         if attempt.channel == "web" and app.drafts:
             draft = app.drafts[-1]
-            if (draft.schema or {}).get("submission_authorization", {}).get("pressed"):
+            if draft.review_status == "approved" and (draft.schema or {}).get("submission_authorization"):
                 from .agent import approval
 
                 manifest = latest(s, draft)
-                if (not manifest or manifest.id != attempt.manifest_id or draft.review_status != "approved"
-                        or not approval.rearm(draft)):
+                # (their "it was not sent" is said of the approved record the attempt was opened for)
+                if not manifest or manifest.id != attempt.manifest_id or not approval.unchanged(draft):
                     raise Conflict("version_changed")
         finish(s, attempt.id, "not_sent", "user_verified")
 

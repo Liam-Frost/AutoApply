@@ -327,7 +327,7 @@ def continue_recovery(s, app, state):
         draft = app.drafts[-1] if app.drafts else None
         if draft and draft.review_status == "approved":
             from .agent import approval
-            if not approval.rearm(draft):
+            if not approval.unchanged(draft):
                 return False
     transition(s, app, row, "resume", requested=True, all_rejected=False, intent=False)
     return phase_of(row) == "retry"
@@ -392,11 +392,10 @@ def claim(s, app, task, mode):
             transition(s, app, row, "ready")
             ctx["alert"] = "rejected"
             return False
-        if draft is not None and draft.review_status == "approved":
-            from .agent import approval
-            permit = (draft.schema or {}).get("submission_authorization")
-            if permit and permit.get("pressed") and not approval.rearm(draft):
-                draft.schema = {**draft.schema, "submission_authorization": {**permit, "pressed": False}}
+        from . import delivery_review
+        out = delivery_review._pending(s, app.id)
+        if out is not None and out.channel == "web" and out.state == "sending":
+            delivery_review.finish(s, out.id, "not_sent", "verification_rejected")      # (the approval stands again)
         transition(s, app, row, "resume", all_rejected=False, intent=False, snapshot=signature(app))
         return False
     if app.status == UNKNOWN or mode == "verify":

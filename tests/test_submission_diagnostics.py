@@ -10,6 +10,7 @@ from autoapply import db
 from autoapply.agent import approval, submission
 from autoapply.models import Draft
 from test_agent_work import agent, READY  # noqa: F401
+from autoapply.agent import approval as _approval
 
 
 @pytest.fixture
@@ -43,7 +44,7 @@ def test_an_approval_from_before_submission_records_is_honoured_once(agent):
         token = draft.application_id, did, "approved"
     approval.reserve(token, {})
     with db.session() as session:
-        assert session.get(Draft, did).schema["submission_authorization"]["pressed"]
+        assert _approval.pressed(session.get(Draft, did))
     with pytest.raises(ValueError, match="already started"):
         approval.reserve(token, {})
 

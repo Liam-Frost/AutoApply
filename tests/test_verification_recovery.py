@@ -7,6 +7,7 @@ from sqlalchemy import text
 from autoapply import db, lifecycle, tasks, verification_recovery as r
 from autoapply.agent import approval
 from autoapply.models import Application, Draft, Job, Task, UNKNOWN
+from autoapply.agent import approval as _approval
 
 
 @pytest.fixture
@@ -162,7 +163,7 @@ def test_complete_rejection_is_tried_again_after_the_cool_down(scenario):
     assert not take(ctx)              # (the cool-down is over: the recovery schedules the next try at once)
     assert state()["why"] == "resume" and state()["phase"] == "retry"
     with db.session() as s:
-        assert not s.get(Draft, ctx["snapshot"]["draft"]).schema["submission_authorization"]["pressed"]
+        assert not _approval.pressed(s.get(Draft, ctx["snapshot"]["draft"]))
         assert s.query(Task).filter_by(kind="mail", ref=f"confirm:{ctx['app_id']}").count() == 1
         retry = s.query(Task).filter_by(kind="apply", status="queued").one()
         with tasks.request_context(retry):
@@ -277,7 +278,7 @@ def _check_radio_approval(ctx):
         notes = approval.reserve(token, {}, preflight=page)
         assert notes == ['The record says "No" for "Available?"; the form has "Yes".']
         with db.session() as s:
-            assert s.get(Draft, did).schema["submission_authorization"]["pressed"]
+            assert _approval.pressed(s.get(Draft, did))
         approval.reserve(token, {}, page=page)
         browser.close()
 

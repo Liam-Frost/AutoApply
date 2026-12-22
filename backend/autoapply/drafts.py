@@ -44,7 +44,8 @@ def locked(d: Draft) -> str:
     if d.review_status not in ("pending", "approved"):
         return T("server.drafts.thisIsAnOld")
     status = d.application.status
-    if status in SENT or status == UNKNOWN or (d.schema or {}).get("submission_authorization", {}).get("pressed"):
+    from .agent.approval import pressed
+    if status in SENT or status == UNKNOWN or pressed(d):
         return T("server.drafts.thisApplicationHasBeen")
     if status == "executing" or _being_worked(d.application.job_id):
         # the run read the record when it began: a change made now would not reach it, and it may send what it read
