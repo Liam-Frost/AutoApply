@@ -124,6 +124,8 @@ def init_db() -> None:
 
     consents.migrate()
     material_migration.resume()
+    from . import careers
+    careers.fold_batches()
 
 
 # Columns added after the first release. SQLite has no "ADD COLUMN IF NOT EXISTS", so check first.

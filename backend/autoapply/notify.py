@@ -152,8 +152,8 @@ def career_summary(status, results):
 
 
 def _current_preview(s, ref, preferences):
-    from .careers import _preference_key
-    from .models import CareerBatch, CareerFollow
+    from .careers import _batch, _batches, _preference_key, _same_site
+    from .models import CareerFollow
 
     parts = ref.split(":")
     if len(parts) != 5:
@@ -161,16 +161,14 @@ def _current_preview(s, ref, preferences):
     _, generation, revision, key, batch_id = parts
     if key != _preference_key(generation, preferences):
         return None
-    batch = s.get(CareerBatch, int(batch_id))
+    batch = _batch(s, int(batch_id))
     if not batch or batch.generation != generation or batch.revision != revision:
         return None
-    if not s.query(CareerFollow).filter_by(generation=generation, revision=revision).first():
+    follow = s.query(CareerFollow).filter_by(generation=generation, revision=revision).first()
+    if not follow:
         return None
-    newer = s.query(CareerBatch).filter_by(generation=generation, operation="preview").filter(
-        CareerBatch.id > batch.id)
-    if batch.site_id:
-        newer = newer.filter((CareerBatch.site_id == batch.site_id) | CareerBatch.site_id.is_(None))
-    return None if newer.first() else batch
+    newer = any(b.id > batch.id and _same_site(b, batch.site_id) for b in _batches(s, follow, operation="preview"))
+    return None if newer else batch
 
 
 def flush_careers(at: Any = None) -> int:

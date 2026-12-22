@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from autoapply import careers, db, employers, notify
-from autoapply.models import CareerBatch, Job, Notification, Task, now
+from autoapply.models import Job, Notification, Task, now
 from autoapply.sources.careers_access import Candidate
 
 
@@ -44,11 +44,10 @@ def test_history_and_privacy(app_env, monkeypatch):
         assert s.query(Job).count() == 0
         note = s.query(Notification).filter_by(held=1).one()
         assert "Sample" not in note.text and "Demo" not in note.text
-        b = s.get(CareerBatch, e["preview"]["batch_id"])
-        b.created_at = now() - timedelta(days=31)
+        s.get(Task, e["preview"]["batch_id"]).created_at = now() - timedelta(days=31)
     assert "samples" not in careers.history(e["id"])["items"][0]["results"][0]
     with db.session() as s:
-        s.get(CareerBatch, e["preview"]["batch_id"]).created_at = now() - timedelta(days=91)
+        s.get(Task, e["preview"]["batch_id"]).created_at = now() - timedelta(days=91)
     assert not careers.history(e["id"])["items"]
     employers.remove(e["id"])
     with db.session() as s:
@@ -237,8 +236,7 @@ def test_preview_retention_starts_on_completion_and_does_not_expire_waiting_task
     assert tasks._handlers["careers"] is handlers._careers
     e = setup_follow()
     with db.session() as s:
-        batch = s.get(CareerBatch, e["preview"]["batch_id"])
-        batch.created_at = now() - timedelta(days=100)
+        s.get(Task, e["preview"]["batch_id"]).created_at = now() - timedelta(days=100)
     assert careers.listing()[0]["preview"]["status"] == "queued"
     monkeypatch.setattr(employers, "rows_for", lambda *_: [dict(source_id="42", title="Intern")])
     task = tasks._claim("background")
@@ -506,11 +504,11 @@ def test_activity_retry_recovers_only_the_current_interrupted_batch(app_env, mon
         employers.update(e["id"], enabled=False)
     if state in ("expired", "written"):
         with db.session() as s:
-            batch = s.get(CareerBatch, e["preview"]["batch_id"])
+            batch = careers.Batch(s.get(Task, e["preview"]["batch_id"]))
             if state == "written":
                 batch.results = [{"outcome": "failed"}]
             else:
-                batch.created_at = now() - timedelta(days=100)
+                batch.task.created_at = batch.task.finished_at = now() - timedelta(days=100)
     if state != "interrupted":
         with pytest.raises(tasks.NothingToRetry):
             tasks.retry(tid)
@@ -558,7 +556,7 @@ def test_rate_limited_discovery_keeps_one_cancellable_batch(app_env, monkeypatch
         assert task.due_at.replace(tzinfo=timezone.utc) > now() + timedelta(minutes=29)
         assert task.status == "queued" and not task.finished_at
         assert not s.query(Notification).count()
-        assert s.query(CareerBatch).count() == 1
+        assert s.query(Task).filter_by(kind="careers").count() == 1
     if next_step in ("cancel", "replace"):
         if next_step == "cancel":
             employers.update(e["id"], enabled=False)
@@ -580,8 +578,9 @@ def test_rate_limited_discovery_keeps_one_cancellable_batch(app_env, monkeypatch
         return
     # the rate-limited board is kept and read again later on its own
     with db.session() as s:
-        assert s.query(CareerBatch).filter_by(task_id=tid).one().status == "failed"
-        retry = s.query(CareerBatch).filter(CareerBatch.task_id != tid, CareerBatch.operation == "rediscover").one()
+        assert careers.Batch(s.get(Task, tid)).status == "failed"
+        retry, = [careers.Batch(t) for t in s.query(Task).filter(Task.kind == "careers", Task.id != tid)
+                  if t.payload["operation"] == "rediscover"]
         assert retry.site_id == row["sites"][1]["id"] and retry.status == "queued"
         assert s.get(Task, retry.task_id).due_at.replace(tzinfo=timezone.utc) > now() + timedelta(minutes=29)
         s.get(Task, retry.task_id).due_at = now() - timedelta(seconds=1)

@@ -62,21 +62,6 @@ class CareerFollow(Base):
     upgraded: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
-class CareerBatch(Base):
-    __tablename__ = "career_batches"
-    __table_args__ = (UniqueConstraint("generation", "operation", "request_id"), {"sqlite_autoincrement": True})
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    generation: Mapped[str] = mapped_column(String, index=True)
-    revision: Mapped[str] = mapped_column(String)
-    operation: Mapped[str] = mapped_column(String)
-    request_id: Mapped[str] = mapped_column(String)
-    site_id: Mapped[str | None] = mapped_column(String)
-    task_id: Mapped[int] = mapped_column(Integer)
-    status: Mapped[str] = mapped_column(String, default="queued")
-    results: Mapped[list] = mapped_column(JSON, default=list)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
-
-
 class Job(Base):
     __tablename__ = "jobs"
     career_evidence: Mapped[dict | None] = mapped_column(JSON, nullable=True)
