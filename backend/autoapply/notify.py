@@ -178,6 +178,12 @@ def flush_careers(at: Any = None) -> int:
 
     if quiet_now(at):
         return 0
+    if not careers._FOLDED:
+        # A notice of an earlier build names its batch, and is renamed to its task when the batches are folded into
+        # their tasks. Until that is done - an update that is still switching puts it off - the notices wait.
+        careers.fold_batches()
+        if not careers._FOLDED:
+            return 0
     with db.session() as s:
         s.execute(text("BEGIN IMMEDIATE"))
         rows = [(n.id, n.ref) for n in s.query(Notification).filter(

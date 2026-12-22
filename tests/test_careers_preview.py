@@ -655,6 +655,10 @@ def test_the_fold_is_held_while_an_update_switches_programs(app_env):
     careers.listing()
     with db.session() as s:
         assert "career_batches" in inspect(s.connection()).get_table_names()      # (the old program still reads it)
+        s.add(Notification(category="task_result", text="#1", ref="career:gen:rev:key:1", held=1))
+    assert notify.flush_careers() == 0      # (the notices wait for the fold: they name batches until then)
+    with db.session() as s:
+        assert s.query(Notification).filter_by(held=1).count() == 1
     mark.unlink()
     careers.listing()
     with db.session() as s:

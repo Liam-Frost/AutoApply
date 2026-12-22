@@ -130,6 +130,8 @@ def fold_batches(mine: int | None = None) -> int:
     global _FOLDED
     n = 0
     with db.session() as s:
+        # (one at a time, from before the look at the table: two requests that both found it would both drop it)
+        s.execute(text("BEGIN IMMEDIATE"))
         if "career_batches" not in inspect(s.connection()).get_table_names():
             _FOLDED = True
             return 0
