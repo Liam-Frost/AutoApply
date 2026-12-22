@@ -92,7 +92,6 @@
   "recovery": {
     "next": "Next check · {time}",
     "pause": "Cancel wait",
-    "remind": "Remind me in {minutes} min",
     "continue": "Resume application",
     "approved": "Draft approved",
     "unapproved": "No approved draft",
@@ -1017,10 +1016,7 @@
       "quiet": "Hold them until the quiet hours end too",
       "hint": "When this is off, a reminder due in the quiet hours goes out at its time: you set that time yourself.",
       "byKind": "Default reminders by kind",
-      "morningHelp": "Items that last the whole day (most application deadlines, follow-ups) are reminded at this time: “1 day before” is this time on the day before, “At the start” this time on the day itself. A reminder of less than a day before counts as the day before.",
-      "recovery": "Reminder after a verification pause",
-      "recoveryHelp": "Applies the next time you request a reminder. No application is resubmitted.",
-      "invalidRecovery": "Enter a whole number of minutes from 1 to 10080 for the verification reminder."
+      "morningHelp": "Items that last the whole day (most application deadlines, follow-ups) are reminded at this time: “1 day before” is this time on the day before, “At the start” this time on the day itself. A reminder of less than a day before counts as the day before."
     },
     "summary": {
       "on": "Send me a summary each morning at",

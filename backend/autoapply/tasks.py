@@ -553,7 +553,7 @@ def cancel(task_id: int) -> None:
             from . import verification_recovery as recovery
             a = application_of(s, t.ref)
             row = s.get(recovery.Recovery, a.id) if a else None
-            if row and row.generation == t.payload["_recovery"] and row.phase in recovery.WAIT:
+            if row and row.generation == t.payload["_recovery"] and recovery.phase_of(row) == "retry":
                 recovery.clear(s, a)
                 notify_ref = f"recovery:{a.id}"
                 from .models import Todo

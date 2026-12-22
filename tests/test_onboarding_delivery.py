@@ -1053,7 +1053,7 @@ def test_interrupted_delivery_keeps_attempt_and_recovery_together(delivery_flow,
             assert review.resolution(s, app)["manifest_id"] == flow.mid
             assert not recovery.action(app.id, row.generation, "continue")
             return
-        assert attempt.state == "not_sent" and result["status"] == row.phase == "rejected"
+        assert attempt.state == "not_sent" and result["status"] == recovery.why_of(row) == "rejected" and row.phase == "retry"
         assert row.state["due"] == (flow.clock[0] + timedelta(seconds=4500)).isoformat()
         assert app.drafts[-1].schema["submission_authorization"]["pressed"]
         generation = row.generation
@@ -1062,7 +1062,8 @@ def test_interrupted_delivery_keeps_attempt_and_recovery_together(delivery_flow,
     assert "skipped" in flow.perform(site)
     # after the cool-down the application is tried again by itself, with the same approval
     with db.session() as s:
-        assert s.get(VerificationRecovery, flow.aid).phase == "resume"
+        row = s.get(VerificationRecovery, flow.aid)
+        assert (row.phase, recovery.why_of(row)) == ("retry", "resume")
         task = s.query(Task).filter_by(kind="apply", status="queued").one()
         assert task.payload["manifest_id"] == flow.mid and task.payload["approved_draft"] == flow.did
         assert not s.get(Draft, flow.did).schema["submission_authorization"]["pressed"]
@@ -1561,7 +1562,8 @@ def test_the_applicant_can_say_it_was_not_sent_while_only_a_receipt_is_looked_fo
     client = TestClient(app)
     url = f"/api/applications/{aid}"
     shown = client.get(url).json()
-    assert shown["recovery"]["phase"] == phase
+    # (a row written before there were three states is read as one of them, with its reason beside it)
+    assert (shown["recovery"]["phase"], shown["recovery"]["why"]) == verification_recovery.place(phase)
     card = next(t for t in client.get("/api/todos").json() if t.get("application"))
     assert card["application"]["seen"] == shown["seen"]      # (what the card's "it was not submitted" is said about)
     response = client.post(url + "/not-submitted", json={**card["application"]["seen"], "request_id": "said-not-sent", "not_submitted": True})
