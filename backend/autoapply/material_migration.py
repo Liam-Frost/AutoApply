@@ -276,7 +276,7 @@ def _copy(live, saved, table, where, params) -> list:
     return ids
 
 
-def _carry_file(key, candidate) -> None:
+def _carry_file(key, candidate, *, replace=False) -> None:
     """A stored file of today's data, copied to its place in the staged export (the export's folders replace today's)."""
     source = Path(str(key or ""))
     try:
@@ -284,7 +284,7 @@ def _carry_file(key, candidate) -> None:
     except (ValueError, OSError):
         return
     target = Path(candidate).parent / inside
-    if source.is_file() and not target.exists():
+    if source.is_file() and (replace or not target.exists()):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
 
@@ -355,8 +355,20 @@ def prepare_restore(candidate: Path) -> dict:
                                     _copy(live, saved, "material_permissions", "material_version_id=?", (vid,))
                                     for key, document in live.execute("SELECT storage_key,document_id FROM material_versions WHERE id=?", (vid,)).fetchall():
                                         _carry_file(key, candidate)
-                                        if document is not None and not saved.execute("SELECT 1 FROM documents WHERE id=?", (document,)).fetchone():
-                                            _copy(live, saved, "documents", "id=?", (document,))
+                                        if document is None:
+                                            continue
+                                        # The file's document is carried as it is today, with its own file: the
+                                        # version just written is its newest, and a document is valid only when
+                                        # its newest version and its file agree (material_versions.valid).
+                                        newest = live.execute("SELECT MAX(revision) FROM material_versions WHERE document_id=?", (document,)).fetchone()[0]
+                                        _copy(live, saved, "material_versions", "document_id=? AND revision=?", (document, newest))
+                                        for (latest,) in live.execute("SELECT id FROM material_versions WHERE document_id=? AND revision=?", (document, newest)).fetchall():
+                                            _copy(live, saved, "material_permissions", "material_version_id=?", (latest,))
+                                        for (stored,) in live.execute("SELECT storage_key FROM material_versions WHERE document_id=? AND revision=?", (document, newest)).fetchall():
+                                            _carry_file(stored, candidate)
+                                        _copy(live, saved, "documents", "id=?", (document,))
+                                        for (path,) in live.execute("SELECT path FROM documents WHERE id=?", (document,)).fetchall():
+                                            _carry_file(path, candidate, replace=True)
                             _carry_file(item.get("storage_key"), candidate)
                 _copy(live, saved, "delivery_attempts", "outgoing_id=?", (oid,))
                 told["sent_mail_kept"] += 1

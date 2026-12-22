@@ -190,6 +190,9 @@ def test_an_export_restores_over_a_library_that_was_used_since_and_keeps_what_we
         item, = s.query(ApplicationManifest).filter_by(outgoing_id=second_id).one().items_json
         assert Path(item["storage_key"]).read_bytes() == b"made after the export"      # (the file the mail carried is there)
         assert s.get(MaterialVersion, later_version).sha256 == item["sha256"]             # (with the stored version it names)
+        # (its document is as it is today, file and newest version agreeing: it can still be used)
+        newest = material_versions.current(s, s.get(MaterialVersion, later_version).document_id)
+        assert newest.id == later_version and material_versions.valid(s, newest.id)
     assert backup.export()["path"]      # (and the restored data can be exported again: every manifest finds its versions)
     with db.session() as s:
         assert material_versions.permitted(s, vid)      # (the export's own state for everything that can be taken back)
