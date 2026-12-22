@@ -15,15 +15,16 @@ def test_mixed_batch_and_stale_client_do_not_delete_new_revisions(app_env):
     c = TestClient(app)
     a, b, other = (_upload(c, f"item-{i}") for i in range(3))
     path = f"/api/documents/{a['id']}"
-    assert c.patch(path, json={"request_id": "no-version", "active": False}).status_code == 428
-    # (a caller that names no request is served: the version it read is what guards the change)
-    assert c.patch(f"/api/documents/{other['id']}", json={"expected_revision": other["revision"], "active": False}).status_code == 200
+    # (a caller that names no request, or no version, is served; one that names a version is held to it)
+    assert c.patch(f"/api/documents/{other['id']}", json={"active": False}).status_code == 200
+    assert c.patch(f"/api/documents/{other['id']}", json={"expected_revision": "stale", "active": True}).status_code == 409
     assert c.post("/api/documents/bulk", json={"ids": [a["id"]], "action": "stop"}).status_code == 428
     request = {"action": "stop", "request_id": "mixed", "items": [
         {"id": a["id"], "expected_revision": a["revision"]}, {"id": b["id"], "expected_revision": "stale"}, {"id": other["id"]}]}
     answer = c.post("/api/documents/bulk", json=request)
     assert answer.status_code == 200
-    assert answer.json()["done"] == 1 and set(answer.json()["errors"]) == {str(b["id"]), str(other["id"])}
+    # (the one that named a stale version is refused; the one that named none is done with the one that was current)
+    assert answer.json()["done"] == 2 and set(answer.json()["errors"]) == {str(b["id"])}
     assert c.post("/api/documents/bulk", json=request).json() == answer.json()
     assert c.delete(path, params={"request_id": "stale", "expected_revision": a["revision"], "permanent": True}).status_code == 409
     with db.session() as s:

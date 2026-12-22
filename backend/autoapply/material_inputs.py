@@ -23,8 +23,9 @@ def profile_revision(doc="profile") -> str:
 
 
 def check_profile(body, doc="profile"):
+    # (the version a caller read guards its save; a caller that names none is served - see material_versions.check)
     if not body.get("expected_revision"):
-        raise HTTPException(428, "revision_required")
+        return
     if body["expected_revision"] != profile_revision(doc):
         raise HTTPException(409, "profile_changed")
 

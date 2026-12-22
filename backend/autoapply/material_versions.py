@@ -181,8 +181,11 @@ def describe(s, doc: Document) -> dict:
 
 
 def check(s, doc: Document, expected):
+    """A caller that says which version of the file it read is refused when the file has changed since. One that
+    says nothing is served: an edit of a file is the applicant's own and can be undone, and a caller that had not
+    been taught the field (chat, a message button) used to be turned away with "revision_required"."""
     if not expected:
-        raise HTTPException(428, "revision_required")
+        return
     if expected != describe(s, doc)["revision"]:
         raise HTTPException(409, "document_changed")
 
