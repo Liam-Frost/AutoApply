@@ -131,6 +131,7 @@ def fold_batches() -> int:
         if "career_batches" not in inspect(s.connection()).get_table_names():
             return 0
         rows = s.execute(text("SELECT id,generation,revision,operation,request_id,site_id,task_id,status,results FROM career_batches")).all()
+        moved = {}      # (generation, the batch's number) -> its task's number
         for bid, generation, revision, operation, request_id, site_id, task_id, status, results in rows:
             task = s.get(Task, task_id)
             if task is None:
@@ -139,11 +140,13 @@ def fold_batches() -> int:
             found = json.loads(results) if isinstance(results, str) else (results or [])
             if status not in ("queued", "running") or found:
                 task.result = {"status": status, **({"results": found} if found else {})}
-            for note in s.query(Notification).filter(Notification.ref.startswith("career:" + generation + ":")):
-                head, _, last = note.ref.rpartition(":")
-                if last == str(bid) and note.ref.count(":") == 4:
-                    note.ref = head + ":" + str(task.id)
+            moved[generation, str(bid)] = str(task.id)
             n += 1
+        # each notice is renamed once, from the number it was written with (a batch's number can be another's task's)
+        for note in s.query(Notification).filter(Notification.ref.startswith("career:")):
+            parts = note.ref.split(":")
+            if len(parts) == 5 and (parts[1], parts[4]) in moved:
+                note.ref = ":".join([*parts[:4], moved[parts[1], parts[4]]])
         s.execute(text("DROP TABLE career_batches"))
     return n
 
@@ -209,6 +212,9 @@ def change(emp, body, *, remove=False):
             rows.remove(e)
             _supersede(s, _batches(s, f))
             s.query(Notification).filter(Notification.ref.startswith("career:" + f.generation + ":")).delete(synchronize_session=False)
+            for b in _batches(s, f):      # (what was read of the sites is not kept past the follow: the tasks stay, emptied)
+                if b.results or b.status not in ("queued", "running"):
+                    b.task.result = {"status": b.status, "expired": True}
             s.delete(f)
             return
         delta = {k: body[k] for k in ("enabled", "name", "priority") if k in body and body[k] != e.get(k)}
@@ -640,7 +646,9 @@ def execute(task_id, *, attempt=0):
         _expire(s)
         b = _batch(s, task_id)
         if not b or b.status not in ("queued", "running"):
-            return {"status": b.status if b else "superseded"}
+            # (whole, as it was saved: the queue writes what is returned here as the task's result - a task taken up
+            # again after its results were committed must not lose them)
+            return {**(b.task.result or {}), "status": b.status} if b else {"status": "superseded"}
         task = s.get(Task, task_id)
         if not attempt and task and task.status == "queued" and task.due_at and task.due_at.replace(tzinfo=timezone.utc) > now():
             return {"status": "queued"}

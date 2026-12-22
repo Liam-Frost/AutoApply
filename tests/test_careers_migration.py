@@ -241,12 +241,19 @@ def test_the_batch_table_of_an_earlier_build_is_folded_into_its_tasks(app_env):
                   {"t": done.id, "r": '[{"site_id": "site-1", "outcome": "matched", "count": 3}]'})
         s.execute(text("INSERT INTO career_batches VALUES (42,'gen','rev','rediscover','auto',NULL,:t,'queued','[]','2026-12-01')"), {"t": waiting.id})
         s.add(Notification(category="task_result", text="#41", ref="career:gen:rev:key:41"))
-        ids = done.id, waiting.id
-    assert careers.fold_batches() == 2 and careers.fold_batches() == 0
+        # (a batch whose number is another batch's task's number: each notice is renamed once)
+        other = Task(kind="careers", ref="career:gen:three", status="done", payload={"operation": "preview"})
+        s.add(other)
+        s.flush()
+        s.execute(text("INSERT INTO career_batches VALUES (:b,'gen','rev','preview','client-b',NULL,:t,'succeeded','[]','2026-12-02')"),
+                  {"b": done.id, "t": other.id})
+        s.add(Notification(category="task_result", text="#x", ref=f"career:gen:rev:key:{done.id}"))
+        ids, crossed = (done.id, waiting.id), other.id
+    assert careers.fold_batches() == 3 and careers.fold_batches() == 0
     with db.session() as s:
         first, second = (careers.Batch(s.get(Task, i)) for i in ids)
         assert (first.operation, first.revision, first.request_id, first.site_id, first.status) == ("preview", "rev", "client-a", "site-1", "partial")
         assert first.results[0]["count"] == 3
         assert (second.operation, second.request_id, second.status) == ("rediscover", "auto", "queued")
-        assert s.query(Notification).one().ref == f"career:gen:rev:key:{ids[0]}"
+        assert sorted(n.ref for n in s.query(Notification)) == sorted([f"career:gen:rev:key:{ids[0]}", f"career:gen:rev:key:{crossed}"])
         assert "career_batches" not in inspect(s.connection()).get_table_names()

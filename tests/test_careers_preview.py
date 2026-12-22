@@ -39,6 +39,10 @@ def test_history_and_privacy(app_env, monkeypatch):
     assert careers.execute(e["preview"]["task_id"])["status"] == "succeeded"
     data = careers.history(e["id"])["items"][0]["results"][0]
     assert data["count"] == 30 and len(data["samples"]) == 20
+    # (taken up again after its results were saved - the process ended before the queue marked it done - it gives
+    # them back whole: the queue writes what is returned as the task's result)
+    again = careers.execute(e["preview"]["task_id"])
+    assert again["status"] == "succeeded" and again["results"][0]["count"] == 30
     assert "private" not in str(data)
     with db.session() as s:
         assert s.query(Job).count() == 0
@@ -52,6 +56,17 @@ def test_history_and_privacy(app_env, monkeypatch):
     employers.remove(e["id"])
     with db.session() as s:
         assert s.query(Notification).filter_by(held=1).count() == 0
+
+
+def test_unfollowing_empties_what_was_read_of_the_sites(app_env, monkeypatch):
+    """The follow's tasks stay as a record of what was done; the postings they read do not outlive the follow."""
+    e = setup_follow()
+    monkeypatch.setattr(employers, "rows_for", lambda *args: [dict(source_id="42", title="Sample")])
+    assert careers.execute(e["preview"]["task_id"])["results"][0]["count"] == 1
+    employers.remove(e["id"])
+    with db.session() as s:
+        kept = s.get(Task, e["preview"]["task_id"]).result
+        assert kept["status"] == "succeeded" and "results" not in kept
 
 
 def test_remove_then_refollow_while_reading(app_env, monkeypatch):
