@@ -448,6 +448,11 @@ def test_posting_redirects_preserve_origin_route_and_parameters():
     for other in ("http://demo.test", "https://demo.test:9000", site + "/other-tenant", site + "/login"):
         assert not same(site + "/jobs/123", other + "/jobs/123")
     assert same(site + "/jobs/123", site + "/en-CA/jobs/123/intern?gh_src=board")
+    # a link written as http:// is opened as https:// on the same site: the same posting (it was kept with no description)
+    assert same("http://demo.test/jobs/123", site + "/jobs/123") and same("http://demo.test/jobs/123", site + "/jobs/123-intern")
+    assert not same("http://demo.test/jobs/123", "https://other.test/jobs/123") and not same("http://demo.test:8080/jobs/123", site + "/jobs/123")
+    for form in ("/job-application", "/job-apply", "-job-application"):
+        assert not same(site + "/jobs/123", site + "/jobs/123" + form), form
 
 
 def test_session_links_are_dropped_and_tracking_does_not_make_a_new_posting(site, monkeypatch):

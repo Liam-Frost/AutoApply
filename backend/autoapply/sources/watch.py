@@ -31,7 +31,7 @@ SYSTEM = ("You are given the links found on an employer's careers page. Pick the
 
 
 # (a whole step of the address: "application-engineer" is a title)
-_APPLYING = re.compile(r"apply(?:-now|-online)?|application(?:-form)?|candidature|postuler|log-?in|sign-?in|sign-?up|"
+_APPLYING = re.compile(r"(?:job-)?apply(?:-now|-online)?|(?:job-)?application(?:-form)?|candidature|postuler|log-?in|sign-?in|sign-?up|"
                        r"register|start(?:-application)?", re.I)
 
 
@@ -46,7 +46,11 @@ def _same_posting_page(asked: str, landed: str) -> bool:
         return [(k, v) for k, v in parse_qsl(query, keep_blank_values=True) if not _TRACKING.fullmatch(k)]
 
     a, b = urlsplit(asked), urlsplit(landed)
-    if (a.scheme, a.netloc.lower(), identity(a.query)) != (b.scheme, b.netloc.lower(), identity(b.query)):
+    # (a link the page wrote as http:// is opened as https:// on the same site - careers_readers.public_page - and is
+    # the same posting; the other way round is not: nothing is read from a page that left https)
+    if a.scheme != b.scheme and (a.scheme, b.scheme, a.port, b.port) != ("http", "https", None, None):
+        return False
+    if (a.hostname, a.port if a.scheme == b.scheme else None, identity(a.query)) != (b.hostname, b.port if a.scheme == b.scheme else None, identity(b.query)):
         return False
 
     def within(part: str, whole: str) -> bool:
