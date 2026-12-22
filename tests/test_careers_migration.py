@@ -257,3 +257,27 @@ def test_the_batch_table_of_an_earlier_build_is_folded_into_its_tasks(app_env):
         assert (second.operation, second.request_id, second.status) == ("rediscover", "auto", "queued")
         assert sorted(n.ref for n in s.query(Notification)) == sorted([f"career:gen:rev:key:{ids[0]}", f"career:gen:rev:key:{crossed}"])
         assert "career_batches" not in inspect(s.connection()).get_table_names()
+
+
+def test_the_fold_waits_for_a_worker_of_the_build_before(app_env):
+    """An update starts the new program while the old one finishes its task: that task reads and writes its batch in
+    the table. The table stays until it is done; a task of this build does not hold the fold back."""
+    from sqlalchemy import inspect, text
+    from autoapply import careers, db
+    from autoapply.models import Task
+
+    with db.session() as s:
+        s.execute(text("CREATE TABLE career_batches (id INTEGER PRIMARY KEY, generation VARCHAR, revision VARCHAR, operation VARCHAR, "
+                       "request_id VARCHAR, site_id VARCHAR, task_id INTEGER, status VARCHAR, results JSON, created_at DATETIME)"))
+        old = Task(kind="careers", ref="career:gen:one", status="running", payload={"operation": "preview"})
+        new = Task(kind="careers", ref="career:gen:two", status="running", payload={"operation": "preview", "revision": "rev"})
+        s.add_all([old, new])
+        s.flush()
+        s.execute(text("INSERT INTO career_batches VALUES (7,'gen','rev','preview','auto',NULL,:t,'running','[]','2026-12-01')"), {"t": old.id})
+        old_id = old.id
+    careers._FOLDED = False
+    assert careers.fold_batches() == 0 and not careers._FOLDED
+    with db.session() as s:
+        assert "career_batches" in inspect(s.connection()).get_table_names()
+        s.get(Task, old_id).status = "done"
+    assert careers.fold_batches() == 1 and careers._FOLDED

@@ -411,7 +411,12 @@ def _run_one(t: Task) -> None:
         row = s.get(Task, t.id)
         if not row or row.status != "running" or row.attempts != t.attempts:
             return
-        row.status, row.result, row.error, row.finished_at = status, result, error, now()
+        # (a handler that keeps its result on the task itself says so: what stands there - also what was emptied
+        # since, in another transaction - is not written over with the handler's copy of it)
+        kept = isinstance(result, dict) and result.get("_stored") and status == "done"
+        row.status, row.error, row.finished_at = status, error, now()
+        if not kept:
+            row.result = result
         if status == "waiting_human":      # what it waits for: handlers.resume_waiting() puts it back when that is dealt with
             row.payload = {**(row.payload or {}), "waits_for": waits_for}
         if single_run and t.kind == "apply" and status == "failed":

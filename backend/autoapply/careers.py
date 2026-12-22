@@ -76,6 +76,7 @@ def _find(s, rows, emp, revision=None):
 
 
 _OVER = ("succeeded", "partial", "failed", "superseded")
+_FOLDED = False      # has the batch table of an earlier build been folded into its tasks (fold_batches)?
 
 
 class Batch:
@@ -120,15 +121,24 @@ class Batch:
         self.task.result = {**(self.task.result or {}), "status": value}
 
 
-def fold_batches() -> int:
+def fold_batches(mine: int | None = None) -> int:
     """The table of batches of an earlier build, folded into the tasks they belonged to: what each asked for goes
     into its task's payload, what came of it into the task's result, and the notices that named a batch name its
-    task. The table is then dropped. Returns how many were folded."""
+    task. The table is then dropped. Returns how many were folded. ``mine``: the task the caller itself is running."""
     from sqlalchemy import inspect
 
+    global _FOLDED
     n = 0
     with db.session() as s:
         if "career_batches" not in inspect(s.connection()).get_table_names():
+            _FOLDED = True
+            return 0
+        # A careers task that is running and was not written by this build (it names no revision) belongs to a
+        # worker of the build before, still on its way out - an update starts the new program before the old one has
+        # finished - and reads and writes its batch in the table. The fold waits for it: it is tried again whenever
+        # the follows are listed, asked for something, or worked.
+        if any(t.id != mine and "revision" not in (t.payload or {})
+               for t in s.query(Task).filter(Task.kind == "careers", Task.status == "running")):
             return 0
         rows = s.execute(text("SELECT id,generation,revision,operation,request_id,site_id,task_id,status,results FROM career_batches")).all()
         moved = {}      # (generation, the batch's number) -> its task's number
@@ -148,6 +158,7 @@ def fold_batches() -> int:
             if len(parts) == 5 and (parts[1], parts[4]) in moved:
                 note.ref = ":".join([*parts[:4], moved[parts[1], parts[4]]])
         s.execute(text("DROP TABLE career_batches"))
+    _FOLDED = True
     return n
 
 
@@ -283,6 +294,8 @@ def _status(b):
 
 
 def submit(emp, op, body):
+    if not _FOLDED:
+        fold_batches()
     with edit() as (s, rows):
         e, f = _find(s, rows, emp)
         sid = body.get("site_id")
@@ -352,6 +365,8 @@ def _expire(s):
 
 
 def listing():
+    if not _FOLDED:
+        fold_batches()
     with edit() as (s, rows):
         _expire(s)
         out = []
@@ -642,13 +657,19 @@ def _latest(site, result, at):
 def execute(task_id, *, attempt=0):
     from . import i18n, notify
 
+    if not _FOLDED:
+        fold_batches(task_id)
     with edit() as (s, rows):
         _expire(s)
         b = _batch(s, task_id)
+        if b and b.revision is None and not _FOLDED:
+            # its batch is still in the earlier build's table, which waits for that build's worker: a minute later
+            b.task.due_at, b.task.started_at, b.task.status = now() + timedelta(seconds=60), None, "queued"
+            return {"status": "queued"}
         if not b or b.status not in ("queued", "running"):
-            # (whole, as it was saved: the queue writes what is returned here as the task's result - a task taken up
-            # again after its results were committed must not lose them)
-            return {**(b.task.result or {}), "status": b.status} if b else {"status": "superseded"}
+            # (as it was saved: a task taken up again after its results were committed must not lose them - what
+            # stands on the task stays, see tasks._run_one)
+            return {**(b.task.result or {}), "status": b.status, "_stored": True} if b else {"status": "superseded"}
         task = s.get(Task, task_id)
         if not attempt and task and task.status == "queued" and task.due_at and task.due_at.replace(tzinfo=timezone.utc) > now():
             return {"status": "queued"}
@@ -750,7 +771,9 @@ def execute(task_id, *, attempt=0):
             summary = notify.career_summary(status, results)
             s.add(Notification(category="task_result", text=f"#{b.id} · {i18n.tr(summary)}", ref=ref,
                                held=int(bool(db.get_setting("notify.task_result")))))
-        final = dict(b.task.result)      # (what the queue writes as the task's result when the handler returns)
+        # The result is on the task. The queue leaves it there: between here and the queue's own write the
+        # notices go out, and an unfollow in that time empties the result - a copy written back would restore it.
+        final = {**b.task.result, "_stored": True}
     if ref:
         notify.flush_careers()
     return final

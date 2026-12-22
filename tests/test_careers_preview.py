@@ -607,3 +607,21 @@ def test_rate_limited_discovery_keeps_one_cancellable_batch(app_env, monkeypatch
     row = careers.listing()[0]
     assert [a["reason"] for a in row["sites"]] == ["configured", "verified"] and row["sites"][1]["active"]
     assert row["preview"]["status"] == "queued"
+
+
+def test_an_unfollow_while_the_notices_go_out_is_not_undone_by_the_queue(app_env, monkeypatch):
+    """The results are on the task before the notices go out. Unfollowed in that moment, they are emptied - and the
+    queue, finishing the task, leaves what stands on it instead of writing the handler's copy back."""
+    from autoapply import handlers, tasks
+
+    assert tasks._handlers["careers"] is handlers._careers
+
+    e = setup_follow()
+    monkeypatch.setattr(employers, "rows_for", lambda *args: [dict(source_id="42", title="Sample")])
+    monkeypatch.setattr(notify, "flush_careers", lambda *a: employers.remove(e["id"]))
+    task = tasks._claim("background")
+    assert task.id == e["preview"]["task_id"]
+    tasks.run_one(task)
+    with db.session() as s:
+        row = s.get(Task, task.id)
+        assert row.status == "done" and row.result["status"] == "succeeded" and "results" not in row.result
