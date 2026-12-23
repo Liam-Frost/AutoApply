@@ -1170,3 +1170,11 @@ def test_a_receipt_that_names_another_postings_number_is_not_tied_by_the_title(s
     assert r.matches(receipt, receipt["url"], jid)
     assert r.matches({**receipt, "ties_to_posting": "Applied: Software Engineer Intern"}, receipt["url"], jid)
     assert not r.matches({**receipt, "ties_to_posting": "Applied: Software Engineer Intern (R-0000999999)"}, receipt["url"], jid)
+    # a number in the title, or one of another length beside it, is not another posting's number
+    with db.session() as s:
+        job = s.get(Job, jid)
+        job.title, job.source_id = "Software Development Engineer Intern - 2027", "1234567"
+    for tie in ("Software Development Engineer Intern - 2027", "Software Development Engineer Intern - 2027, applied 2026 12 24",
+                "Software Development Engineer Intern - 2027 (1234567)"):
+        assert r.matches({**receipt, "ties_to_posting": tie}, receipt["url"], jid)
+    assert not r.matches({**receipt, "ties_to_posting": "Software Development Engineer Intern - 2027 (7654321)"}, receipt["url"], jid)
