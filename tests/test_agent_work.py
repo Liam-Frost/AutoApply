@@ -852,13 +852,15 @@ def test_an_application_has_one_record_that_stands(agent):
     from autoapply.models import Draft, Job
 
     db.set_setting("submit.policy", "approve")
-    for _ in range(3):
+    for n in range(3):
         agent.ends.append(READY)
         tasks.enqueue("apply", ref=f"job:{agent.job}", payload={"job_id": agent.job}, dedupe=False)
         assert tasks.drain() == 1
         with db.session() as s:
             latest = s.get(Job, agent.job).application.drafts[-1].id
-            s.get(Draft, latest).review_status = "approved"      # (approved, and then the applicant has it worked again)
+            # (worked again twice, then approved: an approved record is not prepared anew - its approval is the
+            # draft's status, and the run sends it or leaves it approved)
+            s.get(Draft, latest).review_status = "approved" if n == 2 else "pending"
     assert [r[0] for r in _state(agent.job)[1]] == ["superseded", "superseded", "approved"]
     with db.session() as s:      # as an installation from before has them
         for d in s.get(Job, agent.job).application.drafts:
