@@ -313,3 +313,42 @@ def test_chat_answers_advance_only_the_revision_written_in_this_turn(app_env, mo
         assert len({r.request_id for r in receipts}) == (2 if intervene else 3)
         assert s.get(Draft, did).review_status == "pending"
         assert not s.query(Task).filter_by(status="queued", kind="apply").count()
+
+
+def test_one_record_says_a_draft_is_approved_and_one_what_was_approved(app_env):
+    """Whether the applicant approved a record is on the draft; what they approved is its version. Nothing is sent
+    before the draft is approved; an approval stands without a review row beside its version (a build before there
+    were versions wrote none); a change the program makes to the record takes the approval back; the applicant's own
+    change keeps it, for the version it made."""
+    from autoapply import db, delivery_review as review, drafts
+    from autoapply.agent import approval, work
+    from autoapply.models import Draft, ManifestReview
+    from test_onboarding_delivery import _app
+
+    aid = _app()
+    did = work.keep_record(aid, {"answers": [{"question": "Start date", "entered": "May"}]}, {}, "https://example.invalid/job")
+    with db.session() as s:
+        d = s.get(Draft, did)
+        mid = review.current(s, d).id
+        with pytest.raises(review.Conflict, match="approval_required"):
+            review.require_approved(s, d)
+    with pytest.raises(review.Conflict, match="approval_required"):
+        review.start_web(aid, mid)
+    drafts.approve(did)
+    with db.session() as s:
+        d = s.get(Draft, did)
+        assert review.require_approved(s, d).id == mid and approval.unchanged(d)
+        s.query(ManifestReview).delete()      # (as an approval of a build before: the status alone)
+        assert review.require_approved(s, d).id == mid
+        qid = d.answers[0]["id"]
+    drafts.edit_answer(did, qid, "June")      # their own word: the approval is of the version it made
+    with db.session() as s:
+        d = s.get(Draft, did)
+        newer = review.require_approved(s, d)
+        assert newer.id != mid and approval.unchanged(d)
+        with pytest.raises(review.Conflict, match="version_changed"):
+            review.require_approved(s, d, mid)      # (the version before is not what is approved)
+        review.record(s, d, reason="facts_changed")      # the program's change: the approval is taken back
+        assert d.review_status == "pending" and not approval.unchanged(d)
+        with pytest.raises(review.Conflict, match="approval_required"):
+            review.require_approved(s, d)

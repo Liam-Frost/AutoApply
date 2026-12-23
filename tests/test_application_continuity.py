@@ -12,6 +12,20 @@ from autoapply.models import Application, Document, Draft, Job
 from test_onboarding_journeys import _pdf
 
 
+def _stored_with_an_approval(d):
+    """What a build before 2.2.1 kept on an approved draft: digests of its record and files. Read now only where a
+    file from before is brought back (application_continuity)."""
+    from autoapply import config
+
+    files = {}
+    for item in d.materials or []:
+        name, path = item.get("name"), item.get("path")
+        if name:
+            location = config.DATA / path if path else None
+            files[name] = approval.content_digest(location) if location and location.is_file() else None
+    return {"record": approval.reviewed(d), "files": files, "pressed": False}
+
+
 @pytest.mark.parametrize("backend", ["nodriver", "playwright"])
 def test_dialog_between_upload_and_navigation(app_env, tmp_path, backend):
     db.set_setting("browser.nodriver_enabled", True)
@@ -126,7 +140,7 @@ def test_missing_approval_never_inferred(app_env, tmp_path):
     with db.session() as s:
         a, d, _ = previous(s, tmp_path)
         d.review_status = "approved"
-        d.schema = {"submission_authorization": approval.authorization(d)}
+        d.schema = {"submission_authorization": _stored_with_an_approval(d)}
         with pytest.raises(delivery_review.Conflict, match="approval_changed"):
             continuity.repair(s, a)
 
@@ -147,13 +161,13 @@ def test_original_approval_survives_repair(app_env, tmp_path):
     with db.session() as s:
         a, d, pdf = previous(s, tmp_path)
         d.review_status, d.approved_at = "approved", now()
-        d.schema = {"submission_authorization": approval.authorization(d)}
+        d.schema = {"submission_authorization": _stored_with_an_approval(d)}
         s.add(ApplicationEvent(application_id=a.id, source="user", new="approved"))
         s.flush()
         assert continuity.repair(s, a) == "approved_restored"
         m = delivery_review.latest(s, d)
         assert delivery_review.require_approved(s, d, m.id).id == m.id
-        assert d.schema["submission_authorization"]["files"][pdf.name] == approval.content_digest(pdf)
+        assert m.items_json[0]["sha256"] == approval.content_digest(pdf) and approval.unchanged(d)
         assert continuity.repair(s, a) == "no_legacy_files"
 
 
@@ -268,8 +282,8 @@ def test_pending_recovered_file_with_no_original_path(app_env, tmp_path):
         m.body_json = delivery_review._body(d)
     drafts.approve(d.id)
     with db.session() as s:
-        auth = s.get(Draft, d.id).schema["submission_authorization"]
-        assert auth["files"][pdf.name] == approval.content_digest(pdf)
+        d = s.get(Draft, d.id)      # (what was approved is the version's own record of its files)
+        assert delivery_review.latest(s, d).items_json[0]["sha256"] == approval.content_digest(pdf) and approval.unchanged(d)
 
 
 @pytest.mark.parametrize("mode,outcome", [("send", "ready"), ("send", "needs_you"), ("prepare", "material_pending")])
@@ -282,7 +296,7 @@ def test_single_run_stays_done_after_reconciliation(app_env, tmp_path, monkeypat
         a.status = "executing" if mode == "send" else "recon"
         if mode == "send":
             d.review_status = "approved"
-            d.schema = {"submission_authorization": approval.authorization(d)}
+            d.schema = {"submission_authorization": _stored_with_an_approval(d)}
         letter = Task(kind="cover_letter", status="done")
         t = Task(kind="apply", status="running", ref=f"job:{a.job_id}", attempts=1,
                  payload={"job_id": a.job_id, "single_run": True})

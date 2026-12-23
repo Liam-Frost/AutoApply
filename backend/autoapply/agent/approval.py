@@ -6,7 +6,7 @@ from pathlib import Path
 
 from sqlalchemy import text
 
-from .. import config, db
+from .. import db
 from ..models import Application, SENT, UNKNOWN
 
 
@@ -44,16 +44,6 @@ def reviewed(draft):
     return record_digest(job.id, job.apply_url, job.channel, draft.answers, draft.materials)
 
 
-def authorization(draft):
-    files = {}
-    for item in draft.materials or []:
-        name, path = item.get("name"), item.get("path")
-        if name:
-            location = config.DATA / path if path else None
-            files[name] = content_digest(location) if location and location.is_file() else None
-    return {"record": reviewed(draft), "files": files}
-
-
 def pressed(draft) -> bool:
     """Is a send of this application out and not accounted for? There is one record of that: its web attempt
     (delivery_review), opened before the press and closed when it is known what became of it. A flag on the approval
@@ -70,10 +60,18 @@ def pressed(draft) -> bool:
 
 
 def unchanged(draft) -> bool:
-    """Is the approval still of this very record and these files?"""
-    permit = (draft.schema or {}).get("submission_authorization")
-    return bool(permit) and not draft.schema.get("prior_submission") and authorization(draft) == {
-        "record": permit.get("record"), "files": permit.get("files")}
+    """Is the approval still of this very record? What an approval is of is written down once: the record's version
+    with its files (delivery_review's manifest). The draft used to carry digests of its own beside it
+    (``submission_authorization``), checked apart from the manifest's; a build before this one's stored ones are read
+    only where a file from before is brought back (application_continuity)."""
+    from sqlalchemy.orm import object_session
+
+    from .. import delivery_review
+
+    s = object_session(draft)
+    version = delivery_review.latest(s, draft) if s is not None else None
+    return (version is not None and draft.review_status == "approved" and not (draft.schema or {}).get("prior_submission")
+            and delivery_review.same_body(draft, version))
 
 
 def check_page(page, draft):
@@ -150,13 +148,19 @@ def reserve(token, uploaded, *, page=None, preflight=None, session=None, attempt
     if status != "approved":
         verification_recovery.guard(session, app, page is not None)
         return []
-    permit = (latest.schema or {}).get("submission_authorization") or authorization(latest)
     out = pressed(latest)
     if (page is None and out and attempt is None) or (page is not None and not out):
         raise ValueError("A send of this record was already started. Verify the outcome.")
-    for name, path in uploaded.items():
-        if name in permit["files"] and permit["files"][name] not in (None, content_digest(path)):
-            raise ValueError(f"The file {name!r} is not the approved version. Upload the approved file under its name.")
+    if attempt is None:
+        # (with ``attempt`` the files were just checked against the approved version where it was opened -
+        # delivery_review.check_uploads; here, at the press, they are checked against that same version once more)
+        from .. import delivery_review
+
+        version = delivery_review.latest(session, latest)
+        approved = {item["name"]: item.get("sha256") for item in (version.items_json if version else [])}
+        for name, path in uploaded.items():
+            if approved.get(name) and approved[name] != content_digest(path):
+                raise ValueError(f"The file {name!r} is not the approved version. Upload the approved file under its name.")
     probe = page if page is not None else preflight
     notes = check_page(probe, latest) if probe is not None else []
     if page is None and attempt is None:

@@ -316,7 +316,6 @@ def test_relocated_approval_preserves_only_matching_review_and_recovery(app_env,
         app = s.get(Application, aid)
         draft = app.drafts[-1]
         did = draft.id
-        permit = draft.schema["submission_authorization"]
         before = review.reference(review.require_approved(s, draft))
         state = {"snapshot": recovery.signature(app)}
         s.add(VerificationRecovery(application_id=aid, generation=4, phase="paused", state=state))
@@ -336,18 +335,15 @@ def test_relocated_approval_preserves_only_matching_review_and_recovery(app_env,
     db.init_db()
     with db.session() as s:
         draft = s.get(Draft, did)
-        restored = draft.schema["submission_authorization"]
         row = s.get(VerificationRecovery, aid)
         assert row.phase == "paused" and row.generation == 4
-        assert restored["files"] == permit["files"]
         if changed:
-            assert restored == permit and row.state == state
-            assert approval.reviewed(draft) != restored["record"]
+            assert row.state == state
             assert row.state["snapshot"] != recovery.signature(draft.application)
             with pytest.raises(review.Conflict, match="version_changed"):
                 review.require_approved(s, draft, mid)
         else:
-            assert restored == approval.authorization(draft)
+            assert approval.unchanged(draft)
             assert row.state["snapshot"] == recovery.signature(draft.application)
             assert review.reference(review.require_approved(s, draft, mid)) == before
 
