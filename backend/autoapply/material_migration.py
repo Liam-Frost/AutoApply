@@ -383,15 +383,18 @@ def prepare_restore(candidate: Path) -> dict:
             out = "1=0"
             if "delivery_attempts" in tables:      # (also a mail handed to the mailbox with no answer: it may be out)
                 out = "id IN (SELECT outgoing_id FROM delivery_attempts WHERE state IN ('sent','unknown','sending') AND outgoing_id IS NOT NULL)"
-            for oid, app_id, kind, in_reply_to, status, message_id in live.execute(
-                    f"SELECT id,application_id,kind,in_reply_to,status,message_id FROM outgoing WHERE status IN ('sent','sending','unknown') OR message_id<>'' OR {out}").fetchall():
-                old = saved.execute("SELECT application_id,status,message_id FROM outgoing WHERE id=?", (oid,)).fetchone()
+            placed: set[int] = set()      # numbers in the export given to mails carried under another number
+            for oid, app_id, kind, in_reply_to, status, message_id, written in live.execute(
+                    f"SELECT id,application_id,kind,in_reply_to,status,message_id,created_at FROM outgoing WHERE status IN ('sent','sending','unknown') OR message_id<>'' OR {out}").fetchall():
+                old = saved.execute("SELECT application_id,status,message_id,created_at FROM outgoing WHERE id=?", (oid,)).fetchone()
                 attempts = [r[0] for r in live.execute("SELECT state FROM delivery_attempts WHERE outgoing_id=? ORDER BY id", (oid,))] if "delivery_attempts" in tables else []
                 known = [r[0] for r in saved.execute("SELECT state FROM delivery_attempts WHERE outgoing_id=? ORDER BY id", (oid,))] if "delivery_attempts" in available else []
                 # (a mail that may be out goes with its application, also one the export does not hold yet: it used
                 # to be left behind, and the restored data wrote and sent it again)
                 target = application_in(app_id, bring=True) if app_id is not None and "jobs" in tables and "jobs" in available else app_id
-                same = old is not None and old[0] == target
+                # (the same mail: of the same application and written at the same time - not a mail that was just
+                # put under this number, nor another mail of the application that has the number in the export)
+                same = old is not None and old[0] == target and old[3] == written and oid not in placed
                 if same and (old[1], old[2]) == (status, message_id) and attempts == known:
                     continue
                 if app_id is not None and target is None:
@@ -408,6 +411,8 @@ def prepare_restore(candidate: Path) -> dict:
                     # mail is put in as a mail that went out. The record of what it carried is numbered by today's
                     # rows and stays in the copy kept beside the restore.
                     there = _carry_row(live, saved, "outgoing", oid, application_id=target, **held) if old is not None and not same else None
+                    if there is not None:
+                        placed.add(there)
                     if there is None:
                         _copy(live, saved, "outgoing", "id=?", (oid,))
                         saved.execute("UPDATE outgoing SET application_id=? WHERE id=?", (target, oid))

@@ -453,3 +453,39 @@ def test_a_restore_carries_what_went_out_by_posting_not_by_row_number(app_env):
         assert maybe.application_id == late.application.id and maybe.status not in ("draft", "failed")      # (not to be sent again)
         assert s.get(Outgoing, draft_id).status == "discarded"
         assert s.query(Outgoing).filter_by(message_id="m-reply").one().status == "sent"
+
+
+def test_a_mail_carried_under_another_number_is_not_written_over_by_the_next(app_env, tmp_path):
+    """Two replies of one application went out, numbered 1 and 2. In the export number 1 is another application's
+    mail: the first reply is put in under a free number - 2 - and the second, whose own number that is, must not be
+    taken for it and written over it. Both are in the restored data."""
+    import shutil
+    import sqlite3
+    from autoapply import config, db, material_migration
+    from autoapply.models import Application, Job, Outgoing, now
+
+    with db.session() as s:
+        ours = Job(source="manual", source_id="ours", title="Ours", company="Acme", apply_url="mailto:a@acme.example", channel="email")
+        other = Job(source="manual", source_id="other", title="Other", company="Acme", apply_url="mailto:b@acme.example", channel="email")
+        s.add_all([ours, other])
+        s.flush()
+        mine, theirs = Application(job_id=ours.id, status="submitted", submitted_at=now()), Application(job_id=other.id, status="draft_ready")
+        s.add_all([mine, theirs])
+        s.flush()
+        for n in (1, 2):
+            s.add(Outgoing(id=n, application_id=mine.id, kind="reply", in_reply_to=f"in-{n}", to="a@acme.example", subject=f"Re {n}", body="x",
+                           status="sent", message_id=f"out-{n}", sent_at=now()))
+        mine_id, theirs_id = mine.id, theirs.id
+    db.reset_engine()
+    candidate = tmp_path / "stage" / "app.db"
+    candidate.parent.mkdir()
+    shutil.copy2(config.DB_PATH, candidate)
+    with sqlite3.connect(candidate) as c:      # the export: neither reply yet, and number 1 is the other application's draft
+        c.create_function("autoapply_writer_v1", 0, lambda: 1)
+        c.execute("DELETE FROM outgoing")
+        c.execute("INSERT INTO outgoing (id,application_id,kind,\"to\",cc,subject,body,attachments,in_reply_to,status,error,message_id,thread_id,sent_from,sent_by,created_at) "
+                  "VALUES (1,?,'application','b@acme.example','','Other','x','[]','','draft','','','','','','2026-01-01 00:00:00')", (theirs_id,))
+    assert material_migration.prepare_restore(candidate)["sent_mail_kept"] == 2
+    with sqlite3.connect(candidate) as c:
+        assert sorted(r[0] for r in c.execute("SELECT message_id FROM outgoing WHERE application_id=?", (mine_id,))) == ["out-1", "out-2"]
+        assert c.execute("SELECT application_id,status FROM outgoing WHERE id=1").fetchone() == (theirs_id, "draft")
