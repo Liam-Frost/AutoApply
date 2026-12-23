@@ -1135,3 +1135,46 @@ def test_a_reminder_of_before_is_never_taken_for_a_retry(scenario):
     clock[0] += timedelta(hours=1)
     assert not take(ctx)
     assert (state()["phase"], state()["why"]) == ("needs_you", "blocked")
+
+
+def test_what_the_agent_read_after_a_verification_is_its_report(scenario):
+    """A verification stood in the way, and then the agent read the page: the posting is closed, nothing went out. That
+    is the outcome - it used to be overruled as "outcome unknown" because a verification had been met."""
+    from autoapply.agent import run, work
+    ctx, _ = scenario
+    with db.session() as s:
+        app = s.get(Application, ctx["app_id"])
+        app.drafts[-1].review_status = "superseded"
+        ctx.update(snapshot=r.signature(app), mode="auto")
+        jid = app.job_id
+    ctx.update(missing=True, handoff="timeout", pinned=True)
+    folder = work.folder_of(ctx["app_id"])
+    folder.mkdir(parents=True, exist_ok=True)
+    gone = run.Result(outcome="gone", record={"summary": "The posting says it is no longer accepting applications.",
+                                              "not_sent": "The form was replaced by 'This position is closed'."})
+    result = work._after(ctx["app_id"], jid, "", "", "auto", gone, folder, None, False, "playwright")
+    # (with no report, the same run is the recovery's: a cooldown, or an unknown outcome)
+    assert result.get("status") not in ("unknown", "cooldown") and state() is None
+    with db.session() as s:
+        assert s.get(Application, ctx["app_id"]).status != "submit_unknown"
+
+
+def test_a_receipt_that_names_another_postings_number_is_not_tied_by_the_title(scenario):
+    """Two postings of one employer share a title. The receipt names the other one's number: it is that one's."""
+    ctx, _ = scenario
+    with db.session() as s:
+        job = s.get(Application, ctx["app_id"]).job
+        job.title, job.source_id, jid = "Software Engineer Intern", "acme:R-0000123456", job.id
+    receipt = dict(words="Thank you for applying", url="https://acme.wd1.myworkdayjobs.example/userHome",
+                   ties_to_posting="Applied: Software Engineer Intern (R-0000123456)")
+    assert r.matches(receipt, receipt["url"], jid)
+    assert r.matches({**receipt, "ties_to_posting": "Applied: Software Engineer Intern"}, receipt["url"], jid)
+    assert not r.matches({**receipt, "ties_to_posting": "Applied: Software Engineer Intern (R-0000999999)"}, receipt["url"], jid)
+    # a number in the title, or one of another length beside it, is not another posting's number
+    with db.session() as s:
+        job = s.get(Job, jid)
+        job.title, job.source_id = "Software Development Engineer Intern - 2027", "1234567"
+    for tie in ("Software Development Engineer Intern - 2027", "Software Development Engineer Intern - 2027, applied 2026 12 24",
+                "Software Development Engineer Intern - 2027 (1234567)"):
+        assert r.matches({**receipt, "ties_to_posting": tie}, receipt["url"], jid)
+    assert not r.matches({**receipt, "ties_to_posting": "Software Development Engineer Intern - 2027 (7654321)"}, receipt["url"], jid)

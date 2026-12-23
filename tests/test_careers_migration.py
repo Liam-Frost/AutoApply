@@ -224,13 +224,20 @@ def test_other_eightfold_tenants_cannot_claim_a_builtin_identity(monkeypatch, mi
 
 
 def test_the_batch_table_of_an_earlier_build_is_folded_into_its_tasks(app_env):
-    """What a batch asked for and what came of it is on its task afterwards, a notice that named the batch names the
-    task, and the table is gone."""
+    """What a batch asked for and what came of it is on its task afterwards, and a notice that named the batch names the
+    task. The table stays for the build before - an update that is switched back reads its work from it - without what
+    the batches found; a batch that build has moved on since is folded again. Of an employer unfollowed before the
+    fold, nothing that was read is brought back."""
     from sqlalchemy import inspect, text
     from autoapply import careers, db
-    from autoapply.models import Notification, Task
+    from autoapply.models import CareerFollow, Notification, Task
 
     with db.session() as s:
+        s.add(CareerFollow(employer="acme", generation="gen", revision="rev", sites=[{"id": "site-1"}]))
+        left = Task(kind="careers", ref="career:left:one", status="done", payload={"operation": "preview"})
+        s.add(left)
+        s.flush()
+        left_id = left.id
         s.execute(text("CREATE TABLE career_batches (id INTEGER PRIMARY KEY, generation VARCHAR, revision VARCHAR, operation VARCHAR, "
                        "request_id VARCHAR, site_id VARCHAR, task_id INTEGER, status VARCHAR, results JSON, created_at DATETIME)"))
         done = Task(kind="careers", ref="career:gen:one", status="done", payload={"operation": "preview"}, result={"status": "partial"})
@@ -248,15 +255,26 @@ def test_the_batch_table_of_an_earlier_build_is_folded_into_its_tasks(app_env):
         s.execute(text("INSERT INTO career_batches VALUES (:b,'gen','rev','preview','client-b',NULL,:t,'succeeded','[]','2026-12-02')"),
                   {"b": done.id, "t": other.id})
         s.add(Notification(category="task_result", text="#x", ref=f"career:gen:rev:key:{done.id}"))
+        s.execute(text("INSERT INTO career_batches VALUES (900,'left','rev','preview','client-c','site-9',:t,'succeeded',:r,'2026-12-02')"),
+                  {"t": left_id, "r": '[{"site_id": "site-9", "outcome": "matched", "count": 2, "samples": [{"title": "Intern"}]}]'})
         ids, crossed = (done.id, waiting.id), other.id
-    assert careers.fold_batches() == 3 and careers.fold_batches() == 0
+    assert careers.fold_batches() == 4 and careers.fold_batches() == 0
     with db.session() as s:
         first, second = (careers.Batch(s.get(Task, i)) for i in ids)
         assert (first.operation, first.revision, first.request_id, first.site_id, first.status) == ("preview", "rev", "client-a", "site-1", "partial")
         assert first.results[0]["count"] == 3
         assert (second.operation, second.request_id, second.status) == ("rediscover", "auto", "queued")
         assert sorted(n.ref for n in s.query(Notification)) == sorted([f"career:gen:rev:key:{ids[0]}", f"career:gen:rev:key:{crossed}"])
-        assert "career_batches" not in inspect(s.connection()).get_table_names()
+        assert careers.Batch(s.get(Task, left_id)).results == []
+        assert "career_batches" in inspect(s.connection()).get_table_names()
+        assert {r for (r,) in s.execute(text("SELECT results FROM career_batches"))} == {"[]"}
+        # the build before, back after an update that was switched off, works the waiting batch
+        s.execute(text("UPDATE career_batches SET status='succeeded' WHERE id=42"))
+    careers._FOLDED = False
+    assert careers.fold_batches() == 1
+    with db.session() as s:
+        assert careers.Batch(s.get(Task, ids[1])).status == "succeeded"
+        assert sorted(n.ref for n in s.query(Notification)) == sorted([f"career:gen:rev:key:{ids[0]}", f"career:gen:rev:key:{crossed}"])
 
 
 def test_the_fold_waits_for_a_worker_of_the_build_before(app_env):

@@ -1122,3 +1122,24 @@ def test_an_approved_run_has_the_resume_and_documents_and_is_not_stopped_by_a_re
     last = agent.seen[-1]
     assert last["mode"] == "send" and transcript.name in last["files"]
     assert _state(agent.job)[0] == "submitted"
+
+
+def test_a_stop_said_while_the_run_waits_for_the_applicant_is_a_stop(agent):
+    """The run was waiting for a code when the applicant said stop: the wait ends, the agent is told the run is over
+    and reports that it needs them. That is their stop - it used to be read as a run that goes on, and the
+    application was put in the queue again."""
+    from autoapply import tasks
+    from autoapply.models import Job, Task
+
+    def stops():
+        with db.session() as s:
+            agent.work.stop(s.get(Job, agent.job).application.id)
+
+    agent.ends.append({"outcome": "needs_you", "stopped": "end_turn", "during": stops,
+                       "record": {"summary": "The site asked for a code from the applicant's mail."}})
+    tasks.enqueue("apply", ref=f"job:{agent.job}", payload={"job_id": agent.job})
+    assert tasks.drain() == 1
+    status, _, cards, _ = _state(agent.job)
+    assert status == "failed" and [k for k, _ in cards] == ["failed"]
+    with db.session() as s:
+        assert s.query(Task).filter_by(status="queued").count() == 0

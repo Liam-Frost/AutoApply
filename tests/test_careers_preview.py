@@ -654,7 +654,7 @@ def test_the_fold_is_held_while_an_update_switches_programs(app_env):
     careers._FOLDED = False
     careers.listing()
     with db.session() as s:
-        assert "career_batches" in inspect(s.connection()).get_table_names()      # (the old program still reads it)
+        assert not careers._FOLDED and "career_batches_folded" not in inspect(s.connection()).get_table_names()      # (the old program still reads it)
         s.add(Notification(category="task_result", text="#1", ref="career:gen:rev:key:1", held=1))
     assert notify.flush_careers() == 0      # (the notices wait for the fold: they name batches until then)
     with db.session() as s:
@@ -662,4 +662,5 @@ def test_the_fold_is_held_while_an_update_switches_programs(app_env):
     mark.unlink()
     careers.listing()
     with db.session() as s:
-        assert "career_batches" not in inspect(s.connection()).get_table_names()
+        # (folded now; the table itself stays for a way back to the build before)
+        assert careers._FOLDED and {"career_batches", "career_batches_folded"} <= set(inspect(s.connection()).get_table_names())

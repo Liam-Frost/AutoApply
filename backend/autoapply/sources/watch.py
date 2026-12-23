@@ -147,7 +147,7 @@ def links(page) -> list[dict[str, str]]:  # noqa: ANN001
     out, seen = [], set()
     for a in raw:
         href = a["href"]
-        if not href.startswith("https://") or href in seen or not a["text"]:
+        if not href.startswith(("https://", "http://")) or href in seen or not a["text"]:
             continue
         seen.add(href)
         out.append({"href": href, "text": a["text"], "location": a["location"], "near": a["near"] if a["near"] != a["text"] else ""})
@@ -386,7 +386,13 @@ def _collect(page, employer):
                 employer["partial"] = True
                 break
             for row in rows:
-                href = _clean(row["href"]) if row["href"].startswith("https://") else None
+                # (a posting's link written as http:// on the employer's own site is a posting's link, and is read
+                # at its https address like the page it stands on. It used to be dropped here, before any rule about
+                # postings was asked, and such a page read as having none.)
+                address = row["href"]
+                if address.startswith("http://") and urlparse(address).netloc == origin:
+                    address = "https://" + address[len("http://"):]
+                href = _clean(address) if address.startswith("https://") else None
                 if not href or urlparse(href).netloc != origin:
                     continue
                 if href != row["href"]:
