@@ -2189,7 +2189,7 @@ def list_tasks(limit: int = 100, task_id: int | None = None) -> list[dict[str, A
         work = s.query(Task)
         if task_id is not None:
             work = work.filter(Task.id == task_id)
-        rows = [{"id": t.id, "kind": t.kind, "label": humanize.task_label(t.kind, t.payload), "status": t.status, "ref": t.ref, "error": t.error, "result": t.result, "attempts": t.attempts,
+        rows = [{"id": t.id, "kind": t.kind, "label": humanize.task_label(t.kind, t.payload), "status": t.status, "ref": t.ref, "error": t.error, "result": careers.task_result(t), "attempts": t.attempts,
                  "created_at": t.created_at.isoformat(), "started_at": t.started_at.isoformat() if t.started_at else None,
                  "finished_at": t.finished_at.isoformat() if t.finished_at else None,
                  "due_at": t.due_at.isoformat() if t.due_at and t.status == "queued" else None,      # waiting for its time, not for its turn

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from autoapply import careers, db, employers, notify
-from autoapply.models import CareerBatch, Job, Notification, Task, now
+from autoapply.models import Job, Notification, Task, now
 from autoapply.sources.careers_access import Candidate
 
 
@@ -39,20 +39,34 @@ def test_history_and_privacy(app_env, monkeypatch):
     assert careers.execute(e["preview"]["task_id"])["status"] == "succeeded"
     data = careers.history(e["id"])["items"][0]["results"][0]
     assert data["count"] == 30 and len(data["samples"]) == 20
+    # (taken up again after its results were saved - the process ended before the queue marked it done - it gives
+    # them back whole: the queue writes what is returned as the task's result)
+    again = careers.execute(e["preview"]["task_id"])
+    assert again["status"] == "succeeded" and again["results"][0]["count"] == 30
     assert "private" not in str(data)
     with db.session() as s:
         assert s.query(Job).count() == 0
         note = s.query(Notification).filter_by(held=1).one()
         assert "Sample" not in note.text and "Demo" not in note.text
-        b = s.get(CareerBatch, e["preview"]["batch_id"])
-        b.created_at = now() - timedelta(days=31)
+        s.get(Task, e["preview"]["batch_id"]).created_at = now() - timedelta(days=31)
     assert "samples" not in careers.history(e["id"])["items"][0]["results"][0]
     with db.session() as s:
-        s.get(CareerBatch, e["preview"]["batch_id"]).created_at = now() - timedelta(days=91)
+        s.get(Task, e["preview"]["batch_id"]).created_at = now() - timedelta(days=91)
     assert not careers.history(e["id"])["items"]
     employers.remove(e["id"])
     with db.session() as s:
         assert s.query(Notification).filter_by(held=1).count() == 0
+
+
+def test_unfollowing_empties_what_was_read_of_the_sites(app_env, monkeypatch):
+    """The follow's tasks stay as a record of what was done; the postings they read do not outlive the follow."""
+    e = setup_follow()
+    monkeypatch.setattr(employers, "rows_for", lambda *args: [dict(source_id="42", title="Sample")])
+    assert careers.execute(e["preview"]["task_id"])["results"][0]["count"] == 1
+    employers.remove(e["id"])
+    with db.session() as s:
+        kept = s.get(Task, e["preview"]["task_id"]).result
+        assert kept["status"] == "succeeded" and "results" not in kept
 
 
 def test_remove_then_refollow_while_reading(app_env, monkeypatch):
@@ -237,8 +251,7 @@ def test_preview_retention_starts_on_completion_and_does_not_expire_waiting_task
     assert tasks._handlers["careers"] is handlers._careers
     e = setup_follow()
     with db.session() as s:
-        batch = s.get(CareerBatch, e["preview"]["batch_id"])
-        batch.created_at = now() - timedelta(days=100)
+        s.get(Task, e["preview"]["batch_id"]).created_at = now() - timedelta(days=100)
     assert careers.listing()[0]["preview"]["status"] == "queued"
     monkeypatch.setattr(employers, "rows_for", lambda *_: [dict(source_id="42", title="Intern")])
     task = tasks._claim("background")
@@ -506,11 +519,11 @@ def test_activity_retry_recovers_only_the_current_interrupted_batch(app_env, mon
         employers.update(e["id"], enabled=False)
     if state in ("expired", "written"):
         with db.session() as s:
-            batch = s.get(CareerBatch, e["preview"]["batch_id"])
+            batch = careers.Batch(s.get(Task, e["preview"]["batch_id"]))
             if state == "written":
                 batch.results = [{"outcome": "failed"}]
             else:
-                batch.created_at = now() - timedelta(days=100)
+                batch.task.created_at = batch.task.finished_at = now() - timedelta(days=100)
     if state != "interrupted":
         with pytest.raises(tasks.NothingToRetry):
             tasks.retry(tid)
@@ -558,7 +571,7 @@ def test_rate_limited_discovery_keeps_one_cancellable_batch(app_env, monkeypatch
         assert task.due_at.replace(tzinfo=timezone.utc) > now() + timedelta(minutes=29)
         assert task.status == "queued" and not task.finished_at
         assert not s.query(Notification).count()
-        assert s.query(CareerBatch).count() == 1
+        assert s.query(Task).filter_by(kind="careers").count() == 1
     if next_step in ("cancel", "replace"):
         if next_step == "cancel":
             employers.update(e["id"], enabled=False)
@@ -580,8 +593,9 @@ def test_rate_limited_discovery_keeps_one_cancellable_batch(app_env, monkeypatch
         return
     # the rate-limited board is kept and read again later on its own
     with db.session() as s:
-        assert s.query(CareerBatch).filter_by(task_id=tid).one().status == "failed"
-        retry = s.query(CareerBatch).filter(CareerBatch.task_id != tid, CareerBatch.operation == "rediscover").one()
+        assert careers.Batch(s.get(Task, tid)).status == "failed"
+        retry, = [careers.Batch(t) for t in s.query(Task).filter(Task.kind == "careers", Task.id != tid)
+                  if t.payload["operation"] == "rediscover"]
         assert retry.site_id == row["sites"][1]["id"] and retry.status == "queued"
         assert s.get(Task, retry.task_id).due_at.replace(tzinfo=timezone.utc) > now() + timedelta(minutes=29)
         s.get(Task, retry.task_id).due_at = now() - timedelta(seconds=1)
@@ -593,3 +607,59 @@ def test_rate_limited_discovery_keeps_one_cancellable_batch(app_env, monkeypatch
     row = careers.listing()[0]
     assert [a["reason"] for a in row["sites"]] == ["configured", "verified"] and row["sites"][1]["active"]
     assert row["preview"]["status"] == "queued"
+
+
+def test_an_unfollow_while_the_notices_go_out_is_not_undone_by_the_queue(app_env, monkeypatch):
+    """The results are on the task before the notices go out. Unfollowed in that moment, they are emptied - and the
+    queue, finishing the task, leaves what stands on it instead of writing the handler's copy back."""
+    from autoapply import handlers, tasks
+
+    assert tasks._handlers["careers"] is handlers._careers
+
+    e = setup_follow()
+    monkeypatch.setattr(employers, "rows_for", lambda *args: [dict(source_id="42", title="Sample")])
+    monkeypatch.setattr(notify, "flush_careers", lambda *a: employers.remove(e["id"]))
+    task = tasks._claim("background")
+    assert task.id == e["preview"]["task_id"]
+    tasks.run_one(task)
+    with db.session() as s:
+        row = s.get(Task, task.id)
+        assert row.status == "done" and row.result["status"] == "succeeded" and "results" not in row.result
+
+
+def test_the_list_of_tasks_shows_how_a_site_check_ended_not_what_it_read(app_env, monkeypatch):
+    """The postings a check read are shown in the previews, where their keeping time is applied - the list of tasks
+    shows only how the task ended."""
+    from fastapi.testclient import TestClient
+    from autoapply.api.main import app
+
+    e = setup_follow()
+    monkeypatch.setattr(employers, "rows_for", lambda *args: [dict(source_id="42", title="Sample")])
+    assert careers.execute(e["preview"]["task_id"])["results"][0]["count"] == 1
+    shown, = TestClient(app).get("/api/tasks", params={"task_id": e["preview"]["task_id"]}).json()
+    assert shown["result"] == {"status": "succeeded"}
+    assert careers.history(e["id"])["items"][0]["results"][0]["count"] == 1
+
+
+def test_the_fold_is_held_while_an_update_switches_programs(app_env):
+    from sqlalchemy import inspect, text
+    from autoapply import config
+
+    with db.session() as s:
+        s.execute(text("CREATE TABLE career_batches (id INTEGER PRIMARY KEY, generation VARCHAR, revision VARCHAR, operation VARCHAR, "
+                       "request_id VARCHAR, site_id VARCHAR, task_id INTEGER, status VARCHAR, results JSON, created_at DATETIME)"))
+    mark = config.DATA / "run" / "update-drain"
+    mark.parent.mkdir(parents=True, exist_ok=True)
+    mark.touch()
+    careers._FOLDED = False
+    careers.listing()
+    with db.session() as s:
+        assert "career_batches" in inspect(s.connection()).get_table_names()      # (the old program still reads it)
+        s.add(Notification(category="task_result", text="#1", ref="career:gen:rev:key:1", held=1))
+    assert notify.flush_careers() == 0      # (the notices wait for the fold: they name batches until then)
+    with db.session() as s:
+        assert s.query(Notification).filter_by(held=1).count() == 1
+    mark.unlink()
+    careers.listing()
+    with db.session() as s:
+        assert "career_batches" not in inspect(s.connection()).get_table_names()

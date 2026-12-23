@@ -12,8 +12,8 @@ from uuid import uuid4
 
 from sqlalchemy import func, text
 
-from . import db, employers, intake
-from .models import CareerBatch, CareerFollow, Job, Notification, Setting, Task, now
+from . import config, db, employers, intake
+from .models import CareerFollow, Job, Notification, Setting, Task, now
 from .sources.careers_access import _public_link, inspect_site
 
 
@@ -75,15 +75,130 @@ def _find(s, rows, emp, revision=None):
     return e, f
 
 
-def _batches(s, f):
-    return s.query(CareerBatch).filter_by(generation=f.generation)
+_OVER = ("succeeded", "partial", "failed", "superseded")
+_FOLDED = False      # has the batch table of an earlier build been folded into its tasks (fold_batches)?
 
 
-def _supersede(s, query):
-    pending = query.filter(CareerBatch.status.in_(("queued", "running")))
-    s.query(Task).filter(Task.id.in_(pending.with_entities(CareerBatch.task_id)), Task.status.in_(("queued", "held"))).update(
-        {"status": "cancelled", "finished_at": now()}, synchronize_session=False)
-    pending.update({"status": "superseded"})
+class Batch:
+    """One operation on a followed employer (rediscover, preview) is its task in the queue: what was asked is the
+    task's payload, what came of it the task's result. There was a table of batches beside the queue, each with a
+    status of its own that had to be reconciled with its task's before anything could be said about it."""
+
+    def __init__(self, task):
+        self.task = task
+
+    id = task_id = property(lambda b: b.task.id)
+    created_at = property(lambda b: b.task.created_at)
+    generation = property(lambda b: b.task.ref.split(":")[1])
+    revision = property(lambda b: b.task.payload.get("revision"))
+    operation = property(lambda b: b.task.payload.get("operation"))
+    request_id = property(lambda b: b.task.payload.get("request_id"))
+    site_id = property(lambda b: b.task.payload.get("site_id"))
+
+    @property
+    def results(self):
+        return (self.task.result or {}).get("results") or []
+
+    @results.setter
+    def results(self, rows):
+        self.task.result = {**(self.task.result or {}), "results": rows}
+
+    @property
+    def status(self):
+        t, held = self.task, (self.task.result or {}).get("status")
+        if t.status == "cancelled":
+            return "superseded"
+        if t.status == "failed":
+            return "failed"
+        if held in _OVER:
+            return held
+        if held == "running" and not (t.status == "queued" and t.attempts):      # (taken up again by the queue: it waits)
+            return "running"
+        return "queued" if t.status != "done" else "superseded"
+
+    @status.setter
+    def status(self, value):
+        self.task.result = {**(self.task.result or {}), "status": value}
+
+
+def fold_batches(mine: int | None = None) -> int:
+    """The table of batches of an earlier build, folded into the tasks they belonged to: what each asked for goes
+    into its task's payload, what came of it into the task's result, and the notices that named a batch name its
+    task. The table is then dropped. Returns how many were folded. ``mine``: the task the caller itself is running."""
+    from sqlalchemy import inspect
+
+    global _FOLDED
+    n = 0
+    with db.session() as s:
+        # (one at a time, from before the look at the table: two requests that both found it would both drop it)
+        s.execute(text("BEGIN IMMEDIATE"))
+        if "career_batches" not in inspect(s.connection()).get_table_names():
+            _FOLDED = True
+            return 0
+        # A careers task that is running and was not written by this build (it names no revision) belongs to a
+        # worker of the build before, still on its way out - an update starts the new program before the old one has
+        # finished - and reads and writes its batch in the table. The fold waits for it: it is tried again whenever
+        # the follows are listed, asked for something, or worked.
+        if any(t.id != mine and "revision" not in (t.payload or {})
+               for t in s.query(Task).filter(Task.kind == "careers", Task.status == "running")):
+            return 0
+        # (nor while an update is switching programs: the old one still answers the pages until it has let go, and
+        # reads the table when the employers are listed. The launcher removes this mark when the switch is over.)
+        if (config.DATA / "run" / "update-drain").exists():
+            return 0
+        rows = s.execute(text("SELECT id,generation,revision,operation,request_id,site_id,task_id,status,results FROM career_batches")).all()
+        moved = {}      # (generation, the batch's number) -> its task's number
+        for bid, generation, revision, operation, request_id, site_id, task_id, status, results in rows:
+            task = s.get(Task, task_id)
+            if task is None:
+                continue
+            task.payload = {**(task.payload or {}), "operation": operation, "revision": revision, "request_id": request_id, "site_id": site_id}
+            found = json.loads(results) if isinstance(results, str) else (results or [])
+            if status not in ("queued", "running") or found:
+                task.result = {"status": status, **({"results": found} if found else {})}
+            moved[generation, str(bid)] = str(task.id)
+            n += 1
+        # each notice is renamed once, from the number it was written with (a batch's number can be another's task's)
+        for note in s.query(Notification).filter(Notification.ref.startswith("career:")):
+            parts = note.ref.split(":")
+            if len(parts) == 5 and (parts[1], parts[4]) in moved:
+                note.ref = ":".join([*parts[:4], moved[parts[1], parts[4]]])
+        s.execute(text("DROP TABLE career_batches"))
+    _FOLDED = True
+    return n
+
+
+def task_result(task) -> dict:
+    """What the list of tasks shows of a task's result. Of a careers task only how it ended: the postings it read
+    are shown where their keeping time is applied (history), not in every list of tasks."""
+    if task.kind != "careers" or not isinstance(task.result, dict):
+        return task.result
+    return {"status": Batch(task).status} if task.ref.count(":") == 2 else {k: v for k, v in task.result.items() if k != "results"}
+
+
+def _batch(s, task_id):
+    task = s.get(Task, task_id) if task_id is not None else None
+    return Batch(task) if task is not None and task.kind == "careers" and task.ref.count(":") == 2 else None
+
+
+def _batches(s, f, **where):
+    """The follow's operations, oldest first."""
+    rows = s.query(Task).filter(Task.kind == "careers", Task.ref.startswith("career:" + f.generation + ":")).order_by(Task.id)
+    return [b for b in map(Batch, rows) if all(getattr(b, k) == v for k, v in where.items())]
+
+
+def _same_site(b, sid):
+    return not sid or b.site_id in (sid, None)
+
+
+def _supersede(s, batches):
+    for b in batches:
+        if b.status not in ("queued", "running"):
+            continue
+        if b.task.status in ("queued", "held"):
+            b.task.status, b.task.finished_at = "cancelled", now()
+        else:
+            b.status = "superseded"
 
 
 def _invalidate(s, f):
@@ -94,9 +209,8 @@ def _invalidate(s, f):
 
 
 def _changed(s, e, f):
-    if e["kind"] == "page" and _batches(s, f).filter(
-            CareerBatch.operation == "rediscover", CareerBatch.request_id.in_(["auto", "auto-" + f.revision]),
-            CareerBatch.status.in_(["queued", "running"])).first():
+    if e["kind"] == "page" and any(b.request_id in ("auto", "auto-" + f.revision) and b.status in ("queued", "running")
+                                   for b in _batches(s, f, operation="rediscover")):
         f.upgraded = False
     _invalidate(s, f)
     initialize(s, e)
@@ -123,7 +237,9 @@ def change(emp, body, *, remove=False):
             rows.remove(e)
             _supersede(s, _batches(s, f))
             s.query(Notification).filter(Notification.ref.startswith("career:" + f.generation + ":")).delete(synchronize_session=False)
-            _batches(s, f).delete()
+            for b in _batches(s, f):      # (what was read of the sites is not kept past the follow: the tasks stay, emptied)
+                if b.results or b.status not in ("queued", "running"):
+                    b.task.result = {"status": b.status, "expired": True}
             s.delete(f)
             return
         delta = {k: body[k] for k in ("enabled", "name", "priority") if k in body and body[k] != e.get(k)}
@@ -178,15 +294,12 @@ def site_change(emp, site_id, body):
 
 def _queue(s, f, op, request_id, sid, *, probe_failure=None):
     # (the operation is the batch's; kept on the task too so that the task list can name it - humanize.task_label)
-    payload = {"operation": op, **({"probe_failure": probe_failure} if probe_failure else {})}
+    payload = {"operation": op, "revision": f.revision, "request_id": request_id, "site_id": sid,
+               **({"probe_failure": probe_failure} if probe_failure else {})}
     task = Task(kind="careers", ref="career:" + f.generation + ":" + uuid4().hex, priority=90, payload=payload)
     s.add(task)
     s.flush()
-    batch = CareerBatch(generation=f.generation, revision=f.revision, operation=op,
-                        request_id=request_id, site_id=sid, task_id=task.id)
-    s.add(batch)
-    s.flush()
-    return batch
+    return Batch(task)
 
 
 def _status(b):
@@ -195,13 +308,14 @@ def _status(b):
 
 
 def submit(emp, op, body):
+    if not _FOLDED:
+        fold_batches()
     with edit() as (s, rows):
         e, f = _find(s, rows, emp)
-        _sync_tasks(s)
         sid = body.get("site_id")
-        q = _batches(s, f).filter_by(operation=op)
+        q = _batches(s, f, operation=op)
         request_id = "client-" + hashlib.sha256(body["request_id"].encode()).hexdigest()
-        old = q.filter_by(request_id=request_id).first()
+        old = next((b for b in q if b.request_id == request_id), None)
         if old:
             if (old.revision, old.site_id) != (body["revision"], sid):
                 raise Conflict(409)
@@ -214,44 +328,31 @@ def submit(emp, op, body):
             raise Conflict(404)
         if op == "preview" and not any(not sid or a["id"] == sid for a in _active(f)):
             raise Conflict(409)
-        if sid:
-            q = q.filter((CareerBatch.site_id == sid) | CareerBatch.site_id.is_(None))
-        _supersede(s, q)
+        _supersede(s, [b for b in q if _same_site(b, sid)])
         return _status(_queue(s, f, op, request_id, sid))
 
 
 def resume_batch(s, task):
     """Resume only an interrupted attempt, never replay a committed or superseded result."""
     _expire(s)
-    batch = s.query(CareerBatch).filter_by(task_id=task.id).first()
-    if task.status != "failed" or not batch or batch.status != "failed" or batch.results:
+    batch = _batch(s, task.id)
+    held = task.result or {}
+    if task.status != "failed" or not batch or batch.results or held.get("expired") or held.get("status") in ("succeeded", "partial", "superseded"):
         raise Conflict(409)
     follow = s.query(CareerFollow).filter_by(generation=batch.generation).first()
     if not follow or follow.revision != batch.revision:
         raise Conflict(409)
-    newer = _batches(s, follow).filter(CareerBatch.id > batch.id, CareerBatch.operation == batch.operation)
-    if batch.site_id:
-        newer = newer.filter((CareerBatch.site_id == batch.site_id) | CareerBatch.site_id.is_(None))
-    if newer.first():
+    if any(b.id > batch.id and _same_site(b, batch.site_id) for b in _batches(s, follow, operation=batch.operation)):
         raise Conflict(409)
-    batch.status = "queued"
+    task.result = {}
 
 
-def _sync_tasks(s):
-    """Reconcile queue cancellations and interrupted workers before reporting an active batch."""
-    active = s.query(CareerBatch, Task).join(Task, Task.id == CareerBatch.task_id).filter(
-        CareerBatch.status.in_(("queued", "running")))
-    for batch, task in active:
-        if task.status == "cancelled":
-            batch.status = "superseded"
-        elif task.status == "failed":
-            batch.status = "failed"
-        elif task.status == "queued" and task.attempts:
-            batch.status = "queued"
+def _finished(b):
+    at = b.task.finished_at or b.task.created_at
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
 
 
 def _expire(s):
-    _sync_tasks(s)
     cutoff = now() - timedelta(days=90)
     for f in s.query(CareerFollow):
         sites = []
@@ -265,18 +366,21 @@ def _expire(s):
         if sites != f.sites:
             f.sites = sites
     # A paused queue can retain a task for longer than the lifetime of its eventual samples.
-    completed = s.query(CareerBatch).outerjoin(Task, Task.id == CareerBatch.task_id).filter(
-        CareerBatch.status.notin_(("queued", "running")))
-    finished = func.coalesce(Task.finished_at, CareerBatch.created_at)
-    expired = completed.with_entities(CareerBatch.id).filter(finished <= cutoff)
-    s.query(CareerBatch).filter(CareerBatch.id.in_(expired)).delete(synchronize_session=False)
     s.query(Notification).filter(Notification.ref.startswith("career:"), Notification.created_at <= cutoff).delete(synchronize_session=False)
-    for b in completed.filter(finished <= now() - timedelta(days=30)):
-        if any("samples" in row for row in b.results):
+    old = s.query(Task).filter(Task.kind == "careers", func.coalesce(Task.finished_at, Task.created_at) <= now() - timedelta(days=30))
+    for b in map(Batch, old):
+        if b.status in ("queued", "running"):
+            continue
+        if _finished(b) <= cutoff:
+            if b.results or not (b.task.result or {}).get("expired"):      # (what it found is no longer kept, nor listed)
+                b.task.result = {"status": b.status, "expired": True}
+        elif any("samples" in row for row in b.results):
             b.results = [{k: v for k, v in row.items() if k != "samples"} for row in b.results]
 
 
 def listing():
+    if not _FOLDED:
+        fold_batches()
     with edit() as (s, rows):
         _expire(s)
         out = []
@@ -285,8 +389,8 @@ def listing():
             active = _active(f) if e["enabled"] else []
             data = {**e, "revision": f.revision, "sites": [_public(a, active) for a in f.sites]}
             for op in ("rediscover", "preview"):
-                last = _batches(s, f).filter_by(operation=op).order_by(CareerBatch.id.desc()).first()
-                data[op] = _status(last) if last else None
+                last = [b for b in _batches(s, f, operation=op) if not (b.task.result or {}).get("expired")]
+                data[op] = _status(last[-1]) if last else None
             out.append(data)
         return out
 
@@ -297,13 +401,10 @@ def history(emp, site_id=None, batch_id=None, cursor=None):
         _, f = _find(s, rows, emp)
         if site_id and not any(a["id"] == site_id for a in f.sites):
             raise Conflict(404)
-        q = _batches(s, f).filter_by(operation="preview")
-        if batch_id is not None:
-            q = q.filter_by(id=batch_id)
-        if cursor is not None:
-            q = q.filter(CareerBatch.id < cursor)
+        q = [b for b in _batches(s, f, operation="preview") if not (b.task.result or {}).get("expired")
+             and (batch_id is None or b.id == batch_id) and (cursor is None or b.id < cursor)]
         items = []
-        for b in q.order_by(CareerBatch.id.desc()):
+        for b in reversed(q):
             results = [r for r in b.results if not site_id or r["site_id"] == site_id]
             if site_id and not results and b.site_id != site_id:
                 continue
@@ -339,13 +440,12 @@ def _merge(f, found):
 def _retry_deferred(s, f, found, current):
     """A board that was rate limited is kept and read again later by itself, whatever else was verified."""
     delays = {_public_link("", hit.url): hit.retry_after for hit in found}
-    live = {x.site_id for x in _batches(s, f).filter(CareerBatch.operation == "rediscover",
-                                                     CareerBatch.status.in_(("queued", "running")))}
+    live = {x.site_id for x in _batches(s, f, operation="rediscover") if x.status in ("queued", "running")}
     for site in f.sites:
         if site["reason"] != "deferred" or site["id"] in live or site["id"] == current.site_id:
             continue
         batch = _queue(s, f, "rediscover", f"deferred-{site['id']}-{current.id}", site["id"])
-        s.get(Task, batch.task_id).due_at = now() + timedelta(seconds=max(delays.get(site["url"]) or 0, 60))
+        batch.task.due_at = now() + timedelta(seconds=max(delays.get(site["url"]) or 0, 60))
 
 
 def _entry(e, site):
@@ -548,10 +648,9 @@ def _preview(entry, preferences, probe_failure):
 
 
 def _still_running(s, batch_id, task_id, attempt):
-    batch = s.get(CareerBatch, batch_id)
-    task = s.get(Task, task_id)
-    return (batch and batch.status == "running" and batch.task_id == task_id and task
-            and task.attempts == attempt and task.status == ("running" if attempt else "queued"))
+    batch = _batch(s, task_id)
+    return (batch and batch.status == "running"
+            and batch.task.attempts == attempt and batch.task.status == ("running" if attempt else "queued"))
 
 
 _COMPLETE = {"matched", "unmatched", "empty"}
@@ -572,11 +671,19 @@ def _latest(site, result, at):
 def execute(task_id, *, attempt=0):
     from . import i18n, notify
 
+    if not _FOLDED:
+        fold_batches(task_id)
     with edit() as (s, rows):
         _expire(s)
-        b = s.query(CareerBatch).filter_by(task_id=task_id).first()
+        b = _batch(s, task_id)
+        if b and b.revision is None and not _FOLDED:
+            # its batch is still in the earlier build's table, which waits for that build's worker: a minute later
+            b.task.due_at, b.task.started_at, b.task.status = now() + timedelta(seconds=60), None, "queued"
+            return {"status": "queued"}
         if not b or b.status not in ("queued", "running"):
-            return {"status": b.status if b else "superseded"}
+            # (as it was saved: a task taken up again after its results were committed must not lose them - what
+            # stands on the task stays, see tasks._run_one)
+            return {**(b.task.result or {}), "status": b.status, "_stored": True} if b else {"status": "superseded"}
         task = s.get(Task, task_id)
         if not attempt and task and task.status == "queued" and task.due_at and task.due_at.replace(tzinfo=timezone.utc) > now():
             return {"status": "queued"}
@@ -632,7 +739,7 @@ def execute(task_id, *, attempt=0):
             r["outcome"] not in _COMPLETE for r in results) else "succeeded"
     ref = ""
     with edit() as (s, rows):
-        b = s.get(CareerBatch, bid)
+        b = _batch(s, bid)
         if not _still_running(s, bid, task_id, attempt):
             return {"status": "superseded"}
         f = s.query(CareerFollow).filter_by(generation=b.generation).one()
@@ -659,15 +766,15 @@ def execute(task_id, *, attempt=0):
                 _invalidate(s, f)
             if b.site_id is None or changed:
                 _retry_deferred(s, f, found, b)
-            if (b.site_id is None or changed) and _active(f) and not _batches(s, f).filter(CareerBatch.operation == "preview",
-                    CareerBatch.id > b.id, CareerBatch.revision == f.revision).first():
+            if (b.site_id is None or changed) and _active(f) and not any(
+                    x.id > b.id and x.revision == f.revision for x in _batches(s, f, operation="preview")):
                 failure = None
                 if status == "failed" and _active(f) == f.sites[:1] and e["kind"] == "page":
                     # A broken third-party board does not rule out postings on the configured page itself.
                     origin = urlsplit(e["url"]).hostname
                     failure = next((a.reason if a.reason in ("restricted", "timeout") else "failed"
                                     for a in found if urlsplit(a.url).hostname == origin), None)
-                _supersede(s, _batches(s, f).filter_by(operation="preview"))
+                _supersede(s, _batches(s, f, operation="preview"))
                 _queue(s, f, "preview", "after-" + str(b.id), None, probe_failure=failure)
         else:
             b.results = results
@@ -678,6 +785,9 @@ def execute(task_id, *, attempt=0):
             summary = notify.career_summary(status, results)
             s.add(Notification(category="task_result", text=f"#{b.id} · {i18n.tr(summary)}", ref=ref,
                                held=int(bool(db.get_setting("notify.task_result")))))
+        # The result is on the task. The queue leaves it there: between here and the queue's own write the
+        # notices go out, and an unfollow in that time empties the result - a copy written back would restore it.
+        final = {**b.task.result, "_stored": True}
     if ref:
         notify.flush_careers()
-    return {"status": status}
+    return final

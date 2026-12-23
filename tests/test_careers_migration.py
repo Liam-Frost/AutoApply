@@ -122,7 +122,7 @@ def _upgrade_twice(job):
         db.reset_engine()
         db.init_db()
         current = inspect(db.get_engine())
-        assert {"career_follows", "career_batches"} <= set(current.get_table_names())
+        assert "career_follows" in current.get_table_names() and "career_batches" not in current.get_table_names()
         assert {"career_evidence", "career_pending", "career_pairs"} <= {c["name"] for c in current.get_columns("jobs")}
         employer, = careers.listing()
         if index == 0:
@@ -135,7 +135,7 @@ def _upgrade_twice(job):
 
 def test_old_page_upgrades_once_and_can_retry_without_moving_approval(old_database, monkeypatch):
     from autoapply import careers, db, discover
-    from autoapply.models import CareerBatch, Job
+    from autoapply.models import Job, Task
     from autoapply.sources import watch
     from autoapply.sources.careers_access import Candidate
 
@@ -147,7 +147,7 @@ def test_old_page_upgrades_once_and_can_retry_without_moving_approval(old_databa
     upgraded = _upgrade_twice(job)
     assert watch.migrate_ids() == 0
     with db.session() as s:
-        assert s.query(CareerBatch).filter_by(operation="rediscover").one().status == "queued"
+        assert [careers.Batch(t).status for t in s.query(Task).filter_by(kind="careers") if t.payload["operation"] == "rediscover"] == ["queued"]
     probes = iter([[Candidate(employer["url"], "timeout")], [Candidate("https://jobs.lever.co/demo", "verified")]])
     monkeypatch.setattr(careers, "inspect_site", lambda *a, **kw: next(probes))
     assert careers.execute(upgraded["rediscover"]["task_id"])["status"] == "failed"
@@ -165,7 +165,7 @@ def test_old_page_upgrades_once_and_can_retry_without_moving_approval(old_databa
     with db.session() as s:
         alternative = s.query(Job).filter_by(source="lever").one()
         assert alternative.duplicate_of == 47 and alternative.application is None
-        assert s.query(CareerBatch).filter_by(operation="rediscover").count() == 2
+        assert sum(t.payload["operation"] == "rediscover" for t in s.query(Task).filter_by(kind="careers")) == 2
         # the page is no longer read; its posting is kept up to date through the new board's listing
         assert s.get(Job, 47).last_seen == alternative.last_seen and s.get(Job, 47).online
 
@@ -221,3 +221,63 @@ def test_other_eightfold_tenants_cannot_claim_a_builtin_identity(monkeypatch, mi
     monkeypatch.setattr(bigtech, "_get", lambda *a, **kw: pytest.fail("Must fail before reading any site"))
     with pytest.raises(ValueError):
         list(careers_readers.eightfold({"kind": "builtin", "ref": ref}, ["intern"], lambda *_: True))
+
+
+def test_the_batch_table_of_an_earlier_build_is_folded_into_its_tasks(app_env):
+    """What a batch asked for and what came of it is on its task afterwards, a notice that named the batch names the
+    task, and the table is gone."""
+    from sqlalchemy import inspect, text
+    from autoapply import careers, db
+    from autoapply.models import Notification, Task
+
+    with db.session() as s:
+        s.execute(text("CREATE TABLE career_batches (id INTEGER PRIMARY KEY, generation VARCHAR, revision VARCHAR, operation VARCHAR, "
+                       "request_id VARCHAR, site_id VARCHAR, task_id INTEGER, status VARCHAR, results JSON, created_at DATETIME)"))
+        done = Task(kind="careers", ref="career:gen:one", status="done", payload={"operation": "preview"}, result={"status": "partial"})
+        waiting = Task(kind="careers", ref="career:gen:two", payload={"operation": "rediscover"})
+        s.add_all([done, waiting])
+        s.flush()
+        s.execute(text("INSERT INTO career_batches VALUES (41,'gen','rev','preview','client-a','site-1',:t,'partial',:r,'2026-12-01')"),
+                  {"t": done.id, "r": '[{"site_id": "site-1", "outcome": "matched", "count": 3}]'})
+        s.execute(text("INSERT INTO career_batches VALUES (42,'gen','rev','rediscover','auto',NULL,:t,'queued','[]','2026-12-01')"), {"t": waiting.id})
+        s.add(Notification(category="task_result", text="#41", ref="career:gen:rev:key:41"))
+        # (a batch whose number is another batch's task's number: each notice is renamed once)
+        other = Task(kind="careers", ref="career:gen:three", status="done", payload={"operation": "preview"})
+        s.add(other)
+        s.flush()
+        s.execute(text("INSERT INTO career_batches VALUES (:b,'gen','rev','preview','client-b',NULL,:t,'succeeded','[]','2026-12-02')"),
+                  {"b": done.id, "t": other.id})
+        s.add(Notification(category="task_result", text="#x", ref=f"career:gen:rev:key:{done.id}"))
+        ids, crossed = (done.id, waiting.id), other.id
+    assert careers.fold_batches() == 3 and careers.fold_batches() == 0
+    with db.session() as s:
+        first, second = (careers.Batch(s.get(Task, i)) for i in ids)
+        assert (first.operation, first.revision, first.request_id, first.site_id, first.status) == ("preview", "rev", "client-a", "site-1", "partial")
+        assert first.results[0]["count"] == 3
+        assert (second.operation, second.request_id, second.status) == ("rediscover", "auto", "queued")
+        assert sorted(n.ref for n in s.query(Notification)) == sorted([f"career:gen:rev:key:{ids[0]}", f"career:gen:rev:key:{crossed}"])
+        assert "career_batches" not in inspect(s.connection()).get_table_names()
+
+
+def test_the_fold_waits_for_a_worker_of_the_build_before(app_env):
+    """An update starts the new program while the old one finishes its task: that task reads and writes its batch in
+    the table. The table stays until it is done; a task of this build does not hold the fold back."""
+    from sqlalchemy import inspect, text
+    from autoapply import careers, db
+    from autoapply.models import Task
+
+    with db.session() as s:
+        s.execute(text("CREATE TABLE career_batches (id INTEGER PRIMARY KEY, generation VARCHAR, revision VARCHAR, operation VARCHAR, "
+                       "request_id VARCHAR, site_id VARCHAR, task_id INTEGER, status VARCHAR, results JSON, created_at DATETIME)"))
+        old = Task(kind="careers", ref="career:gen:one", status="running", payload={"operation": "preview"})
+        new = Task(kind="careers", ref="career:gen:two", status="running", payload={"operation": "preview", "revision": "rev"})
+        s.add_all([old, new])
+        s.flush()
+        s.execute(text("INSERT INTO career_batches VALUES (7,'gen','rev','preview','auto',NULL,:t,'running','[]','2026-12-01')"), {"t": old.id})
+        old_id = old.id
+    careers._FOLDED = False
+    assert careers.fold_batches() == 0 and not careers._FOLDED
+    with db.session() as s:
+        assert "career_batches" in inspect(s.connection()).get_table_names()
+        s.get(Task, old_id).status = "done"
+    assert careers.fold_batches() == 1 and careers._FOLDED
