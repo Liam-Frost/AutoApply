@@ -646,3 +646,31 @@ def test_an_oracle_board_that_could_not_load_its_list_is_not_an_empty_board(serv
             list(careers_readers.oracle(e, lambda *_: False))
     else:
         assert list(careers_readers.oracle(e, lambda *_: False)) == [] and not e.get("partial")
+
+
+def test_a_posting_link_written_as_http_on_the_employers_site_is_collected(monkeypatch):
+    """The employer's page is read over https and writes its postings' links as http://: they are postings' links (each
+    is opened as https). They are read at their https address. They used to be dropped before any rule was asked, and the page read as having none."""
+    class Frame:
+        url = "https://demo.test/careers"
+        first = None
+
+        def get_by_role(self, role, name):
+            return self
+
+        def locator(self, selector):
+            return self
+
+        def count(self):
+            return 0
+
+    class Page:
+        frames = [Frame()]
+
+    monkeypatch.setattr(watch, "_structured", lambda f: [])
+    monkeypatch.setattr(watch, "links", lambda f: [{"href": "http://demo.test/jobs/1", "text": "Intern"},
+                                                   {"href": "http://demo.test/jobs/2", "text": "Analyst"},
+                                                   {"href": "http://other.test/jobs/3", "text": "Elsewhere"}])
+    rows = watch._collect(Page(), {"url": "https://demo.test/careers"})
+    assert [(r["href"], r["raw"]) for r in rows] == [("https://demo.test/jobs/1", "http://demo.test/jobs/1"),
+                                                     ("https://demo.test/jobs/2", "http://demo.test/jobs/2")]

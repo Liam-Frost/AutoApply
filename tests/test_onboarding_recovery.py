@@ -392,3 +392,57 @@ def test_restore_does_not_resend_an_email_application_that_was_running_in_the_co
         assert {s.get(Job, t.payload["job_id"]).channel: (t.status, t.payload.get("waits_for"))
                 for t in s.query(Task).filter_by(kind="apply")} == {
                     "email": ("waiting_human", "interrupted"), "web": ("queued", None)}
+
+
+def test_a_restore_carries_what_went_out_by_posting_not_by_row_number(app_env):
+    """An export is older than today's data, and its rows are not numbered alike: a posting found since has the number
+    another has in the export. What went out is carried to the same posting - the receipt is not written onto the
+    posting that has the number - and a posting the export does not hold yet comes with its application and its mail,
+    so that the next scan does not apply to it by mail again. A draft the export holds, replaced since by a mail that
+    was sent, is not left open to be sent as well."""
+    from sqlalchemy import text
+    from autoapply import backup, db
+    from autoapply.models import Application, Job, Outgoing, now
+
+    with db.session() as s:
+        kept = Job(source="manual", source_id="kept", title="Kept", company="Acme", apply_url="mailto:a@acme.example", channel="email")
+        early = Job(source="manual", source_id="early", title="Early", company="Acme", apply_url="https://acme.example/jobs/1")
+        s.add_all([kept, early])
+        s.flush()
+        answering = Application(job_id=kept.id, status="submitted", submitted_at=now())
+        open_one = Application(job_id=early.id, status="draft_ready")
+        s.add_all([answering, open_one])
+        s.flush()
+        draft = Outgoing(application_id=answering.id, kind="reply", in_reply_to="m-in", to="a@acme.example", subject="Re", body="First wording", status="draft")
+        s.add(draft)
+        s.flush()
+        early_id, open_id, answering_id, draft_id = early.id, open_one.id, answering.id, draft.id
+    exported = backup.export()
+    with db.session() as s:
+        # the posting the export knows under this number is gone; another one, found since, has the number now
+        s.execute(text("DELETE FROM applications WHERE id=:a"), {"a": open_id})
+        s.execute(text("DELETE FROM jobs WHERE id=:j"), {"j": early_id})
+        s.flush()
+        late = Job(id=early_id, source="manual", source_id="late", title="Late", company="Acme", apply_url="mailto:b@acme.example", channel="email")
+        s.add(late)
+        s.flush()
+        sent_app = Application(id=open_id, job_id=late.id, status="submitted", submitted_at=now(), channel="email")
+        s.add(sent_app)
+        s.flush()
+        s.add(Outgoing(application_id=sent_app.id, to="b@acme.example", subject="Late", body="Application", status="sent", message_id="m-late", sent_at=now()))
+        # the reply the export holds as a draft was replaced, and the new one sent
+        s.get(Outgoing, draft_id).status = "discarded"
+        s.add(Outgoing(application_id=answering_id, kind="reply", in_reply_to="m-in", to="a@acme.example", subject="Re", body="Second wording",
+                       status="sent", message_id="m-reply", sent_at=now()))
+    db.reset_engine()
+    backup.restore(exported["path"])
+    db.init_db()
+    with db.session() as s:
+        old = s.query(Job).filter_by(source_id="early").one()
+        assert old.application.status == "draft_ready" and old.application.submitted_at is None      # (not the other posting's receipt)
+        late = s.query(Job).filter_by(source_id="late").one()
+        assert late.application.status == "submitted"
+        mail = s.query(Outgoing).filter_by(message_id="m-late").one()
+        assert mail.application_id == late.application.id and mail.status == "sent"
+        assert s.get(Outgoing, draft_id).status == "discarded"
+        assert s.query(Outgoing).filter_by(message_id="m-reply").one().status == "sent"

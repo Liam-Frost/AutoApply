@@ -188,7 +188,21 @@ def matches(confirmation, page_url, job_id):
         title = " ".join(str(job.title or "").split()).casefold()
         keys = [k.casefold() for k in [str(_posting_number(job) or job.source_id or ""), *_numbers(job)] if len(k) >= 5]
         # (whole: "R-0000123456" is not in "R-00001234567", another posting's number on the same site)
-    return bool(title and title in tie or any(re.search(r"(?<![\w-])" + re.escape(k) + r"(?![\w-])", tie) for k in keys))
+    if any(re.search(r"(?<![\w-])" + re.escape(k) + r"(?![\w-])", tie) for k in keys):
+        return True
+    # (the title alone ties it only when the receipt names no posting number: two postings of one employer often
+    # share a title, and a receipt that names another one's number is that one's)
+    return bool(title and title in tie and not (keys and _other_number(tie, keys)))
+
+
+def _other_number(tie: str, keys: list[str]) -> bool:
+    """Does the text name a posting number that is not one of ``keys``? A number is read as the site writes this
+    posting's own: the same letters before it, digits after."""
+    for k in keys:
+        m = re.fullmatch(r"([^\d]*)(\d{4,})", k)
+        if m and any(found != m.group(2) for found in re.findall(r"(?<![\w-])" + re.escape(m.group(1)) + r"(\d{4,})(?![\w-])", tie)):
+            return True
+    return False
 
 
 def clear(s, app):

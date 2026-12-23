@@ -124,7 +124,13 @@ class Batch:
 def fold_batches(mine: int | None = None) -> int:
     """The table of batches of an earlier build, folded into the tasks they belonged to: what each asked for goes
     into its task's payload, what came of it into the task's result, and the notices that named a batch name its
-    task. The table is then dropped. Returns how many were folded. ``mine``: the task the caller itself is running."""
+    task. Returns how many were folded. ``mine``: the task the caller itself is running.
+
+    The table itself stays, with what each batch asked for: this program may be the candidate of an update that is
+    switched back before it is found healthy, and the build before reads its work from that table - dropped at the
+    first start, its scans could not run after the way back. What was folded is remembered beside it (a batch is
+    folded again only when that build has moved it on since), and what the batches found is taken out of the table,
+    so that it is kept in one place and for the time it is kept there."""
     from sqlalchemy import inspect
 
     global _FOLDED
@@ -146,24 +152,37 @@ def fold_batches(mine: int | None = None) -> int:
         # reads the table when the employers are listed. The launcher removes this mark when the switch is over.)
         if (config.DATA / "run" / "update-drain").exists():
             return 0
+        s.execute(text("CREATE TABLE IF NOT EXISTS career_batches_folded (id INTEGER PRIMARY KEY, status VARCHAR)"))
+        folded = dict(s.execute(text("SELECT id,status FROM career_batches_folded")).all())
         rows = s.execute(text("SELECT id,generation,revision,operation,request_id,site_id,task_id,status,results FROM career_batches")).all()
+        followed = {f.generation: {a["id"] for a in f.sites or []} for f in s.query(CareerFollow)}
         moved = {}      # (generation, the batch's number) -> its task's number
         for bid, generation, revision, operation, request_id, site_id, task_id, status, results in rows:
+            if folded.get(bid) == status:
+                continue
             task = s.get(Task, task_id)
             if task is None:
                 continue
             task.payload = {**(task.payload or {}), "operation": operation, "revision": revision, "request_id": request_id, "site_id": site_id}
             found = json.loads(results) if isinstance(results, str) else (results or [])
+            # (what it read is the follow's: of an employer unfollowed since, or of a page taken off the follow -
+            # a fold put off by an update comes after that - nothing is brought back)
+            if generation not in followed or (site_id and site_id not in followed[generation]):
+                found = []
+            else:
+                found = [row for row in found if not row.get("site_id") or row["site_id"] in followed[generation]]
             if status not in ("queued", "running") or found:
                 task.result = {"status": status, **({"results": found} if found else {})}
-            moved[generation, str(bid)] = str(task.id)
+            if bid not in folded:
+                moved[generation, str(bid)] = str(task.id)
+            s.execute(text("INSERT OR REPLACE INTO career_batches_folded (id,status) VALUES (:i,:s)"), {"i": bid, "s": status})
+            s.execute(text("UPDATE career_batches SET results='[]' WHERE id=:i"), {"i": bid})
             n += 1
         # each notice is renamed once, from the number it was written with (a batch's number can be another's task's)
         for note in s.query(Notification).filter(Notification.ref.startswith("career:")):
             parts = note.ref.split(":")
             if len(parts) == 5 and (parts[1], parts[4]) in moved:
                 note.ref = ":".join([*parts[:4], moved[parts[1], parts[4]]])
-        s.execute(text("DROP TABLE career_batches"))
     _FOLDED = True
     return n
 

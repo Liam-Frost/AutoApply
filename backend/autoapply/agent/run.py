@@ -200,6 +200,7 @@ class Desk:
 
     manifest_id: int | None = None
     send_requested = False
+    send_refused = ""        # why the last `sending` was turned down, until the next action has been given back once
 
     def __init__(self, folder: Path, hands: Hands, *, site: str, mode: str, login: str = "", answers: dict[str, str] | None = None, job_id: int | None = None,
                  home: str = "", on_hand: Any = None, heard: int | None = None) -> None:
@@ -392,6 +393,24 @@ class Desk:
 
         def kept(t: llm.Tool) -> llm.Tool:
             def run(**kw: Any) -> Any:
+                if t.name in ("click", "press", "script", "steps") and self.send_refused:
+                    # `sending` was turned down, and this action was asked for with it, before its answer was read
+                    # (several calls in one turn run one after the other). It is given back once, with the answer:
+                    # nothing is switched off, and the same call goes through when the agent makes it again.
+                    why, self.send_refused = self.send_refused, ""
+                    raise ValueError("Not carried out: `sending` was turned down just before this (" + why + "). If you decided on this "
+                                     "action before reading that, decide again; make the same call again if you still mean it.")
+                if t.name == "sending":
+                    try:
+                        out = run_checked(**kw)
+                    except Exception as e:
+                        self.send_refused = self._clean(str(e))[:300] or type(e).__name__
+                        raise
+                    self.send_refused = "" if str(out).startswith("noted.") else str(out)[:300]
+                    return out
+                return run_checked(**kw)
+
+            def run_checked(**kw: Any) -> Any:
                 if getattr(self.hands.page, "_verification_private", False) and t.name not in ("log", "report"):
                     raise ValueError("Verification incomplete. Stop and report without another action.")
                 dialogs = getattr(self.hands, "dialogs", None)

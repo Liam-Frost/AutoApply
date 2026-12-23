@@ -262,6 +262,38 @@ def verify_archive(staging: Path, *, relocating=False):
         saved.commit()
 
 
+def _job_in(live, saved, job_id):
+    """The export's row for one of today's postings, or None."""
+    row = live.execute("SELECT source,source_id FROM jobs WHERE id=?", (job_id,)).fetchone()
+    found = saved.execute("SELECT id FROM jobs WHERE source=? AND source_id=?", tuple(row)).fetchone() if row else None
+    return found[0] if found else None
+
+
+def _carry_row(live, saved, table, row_id, **put) -> int:
+    """One row of today's data put into the export: under its own number when that is free there, under a new one when
+    another row has it. Returns its number in the export."""
+    there = {row[1] for row in saved.execute(f'PRAGMA table_info("{table}")')}
+    cols = [row[1] for row in live.execute(f'PRAGMA table_info("{table}")') if row[1] in there]
+    names = ",".join(f'"{c}"' for c in cols)
+    row = {**dict(zip(cols, live.execute(f'SELECT {names} FROM "{table}" WHERE id=?', (row_id,)).fetchone(), strict=True)), **put}
+    if saved.execute(f'SELECT 1 FROM "{table}" WHERE id=?', (row_id,)).fetchone():
+        del row["id"]
+    names = ",".join(f'"{c}"' for c in row)
+    return saved.execute(f'INSERT INTO "{table}" ({names}) VALUES ({",".join("?" * len(row))})', tuple(row.values())).lastrowid
+
+
+def _answered(saved, oid, application, kind, in_reply_to) -> None:
+    """A mail that went out closes what the export still holds open in its place - the draft it replaced, which the
+    export knew as waiting to be sent - and that draft's card."""
+    if application is None:
+        return
+    for (old,) in saved.execute("SELECT id FROM outgoing WHERE application_id=? AND kind=? AND in_reply_to=? AND id<>? AND status IN ('draft','failed')",
+                                (application, kind, in_reply_to, oid)).fetchall():
+        saved.execute("UPDATE outgoing SET status='discarded' WHERE id=?", (old,))
+        if "todos" in _tables(saved):
+            saved.execute("UPDATE todos SET status='done' WHERE kind='mail_out' AND ref=? AND status='open'", (f"mail:{old}",))
+
+
 def _copy(live, saved, table, where, params) -> list:
     """Rows of today's data written into the export whole, in the columns both have. Returns their ids."""
     if table not in _tables(live) or table not in _tables(saved):
@@ -312,35 +344,79 @@ def prepare_restore(candidate: Path) -> dict:
                 there = saved.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] if table in available else 0
                 if here > there:
                     told["newer_than_export"][table] = here - there
-        if "applications" in tables and "applications" in available:
-            for aid, job_id, status, submitted_at, evidence in live.execute(
-                    "SELECT id,job_id,status,submitted_at,evidence FROM applications "
+        # A row of today's data and a row of the export are the same thing when they are the same posting - where it
+        # was found and under which number there - not when they carry the same row number: an export from before
+        # another restore numbers what came after it differently, and a receipt was written onto the posting that
+        # happened to have the number.
+        apps: dict[int, int] = {}      # today's application -> the export's
+
+        def application_in(aid: int, *, bring: bool) -> int | None:
+            if aid in apps:
+                return apps[aid]
+            found = live.execute("SELECT job_id FROM applications WHERE id=?", (aid,)).fetchone()
+            job = _job_in(live, saved, found[0]) if found else None
+            if job is None and found and bring:
+                # (the export does not hold the posting yet: the next scan finds it again and it is applied to again
+                # - by mail, a second mail. What went out goes with its posting.)
+                job = _carry_row(live, saved, "jobs", found[0])
+            old = saved.execute("SELECT id FROM applications WHERE job_id=?", (job,)).fetchone() if job is not None else None
+            if old is None and job is not None and bring:
+                old = (_carry_row(live, saved, "applications", aid, job_id=job),)
+            if old is not None:
+                apps[aid] = old[0]
+            return apps.get(aid)
+
+        if "applications" in tables and "applications" in available and "jobs" in tables and "jobs" in available:
+            for aid, status, submitted_at, evidence in live.execute(
+                    "SELECT id,status,submitted_at,evidence FROM applications "
                     "WHERE submitted_at IS NOT NULL OR status IN ('submitted','confirmed','submit_unknown')").fetchall():
-                if not saved.execute("SELECT 1 FROM jobs WHERE id=?", (job_id,)).fetchone():
-                    continue      # (the export has no such posting: nothing in it can apply to it again)
-                old = saved.execute("SELECT id,status,submitted_at FROM applications WHERE job_id=?", (job_id,)).fetchone()
-                if old is None and not saved.execute("SELECT 1 FROM applications WHERE id=?", (aid,)).fetchone():
-                    _copy(live, saved, "applications", "id=?", (aid,))
-                elif old and old[2] is None and old[1] not in ("submitted", "confirmed") and old[1] != status:
-                    saved.execute("UPDATE applications SET status=?,submitted_at=?,evidence=? WHERE id=?", (status, submitted_at, evidence, old[0]))
+                known = application_in(aid, bring=False)
+                if known is None:
+                    application_in(aid, bring=True)
                 else:
-                    continue
+                    old = saved.execute("SELECT status,submitted_at FROM applications WHERE id=?", (known,)).fetchone()
+                    if old[1] is not None or old[0] in ("submitted", "confirmed") or old[0] == status:
+                        continue
+                    saved.execute("UPDATE applications SET status=?,submitted_at=?,evidence=? WHERE id=?", (status, submitted_at, evidence, known))
                 told["submitted_kept"] += 1
         if "outgoing" in tables and "outgoing" in available:
             out = "1=0"
             if "delivery_attempts" in tables:      # (also a mail handed to the mailbox with no answer: it may be out)
                 out = "id IN (SELECT outgoing_id FROM delivery_attempts WHERE state IN ('sent','unknown','sending') AND outgoing_id IS NOT NULL)"
-            for oid, app_id, status, message_id in live.execute(
-                    f"SELECT id,application_id,status,message_id FROM outgoing WHERE status IN ('sent','sending','unknown') OR message_id<>'' OR {out}").fetchall():
+            for oid, app_id, kind, in_reply_to, status, message_id in live.execute(
+                    f"SELECT id,application_id,kind,in_reply_to,status,message_id FROM outgoing WHERE status IN ('sent','sending','unknown') OR message_id<>'' OR {out}").fetchall():
                 old = saved.execute("SELECT application_id,status,message_id FROM outgoing WHERE id=?", (oid,)).fetchone()
                 attempts = [r[0] for r in live.execute("SELECT state FROM delivery_attempts WHERE outgoing_id=? ORDER BY id", (oid,))] if "delivery_attempts" in tables else []
                 known = [r[0] for r in saved.execute("SELECT state FROM delivery_attempts WHERE outgoing_id=? ORDER BY id", (oid,))] if "delivery_attempts" in available else []
-                if old and (old[1], old[2]) == (status, message_id) and attempts == known:
+                # (a mail that may be out goes with its application, also one the export does not hold yet: it used
+                # to be left behind, and the restored data wrote and sent it again)
+                target = application_in(app_id, bring=True) if app_id is not None and "jobs" in tables and "jobs" in available else app_id
+                same = old is not None and old[0] == target
+                if same and (old[1], old[2]) == (status, message_id) and attempts == known:
                     continue
-                if (old and old[0] != app_id) or (app_id is not None and not saved.execute(
-                        "SELECT 1 FROM applications WHERE id=?", (app_id,)).fetchone()):
-                    continue      # (another application's row has this number in the export, or its application is not in it)
+                if app_id is not None and target is None:
+                    continue      # (its application is in neither: nothing in the export can write to it again)
+                # An export from before attempts were kept has nowhere to hold "handed to the mailbox, no answer": the
+                # mail itself says so, in the state such an export knows as not to be sent again.
+                held = {"status": "sending"} if attempts and attempts[-1] in ("unknown", "sending") and "delivery_attempts" not in available else {}
+                if old is not None and not same or target != app_id:
+                    # Another mail has this number in the export, or the application has another number there: the
+                    # mail is put in as a mail that went out. The record of what it carried is numbered by today's
+                    # rows and stays in the copy kept beside the restore.
+                    there = _carry_row(live, saved, "outgoing", oid, application_id=target, **held) if old is not None and not same else None
+                    if there is None:
+                        _copy(live, saved, "outgoing", "id=?", (oid,))
+                        saved.execute("UPDATE outgoing SET application_id=? WHERE id=?", (target, oid))
+                        there = oid
+                        if held:
+                            saved.execute("UPDATE outgoing SET status='sending' WHERE id=?", (oid,))
+                    _answered(saved, there, target, kind, in_reply_to)
+                    told["sent_mail_kept"] += 1
+                    continue
                 _copy(live, saved, "outgoing", "id=?", (oid,))
+                if held:
+                    saved.execute("UPDATE outgoing SET status='sending' WHERE id=?", (oid,))
+                _answered(saved, oid, target, kind, in_reply_to)
                 manifests = _copy(live, saved, "application_manifests", "outgoing_id=?", (oid,))
                 for mid in manifests:
                     _copy(live, saved, "manifest_reviews", "manifest_id=?", (mid,))

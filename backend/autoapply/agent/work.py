@@ -644,6 +644,11 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
             if budget:
                 result.usage = budget.summary()
                 result.seconds = min(budget.seconds, max(0, result.usage["seconds"] - sending_desk.human_seconds))
+        if (folder / run.STOP).exists() and result.outcome in ("", "needs_you"):
+            # The applicant's stop, also when it came while the run was waiting for them (a code, a confirmation):
+            # the wait ends, the agent is told the run is over and reports "needs you" or nothing - and that used
+            # to be read as a run that goes on, so the application was put in the queue again.
+            result.stopped, result.outcome = "stopped", ""
         # A model error can also return a partial result without the tool calls already made.
         if sending_desk and getattr(sending_desk, "budget", None):
             result.steps = max(result.steps, sending_desk.budget.used)
@@ -711,11 +716,14 @@ def _after(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
             if ctx.get("generation"):
                 recovery.remember("idle", intent=False)
             return _without_report(app_id, job_id, title, result, folder, payload=task_payload)
-        interrupted = recovery.finish()
+        # What the agent read on the page is its report here as well: the posting is closed, or it says what shows
+        # that nothing went out. A verification met on the way does not make that an unknown outcome.
+        told = result.outcome == "gone" or _told_not_sent(result)
+        interrupted = None if told else recovery.finish()
         if interrupted:
             return interrupted
         if ctx.get("generation"):
-            if ctx.get("pinned") and (ctx.get("intent") or ctx.get("exposed")):
+            if not told and ctx.get("pinned") and (ctx.get("intent") or ctx.get("exposed")):
                 recovery.remember("unknown")
                 return {"status": UNKNOWN}
             if not recovery.remember("idle", intent=False):
