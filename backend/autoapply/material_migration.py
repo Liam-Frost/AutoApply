@@ -398,8 +398,12 @@ def prepare_restore(candidate: Path) -> dict:
                     continue      # (its application is in neither: nothing in the export can write to it again)
                 # An export from before attempts were kept has nowhere to hold "handed to the mailbox, no answer": the
                 # mail itself says so, in the state such an export knows as not to be sent again.
-                held = {"status": "sending"} if attempts and attempts[-1] in ("unknown", "sending") and "delivery_attempts" not in available else {}
+                open_end = bool(attempts) and attempts[-1] in ("unknown", "sending")
+                held = {"status": "sending"} if open_end and "delivery_attempts" not in available else {}
                 if old is not None and not same or target != app_id:
+                    # (its attempts are numbered by today's rows too and stay behind with that record: a send with no
+                    # answer is then said by the mail itself - "failed" alone could be sent again)
+                    held = {"status": "sending"} if open_end else {}
                     # Another mail has this number in the export, or the application has another number there: the
                     # mail is put in as a mail that went out. The record of what it carried is numbered by today's
                     # rows and stays in the copy kept beside the restore.

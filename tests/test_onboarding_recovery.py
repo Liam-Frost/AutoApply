@@ -402,7 +402,7 @@ def test_a_restore_carries_what_went_out_by_posting_not_by_row_number(app_env):
     was sent, is not left open to be sent as well."""
     from sqlalchemy import text
     from autoapply import backup, db
-    from autoapply.models import Application, Job, Outgoing, now
+    from autoapply.models import Application, DeliveryAttempt, Job, Outgoing, now
 
     with db.session() as s:
         kept = Job(source="manual", source_id="kept", title="Kept", company="Acme", apply_url="mailto:a@acme.example", channel="email")
@@ -430,6 +430,11 @@ def test_a_restore_carries_what_went_out_by_posting_not_by_row_number(app_env):
         s.add(sent_app)
         s.flush()
         s.add(Outgoing(application_id=sent_app.id, to="b@acme.example", subject="Late", body="Application", status="sent", message_id="m-late", sent_at=now()))
+        # ... and a reply to it handed to the mailbox with no answer: it may be out
+        maybe = Outgoing(application_id=sent_app.id, kind="reply", in_reply_to="m-q", to="b@acme.example", subject="Re: Late", body="Answer", status="failed")
+        s.add(maybe)
+        s.flush()
+        s.add(DeliveryAttempt(operation_key="mail:9", application_id=sent_app.id, outgoing_id=maybe.id, manifest_id=99, channel="mail", attempt=1, state="unknown"))
         # the reply the export holds as a draft was replaced, and the new one sent
         s.get(Outgoing, draft_id).status = "discarded"
         s.add(Outgoing(application_id=answering_id, kind="reply", in_reply_to="m-in", to="a@acme.example", subject="Re", body="Second wording",
@@ -444,5 +449,7 @@ def test_a_restore_carries_what_went_out_by_posting_not_by_row_number(app_env):
         assert late.application.status == "submitted"
         mail = s.query(Outgoing).filter_by(message_id="m-late").one()
         assert mail.application_id == late.application.id and mail.status == "sent"
+        maybe = s.query(Outgoing).filter_by(in_reply_to="m-q").one()
+        assert maybe.application_id == late.application.id and maybe.status not in ("draft", "failed")      # (not to be sent again)
         assert s.get(Outgoing, draft_id).status == "discarded"
         assert s.query(Outgoing).filter_by(message_id="m-reply").one().status == "sent"
