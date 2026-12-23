@@ -716,8 +716,12 @@ def require_approved(s: Any, d: Draft, manifest_id: int | None = None) -> Applic
     m = latest(s, d)
     if not m or (manifest_id is not None and m.id != manifest_id):
         raise Conflict("version_changed")
-    last = s.query(ManifestReview).filter_by(manifest_id=m.id).order_by(ManifestReview.id.desc()).first()
-    if d.review_status != "approved" or not last or last.action != "approved" or last.actor != "user":
+    # Whether the applicant approved the record is said in one place, on the draft (``review_status``): every change
+    # to the record goes through ``record``, which takes the approval back unless the change is their own, and
+    # ``validate`` below holds the draft to this version. The reviews written beside each version are its history
+    # (who, when, under which sending setting); they were read here as a second approval, and a draft approved
+    # without one - by a build before there were versions - could never be sent.
+    if d.review_status != "approved":
         raise Conflict("approval_required")
     validate(s, d, m)
     ensure_idle(s, d)
@@ -821,10 +825,14 @@ def start_web(app_id: int, manifest_id: int, *, uploaded: dict[str, str] | None 
             raise Conflict("manual_only")
         if m.draft_id:
             require_approved(s, s.get(Draft, m.draft_id), manifest_id)
-            approved = s.query(ManifestReview).filter_by(manifest_id=m.id).order_by(ManifestReview.id.desc()).first()
-            if approved.reason_code == "manual_only":
+            # (an approval given while this employer's applications were theirs to send is of the record, not of the
+            # program sending it: said in the approval's history, it holds also after the setting was changed)
+            last = s.query(ManifestReview).filter_by(manifest_id=m.id).order_by(ManifestReview.id.desc()).first()
+            if last and last.action == "approved" and last.reason_code == "manual_only":
                 raise Conflict("manual_only")
         else:
+            # (sent without a draft: the run's own record, approved by the sending setting - its review is the only
+            # place that says so)
             last = s.query(ManifestReview).filter_by(manifest_id=m.id).order_by(ManifestReview.id.desc()).first()
             if policy != "auto" or not last or last.actor != "auto":
                 raise Conflict("consent_changed")
@@ -854,17 +862,15 @@ def verify_attempt(s: Any, attempt_id: int) -> None:
     if not attempt or attempt.channel != "web" or attempt.state != "sending":
         raise Conflict("attempt_closed")
     m = s.get(ApplicationManifest, attempt.manifest_id)
-    grant = s.query(ManifestReview).filter_by(manifest_id=m.id).order_by(ManifestReview.id.desc()).first()
-    if not grant or grant.action != "approved":
-        raise Conflict("consent_changed")
     choice = work.policy(s.get(Application, m.application_id).job.company)
     if m.draft_id:
         draft = s.get(Draft, m.draft_id)
-        if choice == "hand_over" or draft.review_status != "approved" or grant.actor != "user":
+        if choice == "hand_over" or draft.review_status != "approved":
             raise Conflict("approval_required")
         validate(s, draft, m, final=True)
     else:
-        if grant.actor != "auto" or choice != "auto":
+        grant = s.query(ManifestReview).filter_by(manifest_id=m.id).order_by(ManifestReview.id.desc()).first()
+        if not grant or grant.action != "approved" or grant.actor != "auto" or choice != "auto":
             raise Conflict("consent_changed")
         _verify(s, m, final=True)
 

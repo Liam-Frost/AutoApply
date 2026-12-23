@@ -21,7 +21,6 @@ def scenario(app_env, monkeypatch):
         draft = Draft(application=a, review_status="approved")
         s.add(draft)
         s.flush()
-        draft.schema = dict(submission_authorization=approval.authorization(draft))
         ctx = dict(app_id=a.id, task=None, backend="playwright", mode="send", snapshot=r.signature(a))
         token = r.current.set(ctx)
     yield ctx, clock
@@ -218,7 +217,6 @@ def test_the_applicants_own_edit_keeps_the_approval_and_the_retry_time(scenario)
     with db.session() as s:
         d = s.get(Draft, did)
         d.answers = [dict(id="q1", label="Availability", value="April")]
-        d.schema = dict(submission_authorization=approval.authorization(d))
         ctx["snapshot"] = r.signature(d.application)
     ctx["pinned"] = True
     r.remember("cooldown", 7200)
@@ -236,7 +234,7 @@ def test_the_applicants_own_edit_keeps_the_approval_and_the_retry_time(scenario)
         task = s.query(Task).filter_by(kind="apply", status="queued").one()
         assert task.payload["approved_draft"] == did and task.payload["_recovery"] == state()["generation"]
         d = s.get(Draft, did)
-        assert d.schema["submission_authorization"] == approval.authorization(d)
+        assert approval.unchanged(d)
         assert d.answers[0]["value"] == "May"
     assert not take(ctx)
     clock[0] += timedelta(hours=2)
@@ -270,7 +268,7 @@ def _check_radio_approval(ctx):
         with db.session() as s:
             d = s.get(Draft, did)
             d.answers = [dict(label="Available?", value="No"), dict(label="Relocate?", value="Yes")]
-            d.schema = dict(url=page.url, submission_authorization=approval.authorization(d))
+            d.schema = dict(url=page.url)
             assert approval.check_page(page, d) == []
         token = (ctx["app_id"], did, "approved")
         page.locator('[data-aa="2"]').check()

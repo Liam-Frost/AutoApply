@@ -207,7 +207,6 @@ def _changed(s: Any, d: Draft, reason: str, affected: dict | None = None, *, req
     """The applicant changed their record (an answer, a dropped question, a note, a document): a new version of it.
     Their own word does not take their approval back - the new version is approved as the old one was, and a send that
     was waiting in the queue is queued again for it (``requeue``)."""
-    from .agent import approval
     from . import verification_recovery
 
     verification_recovery.edited(s, d.application)
@@ -216,10 +215,7 @@ def _changed(s: Any, d: Draft, reason: str, affected: dict | None = None, *, req
         task.status = "cancelled"
         waiting = True
     m = review.record(s, d, reason=reason, affected=affected, by_owner=keep_approval)
-    if d.review_status != "approved" and "submission_authorization" in (d.schema or {}):
-        d.schema = {k: v for k, v in d.schema.items() if k != "submission_authorization"}
     if d.review_status == "approved":
-        d.schema = {**(d.schema or {}), "submission_authorization": approval.authorization(d)}
         s.flush()
         try:      # a recovery that waited keeps its own time and goes on with the version they made
             rescheduled = verification_recovery.reschedule_review(s, d.application, d)
@@ -394,14 +390,8 @@ def approve(draft_id: int, *, seen: dict | None = None) -> int:
         review.review(s, m, "approved")
         d.review_status, d.approved_at = "approved", now()
         app, job = d.application, d.application.job
-        from .agent.approval import authorization
         from . import verification_recovery
 
-        permit = authorization(d)
-        for item in m.items_json:
-            if item.get("recovered") and permit["files"].get(item["name"]) is None:
-                permit["files"][item["name"]] = item["sha256"]
-        d.schema = {**(d.schema or {}), "submission_authorization": permit}
         if verification_recovery.reschedule_review(s, app, d):
             # The recovery owns its deadline and generation. Bind that task to this approval.
             s.flush()

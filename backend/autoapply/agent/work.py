@@ -1189,7 +1189,7 @@ def settle(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
             app = session.get(Application, app_id)
             if _initial_draft.get() and _draft_token(app) != _initial_draft.get():
                 raise DraftChanged
-            if app.drafts and app.drafts[-1].review_status == "approved" and (app.drafts[-1].schema or {}).get("submission_authorization"):
+            if app.drafts and app.drafts[-1].review_status == "approved":
                 latest = app.drafts[-1]
                 # An approved application without queued work is rescheduled by itself; a one-off run (single_run)
                 # keeps the draft's approval and ends here.

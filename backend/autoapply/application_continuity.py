@@ -146,12 +146,11 @@ def repair(s, app):
     items = [_recover_item(s, draft, folder, entry, journal) for entry in draft.materials]
     approved = draft.review_status == "approved"
     if approved:
-        permit = _approved(s, draft, prior, items, journal)
+        _approved(s, draft, prior, items, journal)
     m = review._create(s, app, prior.body_json, items, draft_id=draft.id, prev=prior,
                        conflicts=review.conflicts(s, prior))
     if approved:
         review.validate(s, draft, m, final=True)
-        draft.schema = dict(draft.schema, submission_authorization=permit)
         review.review(s, m, "approved", reason="restored_user_approval")
         s.flush()
         review.require_approved(s, draft, m.id)

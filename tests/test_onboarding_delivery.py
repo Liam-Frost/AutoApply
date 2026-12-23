@@ -1097,10 +1097,10 @@ def test_a_note_keeps_the_approval_and_a_rebuild_prepares_within_the_recovery_ti
         assert task.payload["_recovery"] == row.generation and row.state["due"] == earliest.isoformat()
         assert task.payload["manifest_id"] == review.latest(s, draft).id
         if action == "comment":
-            assert draft.review_status == "approved" and draft.schema["submission_authorization"] == approval.authorization(draft)
+            assert draft.review_status == "approved" and approval.unchanged(draft)
             assert task.payload["approved_draft"] == flow.did and not task.payload.get("review_only")
         else:
-            assert draft.review_status == "pending" and "submission_authorization" not in draft.schema
+            assert draft.review_status == "pending" and not approval.unchanged(draft)
             assert task.payload["review_only"] and "approved_draft" not in task.payload
         flow.clock[0] = earliest
 

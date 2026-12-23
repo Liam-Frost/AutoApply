@@ -90,10 +90,9 @@ def inspect(session, did, backup, accepted=()):
 
 def restore(draft, materials, accepted):
     draft.materials = materials
-    permit = approval.authorization(draft)
-    require(all(permit["files"].values()), "Missing file")
-    draft.schema = {**draft.schema, "submission_authorization": {
-        **permit, "legacy_recovered": True, "accepted_unknown": accepted}}
+    require(all(Path(m["path"]).is_file() for m in materials), "Missing file")
+    # (the approval is the draft's own; what this recovery did is noted beside it)
+    draft.schema = {**draft.schema, "legacy_recovered": True, "accepted_unknown": accepted}
 
 
 def main():

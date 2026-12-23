@@ -179,7 +179,7 @@ def test_the_applicants_own_edit_keeps_the_approval(agent):
     with db.session() as session:
         d = session.get(Draft, did)
         from autoapply.agent import approval
-        assert d.schema["submission_authorization"] == approval.authorization(d)
+        assert approval.unchanged(d)
         assert work.mode_for(d.application.status, d) == "send"
         assert {a["label"]: a["value"] for a in d.answers}["First name"] == "Changed"
 
