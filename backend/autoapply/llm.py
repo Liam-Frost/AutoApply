@@ -687,6 +687,11 @@ def image_block(png: bytes, *, fitted: tuple[bytes, str] | None = None) -> dict[
 # --- agent loop ----------------------------------------------------------------
 
 
+# A model response may request several tools before seeing any of their answers.
+# Keep its identity out of tool arguments, including for tools run on the browser thread.
+tool_turn: ContextVar[object | None] = ContextVar("tool_turn", default=None)
+
+
 @dataclass
 class Tool:
     name: str
@@ -696,6 +701,13 @@ class Tool:
 
     def spec(self) -> dict[str, Any]:
         return {"name": self.name, "description": self.description, "input_schema": self.input_schema}
+
+    def call(self, args: dict[str, Any], turn: object) -> Any:
+        token = tool_turn.set(turn)
+        try:
+            return self.fn(**args)
+        finally:
+            tool_turn.reset(token)
 
 
 @dataclass
@@ -807,6 +819,7 @@ def _agent(goal: str, tools: list[Tool], *, system: str, budget: agentbudget.Bud
             result.stopped = resp.stop_reason or "end_turn"
             return result
         tool_results = []
+        turn = object()
         for call in calls:
             step: dict[str, Any] = {"tool": call.name, "input": call.input}
             tool = by_name.get(call.name)
@@ -815,7 +828,7 @@ def _agent(goal: str, tools: list[Tool], *, system: str, budget: agentbudget.Bud
                 if tool is None:
                     budget.spend()      # a call to a tool that is not there is a step too: it must not go on for ever
                     raise KeyError(f"unknown tool {call.name}")
-                out = tool.fn(**(call.input or {}))
+                out = tool.call(call.input or {}, turn)
                 content = out if isinstance(out, list) else str(out)
                 step["ok"] = True
                 step["output"] = content if isinstance(content, str) else "[blocks]"

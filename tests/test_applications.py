@@ -65,7 +65,7 @@ def test_submitted_attachment_shows_original_bytes_after_library_changes(world, 
     snapshot = run.snapshot_upload(folder, str(source))
     source.write_bytes(b"%PDF-replaced")
     result = run.Result(outcome="submitted", record={
-        "confirmation": {"words": "Application received", "ties_to_posting": "Posting 7"},
+        "confirmation": {"words": "Application received", "url": "https://x.test/draft", "ties_to_posting": "Software Intern"},
         "material_snapshots": [
             {"name": source.name, "slot": "CV", "upload": Path(snapshot).relative_to(folder / run.UPLOADS).as_posix()},
             {"name": "Unavailable.pdf", "slot": "Attachment", "upload": ""},

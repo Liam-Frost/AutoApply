@@ -123,6 +123,37 @@ def signature(app):
                 digest=approval.reviewed(draft) if draft else None)
 
 
+def reported_unsent(outcome, record):
+    return outcome == "gone" or bool(outcome and outcome != "submitted" and str(record.get("not_sent") or "").strip())
+
+
+def _handoff(event):
+    return event.get("kind") == "verification_handoff" and (event.get("pressed") or event.get("state") == "check_result")
+
+
+def pending_press(folder, *, handoff_only=False, through_checks=False, recovering=False):
+    """Replay the latest run backwards up to the last decision about a press, whoever pressed it."""
+    path = folder / "journal.jsonl"
+    if not path.exists():
+        return False
+    for line in reversed(path.read_text(encoding="utf-8").splitlines()):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        kind = event.get("kind")
+        if kind == "run":
+            if through_checks and event.get("mode") in ("verify", "status"):
+                continue
+            break
+        if kind == "report" and (reported_unsent(event.get("outcome"), event)
+                                 or (event.get("outcome") == "submitted" and not recovering)):
+            return False
+        if _handoff(event) or (kind == "sending" and not handoff_only):
+            return True
+    return False
+
+
 def history(folder, settled=None):
     """A clean current failure cannot settle an earlier click."""
     path = folder / "journal.jsonl"
@@ -136,14 +167,18 @@ def history(folder, settled=None):
             if hashlib.sha256(raw[:end]).hexdigest() != settled["hash"]:
                 return True
             raw = raw[end:]
+        pending = False
         for line in raw.decode("utf-8").splitlines():
             e = json.loads(line)
-            if e.get("kind") in ("sending", "handed") or (e.get("kind") == "verification_handoff"
-                    and (e.get("pressed") or e.get("state") == "check_result")):
+            if e.get("kind") == "run" and pending:
                 return True
+            if e.get("kind") in ("sending", "handed") or _handoff(e):
+                pending = True
+            elif e.get("kind") == "report" and reported_unsent(e.get("outcome"), e):
+                pending = False
+        return pending
     except (OSError, ValueError, AttributeError):
         return True
-    return False
 
 
 def evidence(event):
@@ -161,50 +196,68 @@ def evidence(event):
     return blocked, rejected, max((w.get("retry_after", 0) for w in writes), default=0)
 
 
+# Classify a reference by its label before comparing IDs. Both a transaction
+# and a vacancy can have a "reference number", even with the same prefix.
+_REFERENCE = re.compile(
+    r"\b(?:(?P<job>job|posting|position|requisition|req)(?:\s+(?:req(?:uisition)?|posting))?"
+    r"|application(?:\s+confirmation)?|confirmation|receipt|submission|reference)"
+    r"(?:\s+ref(?:erence)?)?(?:\s+(?:id|number|no\.?|code))?(?:\s+is)?"
+    r"[\s:#-]+\(?(?P<value>[a-z]{0,6}[-_]?\d+)\b\)?"
+)
+
+
+def _receipt_ids(tie, numbers):
+    # Some boards print only the requisition next to the title, e.g. "Engineer (R-12345)".
+    # Match the board's prefix, never a guessed digit count.
+    prefixes = {k.rstrip("0123456789") for k in numbers}
+    keys = []
+    for prefix in prefixes:
+        if prefix:
+            keys.extend(re.findall(r"(?<![\w-])" + re.escape(prefix) + r"\d{4,}(?![\w-])", tie))
+        else:
+            keys.extend(re.findall(r"\(\s*(\d{5,})\s*\)", tie))
+    return keys
+
+
 def matches(confirmation, page_url, job_id):
+    """Use the agent's account of the link to the posting, with the same evidence in every run."""
     from urllib.parse import urlsplit
+    from .mail import _numbers
+    from .models import Job
+
     if not all(str(confirmation.get(k) or "").strip() for k in ("words", "url", "ties_to_posting")):
         return False
-    if page_url and page_url != confirmation["url"]:
-        return False
     with db.session() as s:
-        from .models import Job
         job = s.get(Job, job_id)
         target = urlsplit(job.apply_url)
         receipt = urlsplit(confirmation["url"])
-        if receipt.scheme not in ("https", "http"):
+        if receipt.scheme not in ("https", "http") or not receipt.hostname:
             return False
-        if receipt.hostname == target.hostname and target.path.rstrip("/") == receipt.path.rstrip("/") and target.query == receipt.query:
-            return True
-        # (a receipt is often on another host than the posting - the employer's careers page hands over to the
-        # applicant-tracking site: what ties it to the posting is what it says, not where it is. Such a receipt used to
-        # be turned down, and its application waited as "outcome unknown" for a mail or the applicant.)
-        # The agent's own words tie the receipt to this posting: its title, or its number as the site writes it. The
-        # program's key ("acme:R-0000123456") is not what a site shows: a real receipt that named the requisition as
-        # "R-0000123456" was filed as an unknown outcome, and its application waited for a check it did not need.
-        from .mail import _numbers, _posting_number
-
-        tie = " ".join(str(confirmation["ties_to_posting"]).split()).casefold()
+        numbers = {k.casefold() for k in _numbers(job)}
+        source_id = (job.source_id or "").casefold()
         title = " ".join(str(job.title or "").split()).casefold()
-        keys = [k.casefold() for k in [str(_posting_number(job) or job.source_id or ""), *_numbers(job)] if len(k) >= 5]
-        # (whole: "R-0000123456" is not in "R-00001234567", another posting's number on the same site)
-    if any(re.search(r"(?<![\w-])" + re.escape(k) + r"(?![\w-])", tie) for k in keys):
+
+    tie = " ".join(str(confirmation["ties_to_posting"]).split()).casefold()
+    given = str(confirmation.get("posting_id") or "").strip().casefold()
+    references = [m["value"] for m in _REFERENCE.finditer(tie) if m["job"]]
+    tie = _REFERENCE.sub(lambda m: m[0] if m["job"] else " ", tie)
+    if numbers:
+        identified = [given] if given else references or _receipt_ids(tie.replace(title, " ") if title else tie, numbers)
+        if identified:
+            return not numbers.isdisjoint(identified)
+    # An SPA may store its job route after '#'. A later redirect can also
+    # change the current tab after the agent read the receipt.
+    if (receipt.netloc == target.netloc and target.path.rstrip("/") == receipt.path.rstrip("/")
+            and target.query == receipt.query and target.fragment == receipt.fragment):
         return True
-    # (the title alone ties it only when the receipt names no posting number: two postings of one employer often
-    # share a title, and a receipt that names another one's number is that one's)
-    # (what the title itself holds is not a number of another posting: "Intern - 2027")
-    return bool(title and title in tie and not (keys and _other_number(tie.replace(title, " "), keys)))
-
-
-def _other_number(tie: str, keys: list[str]) -> bool:
-    """Does the text name a posting number that is not one of ``keys``? A number is read as the site writes this
-    posting's own: the same letters before it and as many digits after (a year, a date, a count is not one)."""
-    for k in keys:
-        m = re.fullmatch(r"([^\d]*)(\d{4,})", k)
-        if m and any(found != m.group(2) for found in re.findall(
-                r"(?<![\w-])" + re.escape(m.group(1)) + r"(\d{" + str(len(m.group(2))) + r"})(?![\w-])", tie)):
-            return True
-    return False
+    if confirmation.get("same_form") is True:
+        # The agent observed the submitted form turn into its receipt. A hosted thank-you
+        # page can have neither a title nor a requisition, and can be on another host.
+        return True
+    if title and re.search(r"(?<!\w)" + re.escape(title) + r"(?!\w)", tie):
+        return True
+    return any(re.search(r"(?<![\w-])" + re.escape(k) + r"(?![\w-])", tie)
+               for k in numbers | {source_id} if len(k) >= 5)
 
 
 def clear(s, app):
@@ -271,7 +324,7 @@ def transition(s, app, row, reason, delay=0, *, approved_draft=None, requested=F
         # No user action is needed. The application detail shows the scheduled check.
         lifecycle.move(app, "recon", source="resume")
         return
-    if phase in ("running", "idle"):
+    if phase in ("running", "idle") or (why == "resume" and app.status in ("approved", "draft_ready")):
         return
     if phase == "unknown":
         lifecycle.move(app, UNKNOWN, source="recover")
@@ -282,6 +335,19 @@ def transition(s, app, row, reason, delay=0, *, approved_draft=None, requested=F
         s.add(Todo(kind="failed", ref=f"recovery:{app.id}", title=T("server.recovery.title", p0=app.job.company),
                    body=message(row), payload=dict(application_id=app.id, job_id=app.job_id,
                        recovery=why, due=row.state["due"], generation=row.generation)))
+
+
+def wait_for_site(s, app, delay, server_delay):
+    """Keep a server's Retry-After on the application even when its queue entry is reprioritized."""
+    ctx = current.get()
+    row = s.get(Recovery, app.id)
+    if not row:
+        row = Recovery(application_id=app.id, phase="idle", state={})
+        s.add(row)
+    server_due = (now() + timedelta(seconds=server_delay)).isoformat()
+    reason = "paused" if ctx.get("single_run") else "resume"
+    transition(s, app, row, reason, delay, owner=ctx["task"], snapshot=signature(app),
+               intent=False, earliest=server_due, server_due=server_due)
 
 
 def _reviewable(row):
@@ -529,54 +595,68 @@ def guard(s, app, clicking):
         row.state = dict(row.state, intent=True)
 
 
-def finish(*, attempt_id=None):
+def _interruption(ctx, *, attempt_id, not_sent, blocked, rejected, delay):
+    """A report settles the press. Site availability and requested waits survive that settlement."""
+    handoff = ctx.get("handoff")
+    waiting = handoff in ("timeout", "restricted", "repeat", "unresolved", "closed")
+    if not_sent:
+        if rejected:
+            return "rejected"
+        if waiting:
+            return "cooldown"
+        if ctx.get("network") or delay:
+            return "network"
+        return None
+
+    # An unanswered web press goes back to the agent, respecting any server delay.
+    if attempt_id and not rejected:
+        return None
+    if ctx.get("diagnostic", {}).get("handoff_decision") == "awaiting_receipt":
+        return "unknown"
+    intent = ctx.get("intent")
+    if not (blocked or handoff or ctx.get("network") or ctx.get("unavailable") or (intent and ctx.get("pinned"))):
+        return None
+    if ctx.get("network") and not intent and not blocked:
+        return "network"
+    if waiting and not intent:
+        return "cooldown"
+    if rejected and attempt_id:
+        return "rejected"
+    if ctx.get("missing") or ctx.get("exposed"):
+        return "unknown"
+    if rejected and intent:
+        return "rejected"
+    if intent or blocked:
+        return "unknown"
+    if ctx.get("unavailable"):
+        return "unavailable"
+    return None if handoff == "recheck" else "blocked"
+
+
+def finish(*, attempt_id=None, not_sent=False):
     ctx = current.get()
     if not ctx or ctx["mode"] == "verify":
         return None
-    diagnostic = ctx.get("diagnostic", {})
-    blocked, rejected, delay = evidence(diagnostic)
-    # A reserved web attempt without a receipt goes back to the agent. Only an explicit
-    # rejection needs the verification-specific cooldown. The caller closes the attempt.
-    if attempt_id and not rejected:
+    blocked, rejected, delay = evidence(ctx.get("diagnostic", {}))
+    server_delay = max(ctx.get("retry_after", 0), delay)
+    phase = _interruption(ctx, attempt_id=attempt_id, not_sent=not_sent, blocked=blocked,
+                          rejected=rejected, delay=server_delay)
+    if not phase:
         return None
-    if diagnostic.get("handoff_decision") == "awaiting_receipt":
-        if remember("unknown", attempt_id=attempt_id):
-            return {"status": ctx["phase"]}
-        return {"skipped": "recovery superseded"}
     if blocked:
         ctx["pinned"] = True
-    result = ctx.get("handoff")
-    if blocked or result or ctx.get("network") or ctx.get("unavailable") or (ctx.get("intent") and ctx.get("pinned")):
-        if ctx.get("network") and not ctx.get("intent") and not blocked:
-            phase = "network"
-        elif result in ("timeout", "restricted", "repeat", "unresolved", "closed") and not ctx.get("intent"):
-            phase = "cooldown"
-        elif rejected and attempt_id:
-            phase = "rejected"
-        elif ctx.get("missing") or ctx.get("exposed"):
-            phase = "unknown"
-        elif rejected and ctx.get("intent"):
-            phase = "rejected"
-        elif ctx.get("intent") or blocked:
-            phase = "unknown"
-        elif ctx.get("unavailable"):
-            phase = "unavailable"
-        elif result == "recheck":
-            return None
-        else:
+    fields = {}
+    if not_sent:
+        fields["intent"] = False
+    delay = max(3600, server_delay) if phase in ("rejected", "cooldown") else server_delay
+    if phase in RETRY:
+        try:
+            fields["server_due"] = (now() + timedelta(seconds=server_delay)).isoformat() if server_delay else None
+        except OverflowError:
             phase = "blocked"
-        server_delay = max(ctx.get("retry_after", 0), delay)
-        delay = max(3600, server_delay) if phase in ("rejected", "cooldown") else server_delay
-        server_due = None
-        if server_delay:
-            try:
-                server_due = (now() + timedelta(seconds=server_delay)).isoformat()
-            except OverflowError:
-                phase = "blocked"
-        if remember(phase, delay, attempt_id=attempt_id, server_due=server_due, all_rejected=phase == "rejected"):
-            return {"status": ctx["phase"]}
-        return {"skipped": "recovery superseded"}
-    return None
+    if remember(phase, delay, attempt_id=attempt_id, all_rejected=phase == "rejected", **fields):
+        return {"status": ctx["phase"]}
+    return {"skipped": "recovery superseded"}
 
 
 def notify_result(ctx):

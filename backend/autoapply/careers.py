@@ -23,7 +23,9 @@ class Conflict(Exception):
 
 
 @contextmanager
-def edit():
+def edit(*, mine=None):
+    if not _FOLDED:
+        fold_batches(mine)
     with db.session() as s:
         s.execute(text("BEGIN IMMEDIATE"))
         setting = s.get(Setting, "employers")
@@ -121,23 +123,42 @@ class Batch:
         self.task.result = {**(self.task.result or {}), "status": value}
 
 
+def _switching() -> bool:
+    run = config.DATA / "run"
+    if (run / "update-drain").exists():
+        return True
+    # A tray installed before cold starts used the drain marker can still launch this build.
+    # Only the candidate waits. A failed candidate stays staged while the previous release runs.
+    if config.ROOT.parent != config.DATA / "releases":
+        return False
+    try:
+        if (run / "next-release").read_text(encoding="utf-8").strip() != config.ROOT.name:
+            return False
+    except FileNotFoundError:
+        return False
+    try:
+        return (run / "active-release").read_text(encoding="utf-8").strip() != config.ROOT.name
+    except FileNotFoundError:
+        return True
+
+
 def fold_batches(mine: int | None = None) -> int:
     """The table of batches of an earlier build, folded into the tasks they belonged to: what each asked for goes
     into its task's payload, what came of it into the task's result, and the notices that named a batch name its
     task. Returns how many were folded. ``mine``: the task the caller itself is running.
 
-    The table itself stays, with what each batch asked for: this program may be the candidate of an update that is
-    switched back before it is found healthy, and the build before reads its work from that table - dropped at the
-    first start, its scans could not run after the way back. What was folded is remembered beside it (a batch is
-    folded again only when that build has moved it on since), and what the batches found is taken out of the table,
-    so that it is kept in one place and for the time it is kept there."""
+    Leave the old table and its notices untouched until activation. Earlier upgrades may already have
+    folded part of it before switching back. A former worker can then have deleted, retried or finished
+    a batch. Once folded, the task owns its results unless the old writer moved the batch on again."""
     from sqlalchemy import inspect
 
     global _FOLDED
     n = 0
     with db.session() as s:
-        # (one at a time, from before the look at the table: two requests that both found it would both drop it)
         s.execute(text("BEGIN IMMEDIATE"))
+        if _switching():
+            _FOLDED = False
+            return 0
         if "career_batches" not in inspect(s.connection()).get_table_names():
             _FOLDED = True
             return 0
@@ -147,44 +168,74 @@ def fold_batches(mine: int | None = None) -> int:
         # the follows are listed, asked for something, or worked.
         if any(t.id != mine and "revision" not in (t.payload or {})
                for t in s.query(Task).filter(Task.kind == "careers", Task.status == "running")):
-            return 0
-        # (nor while an update is switching programs: the old one still answers the pages until it has let go, and
-        # reads the table when the employers are listed. The launcher removes this mark when the switch is over.)
-        if (config.DATA / "run" / "update-drain").exists():
+            _FOLDED = False
             return 0
         s.execute(text("CREATE TABLE IF NOT EXISTS career_batches_folded (id INTEGER PRIMARY KEY, status VARCHAR)"))
         folded = dict(s.execute(text("SELECT id,status FROM career_batches_folded")).all())
         rows = s.execute(text("SELECT id,generation,revision,operation,request_id,site_id,task_id,status,results FROM career_batches")).all()
         followed = {f.generation: {a["id"] for a in f.sites or []} for f in s.query(CareerFollow)}
-        moved = {}      # (generation, the batch's number) -> its task's number
+        tasks = {t.id: t for t in s.query(Task).filter_by(kind="careers") if t.ref.startswith("career:") and t.ref.count(":") == 2}
+        moved = {}
         for bid, generation, revision, operation, request_id, site_id, task_id, status, results in rows:
-            if folded.get(bid) == status:
+            task = tasks.get(task_id)
+            if task is None or Batch(task).generation != generation:
                 continue
-            task = s.get(Task, task_id)
-            if task is None:
-                continue
-            task.payload = {**(task.payload or {}), "operation": operation, "revision": revision, "request_id": request_id, "site_id": site_id}
             found = json.loads(results) if isinstance(results, str) else (results or [])
-            # (what it read is the follow's: of an employer unfollowed since, or of a page taken off the follow -
-            # a fold put off by an update comes after that - nothing is brought back)
-            if generation not in followed or (site_id and site_id not in followed[generation]):
-                found = []
-            else:
-                found = [row for row in found if not row.get("site_id") or row["site_id"] in followed[generation]]
-            if status not in ("queued", "running") or found:
-                task.result = {"status": status, **({"results": found} if found else {})}
-            if bid not in folded:
-                moved[generation, str(bid)] = str(task.id)
+            # SQLite can reuse a batch number after an unfollow. Its task and request must match too.
+            request = dict(operation=operation, revision=revision, request_id=request_id, site_id=site_id)
+            # Earlier folds could mark a retry as copied without clearing the old failure. A completed
+            # preview always writes its results key (even when empty), so leave such results alone.
+            stale_retry = (operation == "preview" and status == "queued" and task.status in ("queued", "running")
+                           and task.result == {"status": "failed"})
+            unchanged = (folded.get(bid) == status and not found and not stale_retry
+                         and all((task.payload or {}).get(k) == v for k, v in request.items()))
+            if operation == "preview":
+                moved[generation, revision, str(bid)] = (str(task.id), unchanged)
+            if unchanged:
+                continue
+            task.payload = {**(task.payload or {}), **request}
+            # Retrying in the old build resets the batch but leaves the failed result on its task.
+            task.result = {"status": status, **({"results": found} if found else {})}
             s.execute(text("INSERT OR REPLACE INTO career_batches_folded (id,status) VALUES (:i,:s)"), {"i": bid, "s": status})
             s.execute(text("UPDATE career_batches SET results='[]' WHERE id=:i"), {"i": bid})
             n += 1
-        # each notice is renamed once, from the number it was written with (a batch's number can be another's task's)
-        for note in s.query(Notification).filter(Notification.ref.startswith("career:")):
-            parts = note.ref.split(":")
-            if len(parts) == 5 and (parts[1], parts[4]) in moved:
-                note.ref = ":".join([*parts[:4], moved[parts[1], parts[4]]])
+        # Unfollowing in the old build removes the entire batch row. Apply retention to task copies
+        # independently of which rows survived, including copies an earlier upgrade already moved.
+        for batch in map(Batch, tasks.values()):
+            if not batch.results:
+                continue
+            sites = followed.get(batch.generation)
+            if sites is None or (batch.site_id and batch.site_id not in sites):
+                batch.task.result = {"status": batch.status, "expired": True}
+            else:
+                kept = [row for row in batch.results if not row.get("site_id") or row["site_id"] in sites]
+                if kept != batch.results:
+                    batch.results = kept
+        _fold_notices(s, moved, tasks)
+        _expire(s)
     _FOLDED = True
     return n
+
+
+def _fold_notices(s, moved, tasks):
+    # A batch number can be another batch's task number. Remember the notice, not just its batch:
+    # the old build can write a new notice after finishing a previously folded queued task.
+    s.execute(text("CREATE TABLE IF NOT EXISTS career_notices_folded (id INTEGER PRIMARY KEY REFERENCES notifications(id) ON DELETE CASCADE)"))
+    known = set(s.execute(text("SELECT id FROM career_notices_folded")).scalars())
+    for note in s.query(Notification).filter(Notification.ref.startswith("career:")):
+        parts = note.ref.split(":")
+        if note.id in known or len(parts) != 5:
+            continue
+        _, generation, revision, _, number = parts
+        match = moved.get((generation, revision, number))
+        if match:
+            task_id, unchanged = match
+            # Previous folds predate the notice ledger. Keep a valid task reference in that case.
+            current = tasks.get(int(number))
+            if (not unchanged or not current
+                    or (Batch(current).generation, Batch(current).revision, Batch(current).operation) != (generation, revision, "preview")):
+                note.ref = ":".join([*parts[:4], task_id])
+        s.execute(text("INSERT INTO career_notices_folded (id) VALUES (:id)"), {"id": note.id})
 
 
 def task_result(task) -> dict:
@@ -327,8 +378,6 @@ def _status(b):
 
 
 def submit(emp, op, body):
-    if not _FOLDED:
-        fold_batches()
     with edit() as (s, rows):
         e, f = _find(s, rows, emp)
         sid = body.get("site_id")
@@ -398,8 +447,6 @@ def _expire(s):
 
 
 def listing():
-    if not _FOLDED:
-        fold_batches()
     with edit() as (s, rows):
         _expire(s)
         out = []
@@ -690,12 +737,10 @@ def _latest(site, result, at):
 def execute(task_id, *, attempt=0):
     from . import i18n, notify
 
-    if not _FOLDED:
-        fold_batches(task_id)
-    with edit() as (s, rows):
+    with edit(mine=task_id) as (s, rows):
         _expire(s)
         b = _batch(s, task_id)
-        if b and b.revision is None and not _FOLDED:
+        if b and not _FOLDED and (_switching() or b.revision is None):
             # its batch is still in the earlier build's table, which waits for that build's worker: a minute later
             b.task.due_at, b.task.started_at, b.task.status = now() + timedelta(seconds=60), None, "queued"
             return {"status": "queued"}

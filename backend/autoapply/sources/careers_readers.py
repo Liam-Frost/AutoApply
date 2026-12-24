@@ -123,6 +123,13 @@ def public_page(url, clues=None, *, oracle_site=False, blocked=None):
                     if not current or urlsplit(current).netloc != origin.netloc:
                         response = None
                         break
+                    if redirects is not None and req.is_navigation_request() and req.frame == page.main_frame:
+                        # The caller drives this navigation. An automatic refresh here would race its next
+                        # goto, sometimes leaving it without a Response. Let goto fetch the next hop once.
+                        redirects.append(current)
+                        route.fulfill(status=200, content_type="text/html", headers={"cache-control": "no-store"},
+                                      body="<!doctype html>")
+                        return
                 else:
                     response = None
             except BrowserError:
@@ -138,7 +145,6 @@ def public_page(url, clues=None, *, oracle_site=False, blocked=None):
                 # Answered with the last hop's page, the browser would keep the first address, and links relative to the
                 # page - or its own routing - would point elsewhere. It is sent on to the checked address instead, as a
                 # new navigation, checked again here. (Chromium does not route the hop after a fulfilled redirect.)
-                moved[req.url] = current
                 sent_on.append(current)
                 if len(sent_on) > 20:       # (a site that keeps redirecting back and forth)
                     lost(req)
@@ -148,21 +154,26 @@ def public_page(url, clues=None, *, oracle_site=False, blocked=None):
                 route.fulfill(status=200, content_type="text/html", headers={"cache-control": "no-store"},
                               body=f'<!doctype html><meta http-equiv="refresh" content="0;url={target}">')
                 return
-            moved.pop(req.url, None)
             route.fulfill(response=response)
 
-        moved, sent_on = {}, []      # navigations sent on to where their site redirected them
+        redirects, sent_on = None, []      # explicit goto and browser-initiated navigations, respectively
 
         def goto(target, **kw):
+            nonlocal redirects
             if secured and target[:7].lower() == "http://" and urlsplit(target).hostname == origin.hostname:
                 target = "https://" + target[7:]      # (the caller still has the address as it was kept)
-            # (a navigation sent on is followed here, so that the caller gets the page it asked for, with its status)
-            response = opened(target, **kw)
-            final = moved.pop(response.url, None) if response is not None else None
-            if final:
-                fragment = urlsplit(target).fragment
-                return opened(final + ("#" + fragment if fragment and "#" not in final else ""), **kw)
-            return response
+            try:
+                for _ in range(6):
+                    redirects = []
+                    response = opened(target, **kw)
+                    if not redirects:
+                        return response
+                    final = redirects[0]
+                    fragment = urlsplit(target).fragment
+                    target = final + ("#" + fragment if fragment and "#" not in final else "")
+                raise BrowserError("Too many redirects")
+            finally:
+                redirects = None
 
         opened, page.goto = page.goto, goto
         page.context.route("**/*", handle)

@@ -128,6 +128,51 @@ def logout() -> None:
     _login.update(state="", url="", error="")
 
 
+class _BridgeCalls(queue.Queue):
+    """Join MCP calls to the model response that emitted them, by Codex call id."""
+
+    def __init__(self):
+        super().__init__()
+        self.last: cf.Future | None = None
+        self.batches: dict[str, cf.Future] = {}
+
+    def response_for(self, call_id: str) -> cf.Future:
+        with self.mutex:
+            return self.batches.setdefault(call_id, cf.Future())
+
+    def submit_call(self, call_id: str, entry: tuple) -> None:
+        # The SDK event and the HTTP request can reach us in either order.
+        # Release the callback and its tool result as soon as they meet.
+        def dispatch(batch):
+            with self.mutex:
+                del self.batches[call_id]
+            self.put((*entry, batch.result()))
+
+        self.response_for(call_id).add_done_callback(dispatch)
+
+    def events(self, stream):
+        # In the SDK a single turn covers many model responses. A response can
+        # finish streaming before any MCP request arrives, or after the tools ran.
+        batch = object()
+        for event in stream:
+            if event.method == "rawResponseItem/completed":
+                item = event.payload.params["item"]
+                if item["type"] == "function_call":
+                    self.response_for(item["call_id"]).set_result(batch)
+            elif event.method == "rawResponse/completed":
+                batch = object()
+            yield event
+
+    def _put(self, item):
+        # Without a call id only overlapping requests are known to be related.
+        if item is not None and len(item) == 3:
+            if self.last is None or self.last.done():
+                self.turn = object()
+            self.last = item[2]
+            item = (*item, self.turn)
+        super()._put(item)
+
+
 def run(prompt: Any, *, system: str | None = None, model: str = "", schema: dict[str, Any] | None = None, tools: list[Any] | None = None,
         on_step: Callable[[dict[str, Any]], None] | None = None, base_url: str = "", timeout: float = 3600,
         budget: Any = None, effort: str = "") -> tuple[str, list[dict[str, Any]], dict[str, int], str]:
@@ -144,7 +189,7 @@ def run(prompt: Any, *, system: str | None = None, model: str = "", schema: dict
     if not isinstance(prompt, str):
         raise Failed(T("server.llm_codex.attachingImagesOrFiles"))
     codex = _codex()
-    calls: queue.Queue[Any] = queue.Queue()
+    calls = _BridgeCalls()
     steps: list[dict[str, Any]] = []
     bridge = toolbridge.open(tools or [], calls) if tools else None
     result: cf.Future = cf.Future()
@@ -172,7 +217,21 @@ def run(prompt: Any, *, system: str | None = None, model: str = "", schema: dict
                 cfg["mcp_servers"] = {"autoapply": {"url": f"{base_url.rstrip('/')}/mcp/run/{bridge.token}", "default_tools_approval_mode": "approve",
                                                     "startup_timeout_sec": 30, "tool_timeout_sec": 300}}
             with codex as c, tempfile.TemporaryDirectory(prefix="autoapply-codex-", ignore_cleanup_errors=True) as d:  # an empty folder: nothing for an agent to read
-                th = c.thread_start(base_instructions=(system or "") + "\n\n" + RULES, config=cfg or None, cwd=d, ephemeral=True, sandbox=Sandbox.read_only, model=model or None)
+                instructions = (system or "") + "\n\n" + RULES
+                # The typed thread_start helper omits experimentalRawEvents in
+                # 0.177.1. Use the SDK's JSON form with the same approval defaults.
+                client = getattr(c, "_client", None)
+                if client is not None and bridge and any(t.name == "sending" for t in bridge.tools):
+                    from openai_codex import Thread
+
+                    bridge.submit_call = calls.submit_call
+                    started = client.thread_start({"baseInstructions": instructions, "config": cfg, "cwd": d,
+                                                   "ephemeral": True, "sandbox": Sandbox.read_only.value, "model": model or None,
+                                                   "approvalPolicy": "on-request", "approvalsReviewer": "auto_review",
+                                                   "experimentalRawEvents": True})
+                    th = Thread(client, started.thread.id)
+                else:
+                    th = c.thread_start(base_instructions=instructions, config=cfg or None, cwd=d, ephemeral=True, sandbox=Sandbox.read_only, model=model or None)
                 more: dict[str, Any] = {}
                 if effort:      # how hard the model thinks, when the applicant chose (else the account's own default)
                     from openai_codex.generated.v2_all import ReasoningEffort
@@ -180,7 +239,13 @@ def run(prompt: Any, *, system: str | None = None, model: str = "", schema: dict
                     more["effort"] = ReasoningEffort(effort)
                 turn = th.turn(prompt, output_schema=schema, **more)
                 running.update(turn=turn, runtime=c)      # for the thread that owns the page, to end it from there
-                r = turn.run()
+                if bridge and bridge.submit_call:
+                    # Keep the SDK's final answer selection, errors and metering.
+                    from openai_codex._run import _collect_turn_result
+
+                    r = _collect_turn_result(calls.events(turn.stream()), turn_id=turn.id)
+                else:
+                    r = turn.run()
                 err = getattr(r, "error", None)
                 if err is not None:
                     raise Failed(str(getattr(err, "message", err))[:400])
@@ -208,10 +273,10 @@ def run(prompt: Any, *, system: str | None = None, model: str = "", schema: dict
                 break
             if item is None:
                 break
-            t, args, reply = item
+            t, args, reply, batch = item
             step: dict[str, Any] = {"tool": t.name, "input": args}
             try:
-                out = t.fn(**args)
+                out = t.call(args, batch)
                 step.update(ok=True, output="[blocks]" if isinstance(out, list) else str(out)[:2000])
                 reply.set_result(out)
             except Spent as e:      # the budget does not cover this call: it is not carried out, and the run ends here

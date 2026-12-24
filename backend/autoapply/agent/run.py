@@ -200,7 +200,6 @@ class Desk:
 
     manifest_id: int | None = None
     send_requested = False
-    send_refused = ""        # why the last `sending` was turned down, until the next action has been given back once
 
     def __init__(self, folder: Path, hands: Hands, *, site: str, mode: str, login: str = "", answers: dict[str, str] | None = None, job_id: int | None = None,
                  home: str = "", on_hand: Any = None, heard: int | None = None) -> None:
@@ -391,22 +390,28 @@ class Desk:
                 check_action(action.get("do") if isinstance(action, dict) else action)
                 yield action
 
+        refused_turn = None
+        refusal = ""
+
         def kept(t: llm.Tool) -> llm.Tool:
             def run(**kw: Any) -> Any:
-                if t.name in ("click", "press", "script", "steps") and self.send_refused:
-                    # `sending` was turned down, and this action was asked for with it, before its answer was read
-                    # (several calls in one turn run one after the other). It is given back once, with the answer:
-                    # nothing is switched off, and the same call goes through when the agent makes it again.
-                    why, self.send_refused = self.send_refused, ""
-                    raise ValueError("Not carried out: `sending` was turned down just before this (" + why + "). If you decided on this "
-                                     "action before reading that, decide again; make the same call again if you still mean it.")
+                nonlocal refused_turn, refusal
+                turn = llm.tool_turn.get()
+                # A later call in this response has not seen the refusal either. Reading
+                # the page stays available. A new response can act immediately.
+                if turn is not None and turn is refused_turn and t.name in (
+                    "click", "press", "script", "steps", "type", "type_password", "choose", "upload", "goto", "back",
+                ):
+                    raise ValueError("Not carried out: `sending` was turned down in this response (" + refusal
+                                     + "). Read the result and decide how to continue.")
                 if t.name == "sending":
                     try:
                         out = run_checked(**kw)
                     except Exception as e:
-                        self.send_refused = self._clean(str(e))[:300] or type(e).__name__
+                        refused_turn, refusal = turn, self._clean(str(e))[:300] or type(e).__name__
                         raise
-                    self.send_refused = "" if str(out).startswith("noted.") else str(out)[:300]
+                    if not str(out).startswith("noted."):
+                        refused_turn, refusal = turn, str(out)[:300]
                     return out
                 return run_checked(**kw)
 
@@ -1797,7 +1802,13 @@ class Desk:
         except Exception:  # noqa: BLE001
             at = ""
         shot = ""
-        if outcome == "submitted":      # the page as it stands when the agent says the application is out: kept with the evidence
+        if outcome == "submitted" and self.job_id and not self.email_delivery:
+            from ..verification_recovery import matches
+            if not matches(confirmation, at, self.job_id):
+                raise ValueError("Check the receipt against this posting. Give the receipt page URL and the posting title or "
+                                 "requisition. If you saw this very form become its receipt, describe that link and set "
+                                 "same_form. Do not use an application confirmation number as a posting ID.")
+        if outcome == "submitted":      # the page as it stands when the agent reports, which can be after a redirect
             try:
                 (self.folder / "confirmation.png").write_bytes(self._picture(lambda: self.hands.page.screenshot(full_page=True)))
                 shot = str(self.folder / "confirmation.png")
@@ -1832,7 +1843,9 @@ class Desk:
                   "full_context": {"type": "boolean", "description": "True if changes elsewhere in the profile can change this answer."}},
                   "required": ["question", "entered", "from"]}
         gave = {"type": "object", "properties": {"field": s, "file": s}, "required": ["field", "file"]}
-        conf = {"type": "object", "properties": {"words": s, "url": s, "ties_to_posting": s},
+        conf = {"type": "object", "properties": {"words": s, "url": s, "ties_to_posting": s,
+                "posting_id": {"type": "string", "description": "The site's job or requisition ID if shown, never the application or confirmation number."},
+                "same_form": {"type": "boolean", "description": "You saw this posting's form become the receipt. Explain the connection in ties_to_posting."}},
                 "required": ["words", "url", "ties_to_posting"]}
 
         def spec(required: list[str] | None = None, **props: Any) -> dict[str, Any]:
@@ -1840,7 +1853,7 @@ class Desk:
 
         return [
             llm.Tool("log", "Write a line in this application's journal: a milestone, what you worked around.", spec(["text"], text=s), self.log),
-            llm.Tool("sending", "Record the web submission before sending. You may update this record during the same attempt. Give the final answers and uploaded files, "
+            llm.Tool("sending", "Record the web submission before sending. Read the result before pressing submit. You may update this record during the same attempt. Give the final answers and uploaded files, "
                                 "in review order, as in report. Omit credentials. Verify selected uploads on the final page. Reuse an existing attachment only after a verified readback. Resolve any errors and try again. Continue through codes, validation and confirmation. Check for a receipt and retry the form if needed.",
                      spec(["answers", "files"], button=s, answers={"type": "array", "items": answer}, files={"type": "array", "items": gave}), self.sending),
             llm.Tool("hand_window", "Give the window to the applicant, who looks the application over and presses the last button themselves (a run told to stop at the last step). "

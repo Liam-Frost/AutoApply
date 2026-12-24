@@ -7,6 +7,9 @@ A derived view of every decision log and ADR. The source column says where the f
 
 | ID | Date | Tier | Status | By | Reviewed | Decision | Source |
 |---|---|---|---|---|---|---|---|
+| D-20261224-recovery-ownership | 2026-12-24 | C | active | human | true | 按真实操作与恢复结果验收 | docs/iterations/2026-12-24-recovery-ownership/decisions.md |
+| D-20261224-response-id | 2026-12-24 | B | active | agent | false | 用模型回复和工具调用编号识别同轮动作 | docs/iterations/2026-12-24-recovery-ownership/decisions.md |
+| D-20261224-restored-attempts | 2026-12-24 | B | active | agent | false | 区分同一申请在分叉库的发送 | docs/iterations/2026-12-24-recovery-ownership/decisions.md |
 | D-20261222-public-posting | 2026-12-22 | B | active | agent | false | 岗位关联及招聘页完整性 | docs/iterations/2026-12-17-web-agent/decisions.md |
 | D-20261222-verification-signals | 2026-12-22 | B | active | agent | false | 核实网页送达的时点 | docs/iterations/2026-12-17-web-agent/decisions.md |
 | D-20261221-failover-notice | 2026-12-21 | B | active | agent | false | 滚动更新时延续服务故障状态 | docs/iterations/2026-12-17-web-agent/decisions.md |

@@ -162,7 +162,7 @@ def _current_preview(s, ref, preferences):
     if key != _preference_key(generation, preferences):
         return None
     batch = _batch(s, int(batch_id))
-    if not batch or batch.generation != generation or batch.revision != revision:
+    if not batch or batch.operation != "preview" or batch.generation != generation or batch.revision != revision:
         return None
     follow = s.query(CareerFollow).filter_by(generation=generation, revision=revision).first()
     if not follow:
@@ -176,7 +176,7 @@ def flush_careers(at: Any = None) -> int:
     from sqlalchemy import text
     from . import careers, i18n
 
-    if quiet_now(at):
+    if quiet_now(at) or careers._switching():
         return 0
     if not careers._FOLDED:
         # A notice of an earlier build names its batch, and is renamed to its task when the batches are folded into

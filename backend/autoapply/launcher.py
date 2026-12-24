@@ -686,7 +686,8 @@ class Launcher:
         if not self._restart_lock.acquire(blocking=False):      # (a restart from the menu is already on it)
             return self.release
         try:
-            (config.DATA / "run/update-drain").unlink(missing_ok=True)
+            run = config.DATA / "run"
+            drain = run / "update-drain"
             try:
                 candidate = self.server.staged_release()
             except (OSError, ValueError):
@@ -694,6 +695,10 @@ class Launcher:
                 candidate = None
             if candidate is not None and candidate != self.release:
                 try:
+                    # A cold start can roll back just like a running upgrade. Keep the old queue and
+                    # its preview history intact until the candidate has passed health and is active.
+                    run.mkdir(parents=True, exist_ok=True)
+                    drain.touch()
                     self.server.preflight(candidate)
                     self.server.start(candidate)
                     deadline = time.monotonic() + START_DEADLINE
@@ -701,17 +706,24 @@ class Launcher:
                         if not self.server.owned or time.monotonic() >= deadline:
                             raise RuntimeError("the staged release did not become healthy")
                         time.sleep(1)
-                    run = config.DATA / "run"
                     pending = (run / "active-release").with_suffix(".tmp")
                     pending.write_text(candidate.name, encoding="utf-8")
                     pending.replace(run / "active-release")
-                    (run / "next-release").unlink(missing_ok=True)
-                    self.release = candidate
-                    return candidate
                 except Exception:
                     log.exception("could not start the staged release %s; starting %s", candidate.name, self.release)
                     if self.server.owned:
                         self.server.stop()
+                else:
+                    self.release = candidate
+                    try:
+                        (run / "next-release").unlink(missing_ok=True)
+                    except OSError:
+                        log.warning("Could not clear the staged release marker")
+                    return candidate
+                finally:
+                    drain.unlink(missing_ok=True)
+            else:
+                drain.unlink(missing_ok=True)      # a previous launcher was interrupted
             self.server.start(self.release)
             return self.release
         finally:

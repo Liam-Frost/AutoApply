@@ -169,6 +169,7 @@ class Client:
             if not calls:
                 return (msg.get("content") or "").strip(), steps, "end_turn"
             images: list[dict[str, Any]] = []
+            turn = object()
             for c in calls:
                 name = c["function"]["name"]
                 step: dict[str, Any] = {"tool": name}
@@ -179,7 +180,7 @@ class Client:
                     if tool is None:
                         budget.spend()      # a call to a tool that is not there is a step too
                         raise KeyError(f"unknown tool {name}")
-                    out = tool.fn(**args)
+                    out = tool.call(args, turn)
                     if isinstance(out, list):  # content blocks (a screenshot)
                         txt = " ".join(b.get("text", "") for b in out if b.get("type") == "text") or "see the image in the next message"
                         images += [b for b in out if b.get("type") == "image"]

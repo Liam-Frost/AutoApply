@@ -664,3 +664,112 @@ def test_the_fold_is_held_while_an_update_switches_programs(app_env):
     with db.session() as s:
         # (folded now; the table itself stays for a way back to the build before)
         assert careers._FOLDED and {"career_batches", "career_batches_folded"} <= set(inspect(s.connection()).get_table_names())
+
+
+@pytest.fixture
+def legacy_preview(app_env):
+    from sqlalchemy import text
+
+    e = setup_follow()
+    with db.session() as s:
+        t = s.get(Task, e["preview"]["task_id"])
+        generation = careers.Batch(t).generation
+        t.payload = {"operation": "preview"}
+        s.execute(text("CREATE TABLE career_batches (id INTEGER PRIMARY KEY, generation VARCHAR, revision VARCHAR, operation VARCHAR, "
+                       "request_id VARCHAR, site_id VARCHAR, task_id INTEGER, status VARCHAR, results JSON, created_at DATETIME)"))
+        s.execute(text("INSERT INTO career_batches VALUES (77,:g,:r,'preview','auto',NULL,:t,'queued','[]',CURRENT_TIMESTAMP)"),
+                  {"g": generation, "r": e["revision"], "t": t.id})
+    key = careers._preference_key(generation, careers._preferences())
+    return e, t.id, f"career:{generation}:{e['revision']}:{key}:"
+
+
+def _old_preview_finishes(s, tid, prefix):
+    from sqlalchemy import text
+
+    s.get(Task, tid).status = "done"
+    s.execute(text("UPDATE career_batches SET status='succeeded', results=:r"),
+              {"r": '[{"outcome":"matched","count":1,"matched":1,"samples":[{"title":"Sample"}]}]'})
+    s.add(Notification(category="task_result", text="#77", ref=prefix + "77", held=1))
+
+
+def test_a_failed_cold_start_leaves_legacy_history_and_notices_intact(legacy_preview, monkeypatch):
+    from sqlalchemy import text
+    from autoapply import config
+
+    e, tid, prefix = legacy_preview
+    with db.session() as s:
+        _old_preview_finishes(s, tid, prefix)
+    run = config.DATA / "run"
+    run.mkdir(parents=True, exist_ok=True)
+    (run / "next-release").write_text("candidate", encoding="utf-8")
+    (run / "active-release").write_text("previous", encoding="utf-8")
+    # A legacy tray removes update-drain before launching the candidate.
+    monkeypatch.setattr(config, "ROOT", config.DATA / "releases" / "candidate")
+    db.init_db()
+    assert not careers._FOLDED and notify.flush_careers() == 0
+    with db.session() as s:
+        assert "Sample" in s.execute(text("SELECT results FROM career_batches")).scalar()
+        assert "revision" not in s.get(Task, tid).payload
+        assert s.query(Notification).filter_by(held=1).one().ref == prefix + "77"
+    (run / "active-release").write_text("candidate", encoding="utf-8")
+    assert careers.history(e["id"])["items"][0]["results"][0]["count"] == 1
+    assert careers.fold_batches() == 0
+
+
+def test_an_unfollow_after_a_previous_fold_removes_the_task_copy_too(legacy_preview):
+    from sqlalchemy import text
+    from autoapply.models import CareerFollow
+
+    e, tid, prefix = legacy_preview
+    with db.session() as s:
+        _old_preview_finishes(s, tid, prefix)
+    assert careers.fold_batches() == 1
+    with db.session() as s:
+        assert careers.Batch(s.get(Task, tid)).results[0]["samples"]
+        s.execute(text("DELETE FROM career_batches"))
+        s.delete(s.get(CareerFollow, e["id"]))
+        s.query(Notification).delete()
+    db.init_db()
+    with db.session() as s:
+        assert s.get(Task, tid).result == {"status": "succeeded", "expired": True}
+
+
+@pytest.mark.parametrize("already_marked", [False, True])
+def test_a_retry_in_the_previous_release_runs_once_after_reactivation(legacy_preview, monkeypatch, already_marked):
+    from sqlalchemy import text
+
+    _, tid, _ = legacy_preview
+    with db.session() as s:
+        s.get(Task, tid).status = "failed"
+        s.execute(text("UPDATE career_batches SET status='failed'"))
+    assert careers.fold_batches() == 1
+    with db.session() as s:
+        assert s.get(Task, tid).result["status"] == "failed"
+        s.get(Task, tid).status = "queued"
+        s.execute(text("UPDATE career_batches SET status='queued'"))
+        if already_marked:
+            # An earlier fold advanced its ledger but left the task's stale failure in place.
+            s.execute(text("UPDATE career_batches_folded SET status='queued'"))
+    calls = []
+    monkeypatch.setattr(employers, "rows_for", lambda *_: calls.append(1) or [])
+    monkeypatch.setattr(notify, "quiet_now", lambda *_: True)
+    db.init_db()
+    assert careers.execute(tid)["status"] == "succeeded"
+    db.init_db()
+    assert careers.execute(tid)["status"] == "succeeded" and calls == [1]
+
+
+def test_a_held_notice_written_after_the_first_fold_follows_the_task_once(legacy_preview, monkeypatch):
+    _, tid, prefix = legacy_preview
+    assert careers.fold_batches() == 1
+    with db.session() as s:
+        _old_preview_finishes(s, tid, prefix)
+    db.init_db()
+    db.init_db()
+    sent = []
+    monkeypatch.setattr(notify, "_channels", lambda: [SimpleNamespace(name="telegram", send=sent.append)])
+    monkeypatch.setattr(notify, "quiet_now", lambda *_: False)
+    assert notify.flush_careers() == 1 and len(sent) == 1
+    assert notify.flush_careers() == 0
+    with db.session() as s:
+        assert s.query(Notification).filter_by(sent=1).one().ref == prefix + str(tid)

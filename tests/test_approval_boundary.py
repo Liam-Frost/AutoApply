@@ -201,17 +201,21 @@ def test_a_verify_run_that_finds_nothing_sent_settles_it_as_not_sent(agent):
     assert drafts.get(did)["review_status"] == "approved"
 
 
-def test_an_action_asked_for_together_with_a_refused_sending_is_given_back_once(app_env, tmp_path):
-    """Several calls of one turn run one after the other: a press asked for with `sending`, before its answer was read,
-    is not carried out when `sending` was turned down. It is given back with that answer, once - nothing is switched
-    off, and the same call goes through when the agent makes it again."""
+def test_actions_after_a_refused_sending_are_given_back_for_that_response_only(app_env, tmp_path):
     desk = run.Desk(tmp_path, Hands(SimpleNamespace(url="https://careers.acme.example/apply")), site="local", mode="prepare")
-    tools = {t.name: t.fn for t in desk.guard(desk.hands.tools() + desk.tools())}
-    assert "does not send" in tools["sending"](button="Submit")
-    with pytest.raises(ValueError, match="Not carried out"):
-        tools["click"](ref="1")
-    try:
-        tools["click"](ref="1")
-    except Exception as e:  # noqa: BLE001 - the page here is a stand-in: only that it was not given back again
-        assert "Not carried out" not in str(e)
-    assert desk.send_refused == ""
+    clicks = []
+    desk.hands.click = lambda ref: clicks.append(ref) or "clicked"
+    desk.hands.read = lambda: "form"
+    tools = {t.name: t for t in desk.guard(desk.hands.tools() + desk.tools())}
+    turn = object()
+    assert "does not send" in tools["sending"].call({"button": "Submit"}, turn)
+    assert tools["read"].call({}, turn) == "form"
+    for name, args in [("press", {"keys": "Tab"}), ("click", {"ref": "1"}), ("steps", {"actions": [{"do": "click", "ref": "1"}]}),
+                       ("type", {"text": "edit", "enter": True}), ("script", {"code": "form.submit()"})]:
+        with pytest.raises(ValueError, match="Not carried out.*does not send"):
+            tools[name].call(args, turn)
+    assert not clicks
+    next_turn = object()
+    assert tools["click"].call({"ref": "1"}, next_turn) == "clicked"
+    assert tools["click"].call({"ref": "2"}, next_turn) == "clicked"
+    assert clicks == ["1", "2"]

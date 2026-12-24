@@ -107,6 +107,17 @@ def _clean(href: str) -> str | None:
     return u._replace(query=urlencode(kept)).geturl()
 
 
+def _site_link(href: str, origin: str) -> str | None:
+    """Only public URLs at this exact site. Older pages and sitemaps still advertise HTTP."""
+    try:
+        target = urlsplit(href)
+    except ValueError:
+        return None
+    if target.scheme not in ("http", "https") or target.netloc.lower() != origin.lower():
+        return None
+    return _clean(target._replace(scheme="https", netloc=origin.lower()).geturl())
+
+
 def _id_like(href: str) -> bool:
     """Does the address carry a posting's number - its last part, or a parameter's value?"""
     u = urlparse(href)
@@ -266,8 +277,12 @@ def _sitemap(page, url):
     from .public import UA
 
     advertised = page.locator('link[rel="sitemap"]')
-    target = urljoin(url, (advertised.first.get_attribute("href") if advertised.count() else None) or "/sitemap.xml")
-    if urlparse(target).netloc != urlparse(url).netloc or not target.startswith("https://"):
+    origin = urlsplit(url).netloc
+    try:
+        target = _site_link(urljoin(url, (advertised.first.get_attribute("href") if advertised.count() else None) or "/sitemap.xml"), origin)
+    except ValueError:
+        return []
+    if not target:
         return []
     try:
         with httpx.stream("GET", target, timeout=8, follow_redirects=False, headers=UA) as response:
@@ -281,17 +296,15 @@ def _sitemap(page, url):
         root = ET.fromstring(bytes(body))
     except (ET.ParseError, httpx.HTTPError):
         return []
-    out = []
+    out = {}
     for loc in root.findall(".//{*}url/{*}loc"):
-        href = (loc.text or "").strip()
-        try:
-            path = urlparse(href)
-        except ValueError:
+        clean = _site_link((loc.text or "").strip(), origin)
+        if not clean:
             continue
-        clean = _clean(href) if path.scheme == "https" else None
-        if clean and path.netloc == urlparse(url).netloc and re.search(r"/(?:jobs?|positions?|openings)/[^/]+", path.path):
-            out.append(dict(href=clean, text=path.path.rstrip("/").split("/")[-1].replace("-", " ")))
-    return out
+        path = urlparse(clean).path
+        if re.search(r"/(?:jobs?|positions?|openings)/[^/]+", path):
+            out[clean] = dict(href=clean, text=path.rstrip("/").split("/")[-1].replace("-", " "))
+    return list(out.values())
 
 
 def _structured(frame):
@@ -386,14 +399,8 @@ def _collect(page, employer):
                 employer["partial"] = True
                 break
             for row in rows:
-                # (a posting's link written as http:// on the employer's own site is a posting's link, and is read
-                # at its https address like the page it stands on. It used to be dropped here, before any rule about
-                # postings was asked, and such a page read as having none.)
-                address = row["href"]
-                if address.startswith("http://") and urlparse(address).netloc == origin:
-                    address = "https://" + address[len("http://"):]
-                href = _clean(address) if address.startswith("https://") else None
-                if not href or urlparse(href).netloc != origin:
+                href = _site_link(row["href"], origin)
+                if not href:
                     continue
                 if href != row["href"]:
                     row = {**row, "href": href, "raw": row["href"]}
@@ -563,7 +570,15 @@ def scan(employer: dict[str, Any], keep: Callable[..., bool] = lambda *a: True) 
             title, loc, sid = re.sub(r"\s+", " ", title).strip(), loc.strip(), _sid(href)
             raw = a.get("raw")
             if raw and sid not in stored and "#" not in raw and _sid(raw) in stored:
-                href, sid = raw, _sid(raw)      # (stored before tracking parameters were left out: the same posting)
+                # Preserve the identity of an older row without sending a read back to HTTP.
+                sid = _sid(raw)
+                if raw.startswith("https://"):
+                    href = raw
+            elif sid not in stored:
+                # A sitemap or a newer page may already spell the same link with HTTPS.
+                former = _sid(href.replace("https://", "http://", 1))
+                if former in stored:
+                    sid = former
             if not title:
                 continue
             row = {"source": "page", "source_id": sid, "company": name, "title": title, "location": loc,

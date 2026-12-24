@@ -242,11 +242,13 @@ def test_a_fresh_start_takes_the_staged_release_and_falls_back_when_it_fails(app
 
         def preflight(self, release):
             calls.append(("check", release))
+            assert (run / "update-drain").is_file()
             if self.fails == "check":
                 raise RuntimeError("import failed")
 
         def start(self, release, *, standby=False):
             calls.append(("start", release))
+            assert (run / "update-drain").is_file() == (release == Path("candidate"))
             self.owned = not (self.fails == "health" and release == Path("candidate"))
 
         def stop(self):
@@ -271,6 +273,7 @@ def test_a_fresh_start_takes_the_staged_release_and_falls_back_when_it_fails(app
         tray = launcher.Launcher()
         got = tray.start_fresh()
         assert calls == want, (fails, calls)
+        assert not (run / "update-drain").exists()
         if fails:
             assert got == tray.release == Path("current") and (run / "next-release").exists()
             assert (run / "active-release").read_text(encoding="utf-8") == "current"
