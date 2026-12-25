@@ -202,7 +202,7 @@ _REFERENCE = re.compile(
     r"\b(?:(?P<job>job|posting|position|requisition|req)(?:\s+(?:req(?:uisition)?|posting))?"
     r"|application(?:\s+confirmation)?|confirmation|receipt|submission|reference)"
     r"(?:\s+ref(?:erence)?)?(?:\s+(?:id|number|no\.?|code))?(?:\s+is)?"
-    r"[\s:#-]+\(?(?P<value>[a-z]{0,6}[-_]?\d+)\b\)?"
+    r"[\s:#-]+\(?(?P<value>[a-z]{0,6}[-_]?\d+(?:[-_/]\d+)*)\b\)?"
 )
 
 
@@ -217,6 +217,21 @@ def _receipt_ids(tie, numbers):
         else:
             keys.extend(re.findall(r"\(\s*(\d{5,})\s*\)", tie))
     return keys
+
+
+def _written_alike(number):
+    """How a board writes a posting number: the letters before its digits ("R-" - any number so written is one of
+    the board's). Bare digits have no such mark, and only as many digits read as one: a year or a date does not."""
+    m = re.fullmatch(r"(.*?)(\d+)", number)
+    return (m[1], None if m[1] else len(m[2])) if m else None
+
+
+def _names_another(named, numbers):
+    """Does the receipt name another posting of this board? Only a number written as this posting's own is one: a
+    site often shows a requisition the program never stored ("R-2291" beside a board's "4012345"), a date, a phone
+    number. Those say nothing against the receipt, and what the agent saw decides."""
+    own = {_written_alike(k) for k in numbers} - {None}
+    return any(k not in numbers and _written_alike(k) in own for k in named)
 
 
 def matches(confirmation, page_url, job_id):
@@ -242,9 +257,11 @@ def matches(confirmation, page_url, job_id):
     references = [m["value"] for m in _REFERENCE.finditer(tie) if m["job"]]
     tie = _REFERENCE.sub(lambda m: m[0] if m["job"] else " ", tie)
     if numbers:
-        identified = [given] if given else references or _receipt_ids(tie.replace(title, " ") if title else tie, numbers)
-        if identified:
-            return not numbers.isdisjoint(identified)
+        named = [given] if given else references or _receipt_ids(tie.replace(title, " ") if title else tie, numbers)
+        if not numbers.isdisjoint(named):
+            return True
+        if _names_another(named, numbers):
+            return False
     # An SPA may store its job route after '#'. A later redirect can also
     # change the current tab after the agent read the receipt.
     if (receipt.netloc == target.netloc and target.path.rstrip("/") == receipt.path.rstrip("/")

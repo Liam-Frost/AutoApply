@@ -1807,7 +1807,8 @@ class Desk:
             if not matches(confirmation, at, self.job_id):
                 raise ValueError("Check the receipt against this posting. Give the receipt page URL and the posting title or "
                                  "requisition. If you saw this very form become its receipt, describe that link and set "
-                                 "same_form. Do not use an application confirmation number as a posting ID.")
+                                 "same_form. Do not use an application confirmation number as a posting ID. If the receipt "
+                                 "names another posting's number, it is that posting's receipt, not this one's.")
         if outcome == "submitted":      # the page as it stands when the agent reports, which can be after a redirect
             try:
                 (self.folder / "confirmation.png").write_bytes(self._picture(lambda: self.hands.page.screenshot(full_page=True)))

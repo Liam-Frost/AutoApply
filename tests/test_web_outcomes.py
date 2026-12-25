@@ -183,3 +183,49 @@ def test_one_off_runs_remember_the_site_wait_without_scheduling_another_press(de
         assert state["why"] == "paused" and not state["can_continue"]
     flow.clock[0] += timedelta(seconds=4500)
     assert recovery.action(flow.aid, state["generation"], "continue")
+
+
+@pytest.mark.parametrize("number,receipt,ok", [
+    # a requisition the program never stored says nothing against the receipt
+    ("4012345", dict(ties_to_posting="Position, Requisition ID: R-2291"), True),
+    ("4012345", dict(ties_to_posting="The form became this receipt. Requisition ID: R-2291", same_form=True), True),
+    ("4012345", dict(ties_to_posting="Position", posting_id="R-2291"), True),
+    ("4012345", dict(ties_to_posting="Position (Job ID: 2027-118)"), True),
+    ("4012345", dict(ties_to_posting="Position, received 2026 12 24 (20261224)"), True),
+    ("149791", dict(ties_to_posting="Position, Requisition: 20455"), True),
+    # a number written as this posting's own, and not its own, is another posting's
+    ("4012345", dict(ties_to_posting="Position, Job ID: 4099999"), False),
+    ("4012345", dict(ties_to_posting="The form became this receipt", same_form=True, posting_id="4099999"), False),
+    ("board:R-0000123456", dict(ties_to_posting="Position, Requisition R-0000999999"), False),
+    # an unknown number is no tie of its own
+    ("4012345", dict(ties_to_posting="Requisition ID: R-2291"), False),
+])
+def test_a_number_the_program_never_stored_does_not_contradict_the_receipt(delivery_flow, number, receipt, ok):
+    with db.session() as s:
+        job = s.get(Application, delivery_flow.aid).job
+        job.source_id, jid = number, job.id
+    receipt = dict(url="https://ats.example/receipt", words="Received", **receipt)
+    assert recovery.matches(receipt, receipt["url"], jid) is ok
+
+
+@pytest.mark.parametrize("met", ["verification", "wait"])
+def test_a_report_that_asks_for_the_applicant_is_not_replaced_by_a_timed_retry(delivery_flow, met):
+    flow = delivery_flow
+
+    def asks(page, *args, **kw):
+        desk = _press(flow, page)
+        if met == "verification":
+            recovery.current.get().update(handoff="timeout", pinned=True)
+        else:
+            recovery.current.get().update(retry_after=4500)
+        desk.report("needs_you", "The site asks the applicant to sign in again before it takes the application.",
+                    not_sent="The form went back to the sign-in page; nothing is listed under applications.")
+        return run.Result("needs_you", desk.reported)
+
+    result = flow.perform(asks)
+    assert result.get("status") not in ("cooldown", "network", "rejected")
+    with db.session() as s:
+        assert s.query(DeliveryAttempt).one().state == "not_sent"
+        assert not s.query(Task).filter_by(kind="apply", status="queued").count()
+        row = s.get(VerificationRecovery, flow.aid)
+        assert row is None or row.phase == "idle"

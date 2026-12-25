@@ -721,7 +721,11 @@ def _after(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
         # What the agent read on the page is its report here as well: the posting is closed, or it says what shows
         # that nothing went out. A verification met on the way does not make that an unknown outcome.
         told = _told_not_sent(result)
-        interrupted = None if result.outcome == "gone" else recovery.finish(not_sent=told)
+        # ... and so is "the applicant is needed, and nothing went out": a sign-in, a question only they can answer.
+        # A verification that timed out or a wait the site asked for earlier in the run does not turn that into a
+        # timed retry, which would meet the same wall without them and never show them the question.
+        asks = told and result.outcome == "needs_you"
+        interrupted = None if result.outcome == "gone" or asks else recovery.finish(not_sent=told)
         if interrupted:
             return interrupted
         if ctx.get("generation"):
