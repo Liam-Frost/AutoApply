@@ -273,7 +273,7 @@ def _unconfirmed_attempt(app_id: int, attempt_id: int, title: str) -> dict:
 
 def _told_not_sent(result: run.Result) -> bool:
     """Did the agent report, after it said it was sending, what shows that nothing went out?"""
-    return bool(result.outcome and result.outcome != "submitted" and str((result.record or {}).get("not_sent") or "").strip())
+    return recovery.reported_unsent(result.outcome, result.record or {})
 
 
 def _press_closed(app_id: int, attempt_id: int, why: str) -> None:
@@ -306,8 +306,7 @@ def _press_unanswered(app_id: int, job_id: int, title: str, attempt_id: int | No
             return {"skipped": "recovery superseded"}
     single = bool((task_payload or {}).get("single_run"))
     delay = min(60, 3 * _unanswered(folder, add=1))
-    if ctx:
-        delay = max(delay, recovery.evidence(ctx.get("diagnostic", {}))[2] / 60, ctx.get("retry_after", 0) / 60)
+    server_delay = max(recovery.evidence(ctx.get("diagnostic", {}))[2], ctx.get("retry_after", 0)) if ctx else 0
     with db.session() as s:
         delivery_review.writer(s)
         app = s.get(Application, app_id)
@@ -323,6 +322,9 @@ def _press_unanswered(app_id: int, job_id: int, title: str, attempt_id: int | No
         lifecycle.move(app, "failed" if single else "approved" if latest is not None and latest.review_status == "approved" else "draft_ready",
                        source="run", not_sent=True, note=T("server.agent.work.thePressGotNo"))
         app.last_event = str(rec.get("summary") or T("server.agent.work.thePressGotNo"))[:500]
+        if server_delay:
+            recovery.wait_for_site(s, app, max(delay * 60, server_delay), server_delay)
+            return {"status": "pressed_no_answer", "steps": steps}
     if single:
         notify.add_todo("failed", T("server.agent.work.couldNotBeDone", p0=title), body=T("server.agent.work.thePressGotNo"),
                         ref=f"application:{app_id}", payload={"application_id": app_id, "job_id": job_id})
@@ -718,8 +720,12 @@ def _after(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
             return _without_report(app_id, job_id, title, result, folder, payload=task_payload)
         # What the agent read on the page is its report here as well: the posting is closed, or it says what shows
         # that nothing went out. A verification met on the way does not make that an unknown outcome.
-        told = result.outcome == "gone" or _told_not_sent(result)
-        interrupted = None if told else recovery.finish()
+        told = _told_not_sent(result)
+        # ... and so is "the applicant is needed, and nothing went out": a sign-in, a question only they can answer.
+        # A verification that timed out or a wait the site asked for earlier in the run does not turn that into a
+        # timed retry, which would meet the same wall without them and never show them the question.
+        asks = told and result.outcome == "needs_you"
+        interrupted = None if result.outcome == "gone" or asks else recovery.finish(not_sent=told)
         if interrupted:
             return interrupted
         if ctx.get("generation"):
@@ -1131,9 +1137,13 @@ def settle(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
 
         conf = rec.get("confirmation") or {}
         ctx = recovery.current.get()
-        if ctx and ctx.get("generation") and not recovery.matches(conf, rec.get("url"), job_id):
-            if not recovery.remember("unknown", attempt_id=attempt_id) and attempt_id:
+        if not recovery.matches(conf, rec.get("url"), job_id):
+            if ctx and ctx.get("generation") and recovery.remember("unknown", attempt_id=attempt_id):
+                return {"status": UNKNOWN}
+            if attempt_id:
                 return _unconfirmed_attempt(app_id, attempt_id, title)
+            if mode != "verify":
+                lifecycle.outcome_unknown(app_id, title, T("server.agent.work.theAgentWasAbout"))
             return {"status": UNKNOWN}
         with db.session() as s:
             delivery_review.writer(s)
@@ -1145,7 +1155,7 @@ def settle(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
                 evidence["material_snapshots"] = rec["material_snapshots"]
             if rec.get("send_notes"):      # where the form differed from the approved record, kept for the applicant
                 evidence["notes"] = [str(x)[:600] for x in rec["send_notes"]][:40]
-            if rec.get("shot"):
+            if rec.get("shot") and (not rec.get("url") or rec["url"] == conf.get("url")):
                 evidence["screenshot"] = _in_data(rec["shot"])
             if attempt_id:
                 # Even when mail confirmed receipt first, finish this very attempt and retain both proofs.
@@ -1166,7 +1176,7 @@ def settle(app_id: int, job_id: int, title: str, site: str, mode: str, result: r
     if result.stopped == "stopped" and not result.outcome and mode != "verify":
         # The applicant's stop holds after a press too: nothing is started again for it until they say so.
         return _without_report(app_id, job_id, title, result, folder, payload=payload)
-    if _was_sending(folder, began) and mode != "verify":
+    if mode != "verify" and not _told_not_sent(result) and _was_sending(folder, began):
         # Resume web work even when the previous browser lost its response.
         return _press_unanswered(app_id, job_id, title, attempt_id, folder, rec, payload, steps=result.steps)
     if payload.get("single_run") and (result.outcome in ("upgrade_checkpoint", "material_pending")
@@ -1427,44 +1437,12 @@ def _unanswered(folder: Path, add: int = 0) -> int:
 
 
 def _handoff_risk(folder: Path, *, through_checks: bool = False) -> bool:
-    journal = folder / "journal.jsonl"
-    if not journal.exists():
-        return False
-    for line in reversed(journal.read_text(encoding="utf-8").splitlines()):
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if event.get("kind") == "run":
-            if through_checks and event.get("mode") in ("verify", "status"):
-                continue
-            break
-        if event.get("kind") == "verification_handoff" and (event.get("pressed") or event.get("state") == "check_result"):
-            return True
-    return False
+    return recovery.pending_press(folder, handoff_only=True, through_checks=through_checks)
 
 
 def _was_sending(folder: Path, began: Any, *, recovering: bool = False) -> bool:
-    """Did this run write that it was about to send the application, and nothing after it that settles whether it
-    went out? A report settles it when it brings the confirmation, or says what shows that nothing was sent
-    (``not_sent``). Any other report - "I could not find a confirmation", a question, a sign-in - does not: the press
-    may have gone through."""
-    p = folder / "journal.jsonl"
-    if not p.exists():
-        return False
-    sending = False
-    for ln in p.read_text(encoding="utf-8").splitlines():
-        try:
-            e = json.loads(ln)
-        except ValueError:
-            continue
-        if e.get("kind") == "run":
-            sending = False
-        elif e.get("kind") == "sending":
-            sending = True
-        elif e.get("kind") == "report" and ((e.get("outcome") == "submitted" and not recovering) or str(e.get("not_sent") or "").strip()):
-            sending = False
-    return sending or _handoff_risk(folder)
+    """A reported submission still needs its receipt persisted if the process was interrupted."""
+    return recovery.pending_press(folder, recovering=recovering)
 
 
 def _last_url(folder: Path) -> str:

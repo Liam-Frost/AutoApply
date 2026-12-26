@@ -3,9 +3,9 @@ id: 2026-12-23-stop-and-report-stand-3c1e
 type: fixed
 scope: agent
 summary:
-  en: "Stopping while the agent waits for a code stops it; its report that nothing was sent stands after a verification"
-  zh: "等验证码时点停止会真的停；人机验证后 Agent 报告“没有提交”不再被改成结果不确定"
-  fr: "Arrêter pendant l'attente d'un code arrête bien ; « rien n'a été envoyé » reste valable après une vérification"
+  en: "The agent checks receipts, honors your stop and resumes after a site-requested wait"
+  zh: "验证后按回执和最新报告判断投递结果，点停止会停，网站要求等待时到时继续"
+  fr: "Après vérification, le suivi tient compte du reçu, de votre arrêt et du délai demandé par le site"
 ---
 
-A press asked for in the same turn as a refused pre-submit check is given back to the agent once instead of being carried out. A receipt that names another posting's number is no longer accepted because the titles agree.
+The agent can correct a refused send after reading the reason. A receipt may identify the form without a requisition. A confirmation reference is distinct from a job ID. An explicit non-delivery settles the earlier handoff without cancelling the website’s retry time.

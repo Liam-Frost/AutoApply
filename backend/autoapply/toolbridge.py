@@ -15,7 +15,7 @@ import concurrent.futures as cf
 import queue
 import secrets as _secrets
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 PROTOCOL = "2025-06-18"
 _open: dict[str, "Bridge"] = {}
@@ -26,6 +26,7 @@ class Bridge:
     token: str
     tools: list[Any]
     calls: "queue.Queue[Any]"
+    submit_call: Callable[[str, tuple], None] | None = None
 
     def close(self) -> None:
         _open.pop(self.token, None)
@@ -71,7 +72,12 @@ def handle(token: str, msg: dict[str, Any], *, timeout: float = 300) -> dict[str
         if tool is None:
             return ok({"content": [{"type": "text", "text": f"unknown tool {params.get('name')}"}], "isError": True})
         reply: cf.Future = cf.Future()
-        b.calls.put((tool, params.get("arguments") or {}, reply))
+        entry = (tool, params.get("arguments") or {}, reply)
+        call_id = (params.get("_meta") or {}).get("callId")
+        if b.submit_call and isinstance(call_id, str) and call_id:
+            b.submit_call(call_id, entry)
+        else:
+            b.calls.put(entry)
         try:
             return ok({"content": _content(reply.result(timeout=timeout)), "isError": False})
         except Exception as e:  # noqa: BLE001 - the tool's own error goes back to the model as a failed call

@@ -193,13 +193,14 @@ async def _run(content: Any, *, system: str | None, model: str, effort: str | No
                tools: list[Any], max_turns: int | None, token: str | None, calls: "queue.Queue[Any]", timeout: float, res: SDKResult) -> SDKResult:
     from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, RateLimitEvent, ResultMessage, SystemMessage, create_sdk_mcp_server, query, tool
     sdk_tools = []
+    turn = None
     for t in tools:
 
         def make(t: Any = t):  # noqa: ANN202
             @tool(t.name, t.description, t.input_schema)
             async def handler(args: dict[str, Any]) -> dict[str, Any]:
                 reply: cf.Future = cf.Future()
-                calls.put((t, args or {}, reply))
+                calls.put((t, args or {}, reply, turn or object()))
                 step: dict[str, Any] = {"tool": t.name, "input": args}
                 try:
                     out = await asyncio.wrap_future(reply)
@@ -223,6 +224,7 @@ async def _run(content: Any, *, system: str | None, model: str, effort: str | No
         model=model,
         effort=effort,  # type: ignore[arg-type]
         max_turns=max_turns,
+        include_partial_messages=any(t.name == "sending" for t in tools),
         cwd=tempfile.gettempdir(),
         env=_env(token),
         max_buffer_size=MESSAGE_BYTES,
@@ -236,7 +238,20 @@ async def _run(content: Any, *, system: str | None, model: str, effort: str | No
         yield {"type": "user", "message": {"role": "user", "content": content}, "parent_tool_use_id": None}
 
     async def consume() -> None:
+        nonlocal turn
+        message_id = None
         async for msg in query(prompt=prompt(), options=opts):
+            # One assistant response can arrive as several messages, one per tool.
+            # Capture the boundary at message_start, before streamed tools can run.
+            event = getattr(msg, "event", None)
+            if isinstance(event, dict) and event.get("type") == "message_start":
+                message_id = (event.get("message") or {}).get("id")
+                turn = object()
+                continue
+            if isinstance(msg, AssistantMessage):
+                mid = getattr(msg, "message_id", None)
+                if mid and mid != message_id:
+                    message_id, turn = mid, object()
             if isinstance(msg, RateLimitEvent):   # how much of the subscription's allowance is used: kept for the settings page and the low-allowance warning
                 try:
                     from . import quota
@@ -331,12 +346,12 @@ def call(content: Any, *, system: str | None, model: str, effort: str | None = N
             if on_step:
                 on_step(item[1])
             continue
-        t, args, reply = item
+        t, args, reply, turn = item
         if stopped:      # asked for while the query was being cancelled: not carried out
             reply.cancel()
             continue
         try:
-            reply.set_result(t.fn(**args))
+            reply.set_result(t.call(args, turn))
         except Spent as e:     # the budget does not cover this call: it was not carried out, and the query ends here
             reply.set_exception(e)
             stop(e.why)

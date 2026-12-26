@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from . import consents, db, delivery_review as review, lifecycle, material_inputs, notify
-from .models import UNKNOWN, Application, MaterialInput, Outgoing, RequestReceipt, Todo, now
+from .models import UNKNOWN, Application, DeliveryAttempt, MaterialInput, Outgoing, RequestReceipt, Todo, now
 
 log = logging.getLogger("autoapply.outbox")
 
@@ -50,14 +50,15 @@ def as_dict(o: Outgoing) -> dict[str, Any]:
     return {"id": o.id, "application_id": o.application_id, "kind": o.kind, "to": o.to, "cc": o.cc, "subject": o.subject, "body": o.body,
             "attachments": [{"name": a.get("name", ""), "there": Path(str(a.get("path") or "")).is_file()} for a in (o.attachments or [])],
             # (the program's own sentence, kept as text: said again in the language of the page)
-            "status": o.status, "error": (say.recognise(o.error) or o.error) if o.error else o.error, "missing": missing(o.body), "reply_to": bool(o.in_reply_to),
+            "status": "failed" if o.status == "unknown" else o.status,
+            "error": (say.recognise(o.error) or o.error) if o.error else o.error, "missing": missing(o.body), "reply_to": bool(o.in_reply_to),
             "created_at": o.created_at.isoformat() if o.created_at else None, "sent_at": o.sent_at.isoformat() if o.sent_at else None,
             "sent_from": o.sent_from, "can_edit": o.status in OPEN}
 
 
 def _describe(s: Any, o: Outgoing) -> dict[str, Any]:
     out = {**as_dict(o), **review.describe(s, o)}
-    if o.status == "sent":
+    if o.status == "sent" or "outcome_unknown" in out["reasons"]:
         recorded = review.latest(s, o)
         out["attachments"] = [{"name": item["name"], "there": Path(item.get("storage_key") or "").is_file()}
                               for item in recorded.items_json]
@@ -249,7 +250,10 @@ def attachment(outgoing_id: int, name: str, *, seen: dict) -> bytes:
         item = next((a for a in m.items_json if a["name"] == name), None)
         if not item:
             raise KeyError(name)
-        return review.data(s, item, historical=o.status == "sent")
+        # An unanswered send is also historical. Only allow the immutable bytes of that exact attempt.
+        historical = o.status == "sent" or s.query(DeliveryAttempt).filter_by(
+            outgoing_id=o.id, manifest_id=m.id, state="unknown").first() is not None
+        return review.data(s, item, historical=historical)
 
 
 def _authorized(s: Any, o: Outgoing, m: Any, by: str) -> None:
@@ -292,6 +296,8 @@ def send(outgoing_id: int, *, by: str = "user", seen: dict | None = None) -> dic
         review.check(m, seen)
         if o.status == "sent":
             return as_dict(o)
+        if o.status == "unknown":
+            review.ensure_idle(s, o)
         if o.status not in OPEN:
             raise NotNow(T("server.outbox.thisEMailWas"))
         if "@" not in o.to or not o.subject or not o.body:

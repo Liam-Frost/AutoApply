@@ -460,7 +460,7 @@ class Outgoing(Base):
     body: Mapped[str] = mapped_column(Text, default="")
     attachments: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)  # [{name, path}]
     in_reply_to: Mapped[str] = mapped_column(String, default="")  # the mailbox's id of the mail this answers
-    status: Mapped[str] = mapped_column(String, default="draft")  # draft | sending | sent | failed | discarded
+    status: Mapped[str] = mapped_column(String, default="draft")  # draft | sending | sent | failed | unknown (legacy interrupted mail) | discarded
     error: Mapped[str] = mapped_column(Text, default="")
     todo_id: Mapped[int | None] = mapped_column(Integer, nullable=True)  # the card that asked for it (a reply)
     message_id: Mapped[str] = mapped_column(String, default="")  # the mailbox's id of the mail once sent: the evidence that it went

@@ -102,6 +102,28 @@ def test_sitemap_rejects_cross_site_and_expansion_has_separate_cache(app_env, mo
     assert expand.call_count == 1 and expand.call_args.kwargs["small"]
 
 
+@pytest.mark.parametrize("advertised", ["http://demo.test/links.xml", "/links.xml"])
+def test_sitemap_and_its_postings_use_public_https_on_the_same_site(app_env, monkeypatch, advertised):
+    from unittest.mock import Mock
+
+    page, calls = Mock(), []
+    page.locator.return_value.count.return_value = 1
+    link = page.locator.return_value.first.get_attribute
+    link.return_value = advertised
+    monkeypatch.setattr(watch.httpx, "stream", fake_stream(b"""<urlset>
+      <url><loc>http://demo.test/jobs/1?utm_source=feed</loc></url>
+      <url><loc>http://demo.test/jobs/2</loc></url>
+      <url><loc>https://demo.test/jobs/2</loc></url>
+      <url><loc>http://demo.test/jobs/3?sid=hidden</loc></url>
+      <url><loc>http://other.test/jobs/4</loc></url>
+      <url><loc>http://demo.test:8080/jobs/5</loc></url></urlset>""", calls=calls))
+    assert watch._sitemap(page, "http://demo.test/careers") == [
+        {"href": f"https://demo.test/jobs/{n}", "text": str(n)} for n in (1, 2)]
+    for link.return_value in ("http://other.test/links.xml", "//demo.test:8080/links.xml", "/links.xml?token=private"):
+        assert watch._sitemap(page, "https://demo.test/careers") == []
+    assert [url for _, url, _ in calls] == ["https://demo.test/links.xml"]
+
+
 @pytest.fixture(scope="module")
 def chromium():
     from playwright.sync_api import sync_playwright
@@ -471,6 +493,25 @@ def test_session_links_are_dropped_and_tracking_does_not_make_a_new_posting(site
     assert first["source_id"] == second["source_id"] and first["apply_url"] == "https://demo.test/jobs/4?id=4"
 
 
+@pytest.mark.parametrize("source", ["structured", "sitemap"])
+def test_a_stored_http_posting_keeps_its_number_and_reads_its_description_over_https(site, source, monkeypatch):
+    pages, employer = site
+    old = "http://demo.test/jobs/18"
+    secure = "https://demo.test/jobs/18"
+    with watch.db.session() as s:
+        s.add(watch.Job(source="page", source_id=watch._sid(old), apply_url=old, tenant="demo"))
+    if source == "structured":
+        pages[employer["url"]] = ('<script type="application/ld+json">'
+                                  '{"@type":"JobPosting","title":"Intern","url":"http://demo.test/jobs/18"}</script>')
+    else:
+        pages[employer["url"]] = "<main>Careers</main>"
+        monkeypatch.setattr(watch.httpx, "stream", fake_stream(b"<urlset><url><loc>http://demo.test/jobs/18</loc></url></urlset>"))
+        monkeypatch.setattr(watch.llm, "json", lambda *_a, **_kw: {"postings": [dict(n=0, title="Intern", location="")]})
+    pages[secure] = "<main>Intern duties</main>"
+    row, = watch.scan(employer)
+    assert (row["source_id"], row["apply_url"], row["jd_text"]) == (watch._sid(old), secure, "Intern duties")
+
+
 def test_sitemap_is_read_only_when_the_page_shows_no_postings_and_expired_postings_are_left_out(site, monkeypatch):
     import httpx
 
@@ -559,6 +600,28 @@ def test_a_page_reached_through_a_redirect_has_the_address_it_was_redirected_to(
         page.locator("#old").click()
         page.wait_for_url(root + "/en/careers/next")
         assert page.locator("p").inner_text() == "Next"
+
+
+def test_explicit_navigation_follows_each_checked_hop_once_and_returns_the_final_status(served, monkeypatch):
+    from playwright.sync_api import Route
+    from autoapply.sources import careers_readers
+
+    root, answers = served
+    answers["/start"] = (302, {"location": "/next"}, "")
+    answers["/next"] = (301, {"location": "/gone"}, "")
+    answers["/gone"] = (410, {}, "Closed")
+    urls = []
+    fetch = Route.fetch
+
+    def record(route, **kw):
+        urls.append(kw["url"])
+        return fetch(route, **kw)
+
+    monkeypatch.setattr(Route, "fetch", record)
+    with careers_readers.public_page(root + "/start") as page:
+        response = page.goto(root + "/start#jobs", wait_until="domcontentloaded")
+        assert response.status == 410 and page.url == root + "/gone#jobs"
+        assert urls == [root + path for path in ("/start", "/next", "/gone")]
 
 
 def test_rejected_telemetry_stays_blocked_and_cannot_hide_a_failed_data_read(served):

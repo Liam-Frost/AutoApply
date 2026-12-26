@@ -262,210 +262,469 @@ def verify_archive(staging: Path, *, relocating=False):
         saved.commit()
 
 
-def _job_in(live, saved, job_id):
-    """The export's row for one of today's postings, or None."""
-    row = live.execute("SELECT source,source_id FROM jobs WHERE id=?", (job_id,)).fetchone()
-    found = saved.execute("SELECT id FROM jobs WHERE source=? AND source_id=?", tuple(row)).fetchone() if row else None
-    return found[0] if found else None
-
-
-def _carry_row(live, saved, table, row_id, **put) -> int:
-    """One row of today's data put into the export: under its own number when that is free there, under a new one when
-    another row has it. Returns its number in the export."""
-    there = {row[1] for row in saved.execute(f'PRAGMA table_info("{table}")')}
-    cols = [row[1] for row in live.execute(f'PRAGMA table_info("{table}")') if row[1] in there]
-    names = ",".join(f'"{c}"' for c in cols)
-    row = {**dict(zip(cols, live.execute(f'SELECT {names} FROM "{table}" WHERE id=?', (row_id,)).fetchone(), strict=True)), **put}
-    if saved.execute(f'SELECT 1 FROM "{table}" WHERE id=?', (row_id,)).fetchone():
-        del row["id"]
+def _insert(db, table, row):
+    """Reuse an unoccupied local number only. Never evict another row via a primary or unique key."""
+    if "id" in row and db.execute(f"SELECT 1 FROM {table} WHERE id=?", (row["id"],)).fetchone():
+        row = {k: v for k, v in row.items() if k != "id"}
     names = ",".join(f'"{c}"' for c in row)
-    return saved.execute(f'INSERT INTO "{table}" ({names}) VALUES ({",".join("?" * len(row))})', tuple(row.values())).lastrowid
+    return db.execute(f'INSERT INTO {table} ({names}) VALUES ({",".join("?" * len(row))})', tuple(row.values())).lastrowid
 
 
-def _answered(saved, oid, application, kind, in_reply_to) -> None:
-    """A mail that went out closes what the export still holds open in its place - the draft it replaced, which the
-    export knew as waiting to be sent - and that draft's card."""
-    if application is None:
-        return
-    for (old,) in saved.execute("SELECT id FROM outgoing WHERE application_id=? AND kind=? AND in_reply_to=? AND id<>? AND status IN ('draft','failed')",
-                                (application, kind, in_reply_to, oid)).fetchall():
-        saved.execute("UPDATE outgoing SET status='discarded' WHERE id=?", (old,))
-        if "todos" in _tables(saved):
-            saved.execute("UPDATE todos SET status='done' WHERE kind='mail_out' AND ref=? AND status='open'", (f"mail:{old}",))
+def _update(db, table, key, **changes):
+    columns = ",".join(f'"{c}"=?' for c in changes)
+    db.execute(f"UPDATE {table} SET {columns} WHERE id=?", (*changes.values(), key))
 
 
-def _copy(live, saved, table, where, params) -> list:
-    """Rows of today's data written into the export whole, in the columns both have. Returns their ids."""
-    if table not in _tables(live) or table not in _tables(saved):
-        return []
-    there = {row[1] for row in saved.execute(f'PRAGMA table_info("{table}")')}
-    cols = [row[1] for row in live.execute(f'PRAGMA table_info("{table}")') if row[1] in there]
-    names = ",".join(f'"{c}"' for c in cols)
-    ids = []
-    for row in live.execute(f'SELECT {names} FROM "{table}" WHERE {where}', params).fetchall():
-        saved.execute(f'INSERT OR REPLACE INTO "{table}" ({names}) VALUES ({",".join("?" * len(cols))})', row)
-        ids.append(row[cols.index("id")])
-    return ids
+class _Restore:
+    """Import delivery history into a staged export. Every mapping runs from live to staged, even for equal IDs."""
 
+    def __init__(self, live, saved, candidate, told):
+        self.live, self.saved, self.data, self.told = live, saved, candidate.parent, told
+        self.tables = _tables(live)
+        self.jobs, self.apps, self.evidence, self.mail = {}, {}, {}, {}
+        self.documents, self.versions, self.inputs, self.files = {}, {}, {}, {}
+        self.guard = _guard(saved, _tables(saved))
+        self.interrupted = set((self.guard or {}).get("interrupted_mail", []))
 
-def _carry_file(key, candidate, *, replace=False) -> None:
-    """A stored file of today's data, copied to its place in the staged export (the export's folders replace today's)."""
-    source = Path(str(key or ""))
-    try:
-        inside = source.resolve().relative_to(config.DATA.resolve())
-    except (ValueError, OSError):
-        return
-    target = Path(candidate).parent / inside
-    if source.is_file() and (replace or not target.exists()):
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, target)
+    def rows(self, table, clause, *args):
+        if table in self.tables:
+            for row in self.live.execute(f"SELECT * FROM {table} WHERE {clause}", args):
+                yield dict(row)
+
+    def source(self, table, key):
+        return next(self.rows(table, "id=?", key), None)
+
+    def one(self, sql, *args):
+        return self.saved.execute(sql, args).fetchone()
+
+    def job(self, key):
+        if key is None or key in self.jobs:
+            return self.jobs.get(key)
+        row = self.source("jobs", key)
+        if not row:
+            return None
+        old = self.one("SELECT id FROM jobs WHERE source=? AND source_id=?", row["source"], row["source_id"])
+        self.jobs[key] = old[0] if old else _insert(self.saved, "jobs", row)
+        if not old and row.get("duplicate_of"):
+            _update(self.saved, "jobs", self.jobs[key], duplicate_of=self.job(row["duplicate_of"]))
+        return self.jobs[key]
+
+    def application(self, key):
+        from .models import SENT, UNKNOWN
+
+        if key is None or key in self.apps:
+            return self.apps.get(key)
+        row = self.source("applications", key)
+        if not row or (job := self.job(row["job_id"])) is None:
+            return None
+        old = self.one("SELECT * FROM applications WHERE job_id=?", job)
+        target = old["id"] if old else _insert(self.saved, "applications", dict(row, job_id=job))
+        self.apps[key] = target
+        sent = row["submitted_at"] is not None or row["status"] in SENT
+        if not old or (not old["submitted_at"] and old["status"] not in SENT and
+                       (sent or row["status"] == UNKNOWN and old["status"] != UNKNOWN)):
+            if old:
+                _update(self.saved, "applications", target, status=row["status"], submitted_at=row["submitted_at"])
+            self.evidence[target] = self.proof(row, target)
+            self.told["submitted_kept"] += int(sent or row["status"] == UNKNOWN)
+        elif sent and not json.loads(old["evidence"]):
+            self.evidence[target] = self.proof(row, target)
+        return target
+
+    def proof(self, row, target):
+        """Relocate the submitted bytes, never a branch's whole working directory or its browser state."""
+        from . import applications
+        from .agent import run, work
+
+        evidence = json.loads(row["evidence"]) or {}
+        folder = work.folder_of(target)
+        if evidence.get("folder"):
+            evidence["folder"] = str(folder)
+        if evidence.get("screenshot"):
+            shot = applications.picture(evidence)
+            evidence["screenshot"] = ""
+            if shot and shot.relative_to(config.DATA.resolve()).parts[0] in ("agent", "runs"):
+                copied = self.file(str(shot), destination=folder / shot.name)
+                evidence["screenshot"] = Path(copied).relative_to(config.DATA).as_posix()
+        uploads = (work.folder_of(row["id"]) / run.UPLOADS).resolve()
+        dest = folder / run.UPLOADS
+        for item in evidence.get("material_snapshots") or []:
+            if item.get("upload"):
+                source = (uploads / item["upload"]).resolve()
+                item["upload"] = ""
+                if source.is_relative_to(uploads) and source.is_file() and source.is_relative_to(config.DATA.resolve() / "agent"):
+                    copied = self.file(str(source), destination=dest / source.relative_to(uploads))
+                    item["upload"] = Path(copied).relative_to(dest).as_posix()
+        return evidence
+
+    def file(self, key, *, destination=None):
+        """A filename can belong to different files on two branches. Keep the export's file in place."""
+        if not key or (destination is None and key in self.files):
+            return self.files.get(key, key)
+        source = Path(key)
+        if not source.is_absolute() or not source.is_file():
+            return key
+        try:
+            relative = source.resolve().relative_to(config.DATA.resolve())
+        except ValueError:
+            return key
+        if destination is not None:
+            relative = destination.relative_to(config.DATA)
+        elif relative.parts[0] not in ("files", "materials", "agent", "material-versions"):
+            return key
+        target = self.data / relative
+        if target.exists():
+            with source.open("rb") as a, target.open("rb") as b:
+                digest = hashlib.file_digest(a, "sha256").hexdigest()
+                if digest != hashlib.file_digest(b, "sha256").hexdigest():
+                    relative = relative.parent / ("restored-" + digest[:16]) / relative.name
+                    target = self.data / relative
+        if not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+        self.files[key] = str(config.DATA / relative)
+        return self.files[key]
+
+    def references(self, item):
+        """Translate the IDs embedded in file references, recipes and permission snapshots."""
+        if item.get("version_id"):
+            item["version_id"] = self.version(item["version_id"])
+            if item.get("document_id"):
+                item["document_id"] = self.one("SELECT document_id FROM material_versions WHERE id=?", item["version_id"])[0]
+        elif item.get("document_id"):
+            item["document_id"] = self.document(item["document_id"])
+        for name, lookup in (("source_version_id", self.version), ("application_id", self.application),
+                             ("input_id", self.material_input)):
+            if item.get(name):
+                item[name] = lookup(item[name])
+        for name in ("versions", "source_version_ids"):
+            if item.get(name):
+                item[name] = [self.version(v) for v in item[name]]
+        if item.get("permissions"):
+            item["permissions"] = {str(self.version(int(v))): rev for v, rev in item["permissions"].items()}
+        for name in ("storage_key", "path", "source", "pdf", "docx", "project"):
+            if isinstance(item.get(name), str):
+                item[name] = self.file(item[name])
+        return item
+
+    def document(self, key):
+        if key in self.documents:
+            return self.documents[key]
+        row = self.source("documents", key)
+        if not row:
+            raise ValueError("backup_version_mismatch")
+        newest = next(self.rows("material_versions", "document_id=? ORDER BY revision DESC LIMIT 1", key), None)
+        if newest and (old := self.existing_version(newest)):
+            self.versions[newest["id"]] = old["id"]
+            self.documents[key] = old["document_id"]
+            return old["document_id"]
+        # The mutable document and its newest file travel together. Never replace a sibling's document or
+        # change the export's current permissions for a version it already has.
+        target = self.documents[key] = _insert(self.saved, "documents", dict(
+            row, job_id=self.job(row["job_id"]), path=self.file(row["path"])))
+        if newest:
+            self.version(newest["id"])
+        meta = self.references(json.loads(row["meta"]) or {})
+        _update(self.saved, "documents", target, meta=json.dumps(meta))
+        return target
+
+    def existing_version(self, row):
+        return self.one("SELECT id,document_id FROM material_versions WHERE storage_key=? AND sha256=? "
+                        "AND revision=? AND created_at=?", row["storage_key"], row["sha256"], row["revision"], row["created_at"])
+
+    def version(self, key):
+        if key in self.versions:
+            return self.versions[key]
+        row = self.source("material_versions", key)
+        if not row:
+            raise ValueError("backup_version_mismatch")
+        if old := self.existing_version(row):
+            self.versions[key] = old["id"]
+            return old["id"]
+        document = self.document(row["document_id"])
+        if key in self.versions:  # the document's newest version may be this very one
+            return self.versions[key]
+        target = self.versions[key] = _insert(self.saved, "material_versions", dict(
+            row, document_id=document, storage_key=self.file(row["storage_key"])))
+        for perm in self.rows("material_permissions", "material_version_id=? ORDER BY revision", key):
+            _insert(self.saved, "material_permissions", dict(perm, material_version_id=target))
+        caps = json.loads(row["capabilities_json"]) or {}
+        if recipe := caps.get("assembly"):
+            self.references(recipe)
+            for source in recipe.get("sources", {}).values():
+                if source:
+                    self.references(source)
+        parent = row["source_version_id"]
+        _update(self.saved, "material_versions", target, source_version_id=self.version(parent) if parent else None,
+                capabilities_json=json.dumps(caps))
+        return target
+
+    def material_input(self, key):
+        if not key or key in self.inputs:
+            return self.inputs.get(key)
+        row = self.source("material_inputs", key)
+        if not row:
+            return None
+        row.update(job_id=self.job(row["job_id"]), application_id=self.application(row["application_id"]))
+        old = self.one("SELECT * FROM material_inputs WHERE request_key=?", row["request_key"])
+        if old and (old["job_id"], old["application_id"], old["created_at"]) == (
+                row["job_id"], row["application_id"], row["created_at"]):
+            self.inputs[key] = old["id"]
+            return old["id"]
+        if old:
+            # The same signature can incorporate the same local IDs from two different libraries.
+            row["request_key"] = f"restored:{row['job_id']}:{row['created_at']}:{row['request_key']}"
+        target = self.inputs[key] = _insert(self.saved, "material_inputs", row)
+        refs = [self.references(ref) if isinstance(ref, dict) else self.version(ref)
+                for ref in json.loads(row["file_refs_json"])]
+        constraints = json.loads(row["constraints_json"])
+        if constraints.get("plan_id"):
+            constraints["plan_id"] = self.material_input(constraints["plan_id"])
+        _update(self.saved, "material_inputs", target, file_refs_json=json.dumps(refs), constraints_json=json.dumps(constraints))
+        return target
+
+    def manifests(self, history, target, application):
+        mapped = {}
+        for row in history:
+            mid = row["id"]
+            old = self.one("SELECT id FROM application_manifests WHERE application_id IS ? AND outgoing_id IS ? "
+                           "AND digest=? AND created_at=?", application, target, row["digest"], row["created_at"])
+            if old:
+                moved = old["id"]
+            else:
+                items, body = json.loads(row["items_json"]), json.loads(row["body_json"])
+                for entry in [*items, *body.get("attachments", [])]:
+                    self.references(entry)
+                last = self.one("SELECT MAX(revision) FROM application_manifests WHERE outgoing_id=?", target)[0] or 0
+                moved = _insert(self.saved, "application_manifests", dict(
+                    row, application_id=application, outgoing_id=target, draft_id=None, previous_id=mapped.get(row["previous_id"]),
+                    revision=max(row["revision"], last + 1), input_id=self.material_input(row["input_id"]),
+                    items_json=json.dumps(items), body_json=json.dumps(body)))
+            mapped[mid] = moved
+            for review in self.rows("manifest_reviews", "manifest_id=? ORDER BY id", mid):
+                if not self.one("SELECT 1 FROM manifest_reviews WHERE manifest_id=? AND recorded_at=? AND action=? AND actor=?",
+                                moved, review["recorded_at"], review["action"], review["actor"]):
+                    _insert(self.saved, "manifest_reviews", dict(review, manifest_id=moved))
+        return mapped
+
+    def attempts(self, rows, oid, target, application, manifests):
+        """Replies are reserved per mail, application sends per application. Rebuild both uniqueness keys."""
+        operation = f"application:{application}" if application else f"mail:{target}"
+        mapped = {}
+        for row in rows:
+            state = "unknown" if row["state"] == "sending" else row["state"]
+            # Some pre-inventory deliveries have no surviving manifest. Zero is the unversioned
+            # reference (delivery_review.resolution), never a claim on a different mail's manifest.
+            manifest = manifests.get(row["manifest_id"], 0)
+            old = self.one("SELECT id,state FROM delivery_attempts WHERE outgoing_id IS ? AND started_at=? AND channel=? "
+                           "AND (outgoing_id IS NOT NULL OR application_id=? OR operation_key=?)",
+                           target, row["started_at"], row["channel"], application, operation)
+            evidence = f"outgoing:{target}" if row["evidence_ref"] == f"outgoing:{oid}" else row["evidence_ref"]
+            if old:
+                mapped[row["id"]] = old["id"]
+                if old["state"] == "unknown" and state in ("sent", "not_sent"):
+                    _update(self.saved, "delivery_attempts", old["id"], state=state, finished_at=row["finished_at"],
+                            evidence_ref=evidence)
+                    if target is not None:
+                        self.saved.execute("UPDATE request_receipts SET status=? WHERE scope=? AND result_ref=? "
+                                           "AND status IN ('sending','outcome_unknown')",
+                                           ("done" if state == "sent" else state, f"mail:{target}:send", str(old["id"])))
+                continue
+            # Two branches can each have an unresolved application send. Only one can hold the application's
+            # reservation. The other still owns its mail reservation and its manifest names the application.
+            owner = application
+            if state == "unknown" and application and self.one(
+                    "SELECT 1 FROM delivery_attempts WHERE application_id=? AND state IN ('unknown','sending')", application):
+                owner = None
+            key = operation if owner or target is None else f"mail:{target}"
+            ordinal = self.one("SELECT COALESCE(MAX(attempt),0)+1 FROM delivery_attempts WHERE operation_key=?", key)[0]
+            mapped[row["id"]] = _insert(self.saved, "delivery_attempts", dict(
+                row, application_id=owner, outgoing_id=target, operation_key=key, attempt=ordinal, state=state,
+                manifest_id=manifest, evidence_ref=evidence))
+        if target is None:
+            return
+        for receipt in self.rows("request_receipts", "scope=?", f"mail:{oid}:send"):
+            scope = f"mail:{target}:send"
+            attempt = mapped.get(int(receipt["result_ref"])) if receipt["result_ref"].isdigit() else None
+            if attempt and not self.one("SELECT 1 FROM request_receipts WHERE scope=? AND request_id=?", scope, receipt["request_id"]):
+                status = "outcome_unknown" if receipt["status"] == "sending" else receipt["status"]
+                _insert(self.saved, "request_receipts", dict(receipt, scope=scope, result_ref=str(attempt), status=status))
+
+    def answered(self, oid, application, kind, in_reply_to):
+        """Close a replaced draft, never another branch's unresolved delivery."""
+        for (old,) in self.saved.execute(
+                "SELECT id FROM outgoing WHERE application_id=? AND kind=? AND in_reply_to=? AND id<>? "
+                "AND status IN ('draft','failed') AND NOT EXISTS (SELECT 1 FROM delivery_attempts WHERE "
+                "outgoing_id=outgoing.id AND state IN ('unknown','sending','sent'))",
+                (application, kind, in_reply_to, oid)).fetchall():
+            if old not in self.interrupted:
+                _update(self.saved, "outgoing", old, status="discarded")
+                self.saved.execute("UPDATE todos SET status='done' WHERE kind='mail_out' AND ref=? AND status='open'", (f"mail:{old}",))
+
+    def mail_in(self, row, application, history, attempts):
+        """A draft's creation time survives a fork. Reuse only a compatible history of that draft.
+
+        A shorter or divergent live history must keep its own latest version, and two independent
+        sends need separate delivery reservations even if both branches sent exactly the same text.
+        """
+        versions = [(m["digest"], m["created_at"]) for m in history]
+        events = {(a["channel"], a["started_at"]) for a in attempts}
+        candidates = self.saved.execute(
+            "SELECT * FROM outgoing WHERE application_id IS ? AND kind=? AND in_reply_to=? "
+            "AND (created_at=? OR (message_id<>'' AND message_id=?))",
+            (application, row["kind"], row["in_reply_to"], row["created_at"], row["message_id"]))
+        matches = []
+        for old in candidates:
+            key = old["id"]
+            if key in self.mail.values():
+                continue
+            same_message = bool(old["message_id"] and old["message_id"] == row["message_id"])
+            if old["message_id"] and row["message_id"] and not same_message:
+                continue
+            prior = [tuple(m) for m in self.saved.execute(
+                "SELECT digest,created_at FROM application_manifests WHERE outgoing_id=? ORDER BY revision", (key,))]
+            if prior != versions[:len(prior)]:
+                continue
+            deliveries = {tuple(a) for a in self.saved.execute(
+                "SELECT channel,started_at FROM delivery_attempts WHERE outgoing_id=?", (key,))}
+            if not same_message and not deliveries.issubset(events):
+                continue
+            if not deliveries and not same_message and (old["message_id"] or old["status"] == "sent") and (
+                    row["status"] != "sent" or old["sent_at"] != row["sent_at"]):
+                continue
+            matches.append(((same_message, bool(deliveries), len(prior), key == row["id"]), old))
+        return max(matches, key=lambda match: match[0])[1] if matches else None
+
+    def outgoing(self, row, legacy):
+        from .models import SENT, UNKNOWN
+
+        oid, kind, reply = row["id"], row["kind"], row["in_reply_to"]
+        application = self.application(row["application_id"])
+        if row["application_id"] is not None and application is None:
+            return
+        attempts = list(self.rows("delivery_attempts", "outgoing_id=? ORDER BY id", oid))
+        history = list(self.rows("application_manifests", "outgoing_id=? ORDER BY revision", oid))
+        sent = row["status"] == "sent" or row["message_id"]
+        pending = not sent and (row["status"] in ("unknown", "sending") or
+                                any(a["state"] in ("unknown", "sending") for a in attempts))
+        old = self.mail_in(row, application, history, attempts)
+        if old and (old["status"] == "sent" or old["message_id"]) and not sent:
+            self.mail[oid] = old["id"]
+            return
+        if pending and kind == "application" and application:
+            marks = ",".join("?" * len(SENT))
+            self.saved.execute(f"UPDATE applications SET status=? WHERE id=? AND status NOT IN ({marks})",
+                               (UNKNOWN, application, *SENT))
+        if pending:
+            # An ordinary lost confirmation keeps its existing retry/verification path. Very old replies
+            # without a manifest have no editable version that would be safe to reopen.
+            row["status"] = "unknown" if kind == "reply" and not history else "failed"
+            if not attempts:
+                legacy = True
+                row["status"] = "failed"
+        if legacy and not self.guard:
+            # Only the first startup of a pre-inventory export can write its takeover checkpoint.
+            # Keep the snapshot restorable in the meantime: no transport is actually running.
+            row["status"] = "unknown"
+        row["application_id"] = application
+        if row["todo_id"]:
+            card = self.one("SELECT id FROM todos WHERE json_extract(payload,'$.application_id')=? "
+                            "AND json_extract(payload,'$.message_id')=? ORDER BY (id=?) DESC LIMIT 1",
+                            application, reply, row["todo_id"])
+            row["todo_id"] = card[0] if card else None
+        row["attachments"] = json.dumps([self.references(item) for item in json.loads(row["attachments"]) or []])
+        if old:
+            target = old["id"]
+            del row["id"]
+            _update(self.saved, "outgoing", target, **row)
+        else:
+            target = _insert(self.saved, "outgoing", row)
+        self.mail[oid] = target
+        if legacy:
+            self.interrupted.add(target)
+        if row["todo_id"]:
+            self.saved.execute("UPDATE todos SET payload=json_set(payload,'$.outgoing_id',?) WHERE id=?", (target, row["todo_id"]))
+        manifests = self.manifests(history, target, application)
+        self.attempts(attempts, oid, target, application if kind == "application" else None, manifests)
+        self.answered(target, application, kind, reply)
+        if not old or (old["status"], old["message_id"]) != (row["status"], row["message_id"]):
+            self.told["sent_mail_kept"] += 1
+
+    def web_history(self, key, application):
+        attempts = list(self.rows("delivery_attempts", "(application_id=? OR (application_id IS NULL AND operation_key=?)) "
+                                  "AND channel='web' AND outgoing_id IS NULL AND state IN ('unknown','sent','sending') "
+                                  "ORDER BY id", key, f"application:{key}"))
+        if not attempts:
+            return
+        # Web drafts can still be editable in the export. Preserve the delivery's own immutable history
+        # without binding a different draft to its approvals.
+        history = {}
+        for attempt in attempts:
+            mid = attempt["manifest_id"]
+            while mid and mid not in history:
+                row = self.source("application_manifests", mid)
+                if not row or row["application_id"] != key or row["outgoing_id"] is not None:
+                    break
+                history[mid] = row
+                mid = row["previous_id"]
+        manifests = self.manifests(sorted(history.values(), key=lambda m: m["revision"]), None, application)
+        self.attempts(attempts, None, None, application, manifests)
+
+    def carry(self):
+        if {"jobs", "applications"} <= self.tables:
+            for app in self.rows("applications", "submitted_at IS NOT NULL OR status IN ('submitted','confirmed','submit_unknown')"):
+                self.application(app["id"])
+        for key, application in list(self.apps.items()):
+            self.web_history(key, application)
+        legacy = set((_guard(self.live, self.tables) or {}).get("interrupted_mail", []))
+        where = "status IN ('sent','sending','unknown') OR message_id<>''"
+        if "delivery_attempts" in self.tables:
+            where += " OR id IN (SELECT outgoing_id FROM delivery_attempts WHERE state IN ('sent','unknown','sending'))"
+        if legacy:
+            where += " OR (status='failed' AND id IN (" + ",".join("?" * len(legacy)) + "))"
+        for row in self.rows("outgoing", where + " ORDER BY id", *legacy):
+            self.outgoing(row, row["status"] == "failed" and row["id"] in legacy)
+        if self.guard and self.interrupted:
+            self.guard["interrupted_mail"] = sorted(self.interrupted)
+            self.saved.execute("UPDATE settings SET value=? WHERE key=?", (json.dumps(self.guard), GUARD))
+        # Rewrite only evidence originating in the live library. IDs already in the export are in its namespace.
+        for target, evidence in self.evidence.items():
+            mail = evidence.get("mail")
+            if isinstance(mail, dict) and "outgoing_id" in mail:
+                mail["outgoing_id"] = self.mail.get(mail["outgoing_id"])
+            _update(self.saved, "applications", target, evidence=json.dumps(evidence))
 
 
 def prepare_restore(candidate: Path) -> dict:
-    """Going back to an export is the applicant's own choice, and what is replaced is kept beside it (backup.restore):
-    it is not refused because the library was used since - a consent changed, a file added, an application approved.
-    The one thing a copy cannot take back is what already went out. So the copy is told of it before it becomes the
-    data: an application submitted since is submitted in it - also one the export does not hold yet, whose posting it
-    has and whose queued work would otherwise send it again - and a mail sent since is in it as it was sent, with the
-    record of what it carried (its text, its files, its attempt), not as the draft the export knew. A send whose
-    outcome is not known is kept as not known, for the same reason: it may be out. Returns what was carried over and how much of today's data the export does not hold, for the applicant
-    to read. (Every such difference used to refuse the restore with a bare code, so that an export was good only until
-    the library was next touched.)"""
+    """Upgrade only the staged copy, then preserve deliveries the export cannot undo. Normal startup still owns
+    legacy inventory and takeover. A failure here leaves the active library and the original archive untouched."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import NullPool
+    from . import db, models
+
     told = {"sent_mail_kept": 0, "submitted_kept": 0, "newer_than_export": {}}
-    if not config.DB_PATH.is_file():
-        return told
-    with _read(config.DB_PATH) as live, closing(sqlite3.connect(candidate)) as saved:
-        saved.create_function("autoapply_writer_v1", 0, lambda: 1)
-        tables, available = _tables(live), _tables(saved)
-        for table in ("delivery_attempts", "action_consents", "manifest_reviews", "material_permissions", "fact_revisions",
-                      "outgoing", "applications", "documents", "drafts"):
-            if table in tables:
-                here = live.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
-                there = saved.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] if table in available else 0
-                if here > there:
-                    told["newer_than_export"][table] = here - there
-        # A row of today's data and a row of the export are the same thing when they are the same posting - where it
-        # was found and under which number there - not when they carry the same row number: an export from before
-        # another restore numbers what came after it differently, and a receipt was written onto the posting that
-        # happened to have the number.
-        apps: dict[int, int] = {}      # today's application -> the export's
-
-        def application_in(aid: int, *, bring: bool) -> int | None:
-            if aid in apps:
-                return apps[aid]
-            found = live.execute("SELECT job_id FROM applications WHERE id=?", (aid,)).fetchone()
-            job = _job_in(live, saved, found[0]) if found else None
-            if job is None and found and bring:
-                # (the export does not hold the posting yet: the next scan finds it again and it is applied to again
-                # - by mail, a second mail. What went out goes with its posting.)
-                job = _carry_row(live, saved, "jobs", found[0])
-            old = saved.execute("SELECT id FROM applications WHERE job_id=?", (job,)).fetchone() if job is not None else None
-            if old is None and job is not None and bring:
-                old = (_carry_row(live, saved, "applications", aid, job_id=job),)
-            if old is not None:
-                apps[aid] = old[0]
-            return apps.get(aid)
-
-        if "applications" in tables and "applications" in available and "jobs" in tables and "jobs" in available:
-            for aid, status, submitted_at, evidence in live.execute(
-                    "SELECT id,status,submitted_at,evidence FROM applications "
-                    "WHERE submitted_at IS NOT NULL OR status IN ('submitted','confirmed','submit_unknown')").fetchall():
-                known = application_in(aid, bring=False)
-                if known is None:
-                    application_in(aid, bring=True)
-                else:
-                    old = saved.execute("SELECT status,submitted_at FROM applications WHERE id=?", (known,)).fetchone()
-                    if old[1] is not None or old[0] in ("submitted", "confirmed") or old[0] == status:
-                        continue
-                    saved.execute("UPDATE applications SET status=?,submitted_at=?,evidence=? WHERE id=?", (status, submitted_at, evidence, known))
-                told["submitted_kept"] += 1
-        if "outgoing" in tables and "outgoing" in available:
-            out = "1=0"
-            if "delivery_attempts" in tables:      # (also a mail handed to the mailbox with no answer: it may be out)
-                out = "id IN (SELECT outgoing_id FROM delivery_attempts WHERE state IN ('sent','unknown','sending') AND outgoing_id IS NOT NULL)"
-            placed: set[int] = set()      # numbers in the export given to mails carried under another number
-            for oid, app_id, kind, in_reply_to, status, message_id, written in live.execute(
-                    f"SELECT id,application_id,kind,in_reply_to,status,message_id,created_at FROM outgoing WHERE status IN ('sent','sending','unknown') OR message_id<>'' OR {out}").fetchall():
-                old = saved.execute("SELECT application_id,status,message_id,created_at FROM outgoing WHERE id=?", (oid,)).fetchone()
-                attempts = [r[0] for r in live.execute("SELECT state FROM delivery_attempts WHERE outgoing_id=? ORDER BY id", (oid,))] if "delivery_attempts" in tables else []
-                known = [r[0] for r in saved.execute("SELECT state FROM delivery_attempts WHERE outgoing_id=? ORDER BY id", (oid,))] if "delivery_attempts" in available else []
-                # (a mail that may be out goes with its application, also one the export does not hold yet: it used
-                # to be left behind, and the restored data wrote and sent it again)
-                target = application_in(app_id, bring=True) if app_id is not None and "jobs" in tables and "jobs" in available else app_id
-                # (the same mail: of the same application and written at the same time - not a mail that was just
-                # put under this number, nor another mail of the application that has the number in the export)
-                same = old is not None and old[0] == target and old[3] == written and oid not in placed
-                if same and (old[1], old[2]) == (status, message_id) and attempts == known:
-                    continue
-                if app_id is not None and target is None:
-                    continue      # (its application is in neither: nothing in the export can write to it again)
-                # An export from before attempts were kept has nowhere to hold "handed to the mailbox, no answer": the
-                # mail itself says so, in the state such an export knows as not to be sent again.
-                open_end = bool(attempts) and attempts[-1] in ("unknown", "sending")
-                held = {"status": "sending"} if open_end and "delivery_attempts" not in available else {}
-                if old is not None and not same or target != app_id:
-                    # (its attempts are numbered by today's rows too and stay behind with that record: a send with no
-                    # answer is then said by the mail itself - "failed" alone could be sent again)
-                    held = {"status": "sending"} if open_end else {}
-                    # Another mail has this number in the export, or the application has another number there: the
-                    # mail is put in as a mail that went out. The record of what it carried is numbered by today's
-                    # rows and stays in the copy kept beside the restore.
-                    there = _carry_row(live, saved, "outgoing", oid, application_id=target, **held) if old is not None and not same else None
-                    if there is not None:
-                        placed.add(there)
-                    if there is None:
-                        _copy(live, saved, "outgoing", "id=?", (oid,))
-                        saved.execute("UPDATE outgoing SET application_id=? WHERE id=?", (target, oid))
-                        there = oid
-                        if held:
-                            saved.execute("UPDATE outgoing SET status='sending' WHERE id=?", (oid,))
-                    _answered(saved, there, target, kind, in_reply_to)
-                    told["sent_mail_kept"] += 1
-                    continue
-                _copy(live, saved, "outgoing", "id=?", (oid,))
-                if held:
-                    saved.execute("UPDATE outgoing SET status='sending' WHERE id=?", (oid,))
-                _answered(saved, oid, target, kind, in_reply_to)
-                manifests = _copy(live, saved, "application_manifests", "outgoing_id=?", (oid,))
-                for mid in manifests:
-                    _copy(live, saved, "manifest_reviews", "manifest_id=?", (mid,))
-                    # the files the mail carried, as they were stored: the export's folders replace today's
-                    for (items,) in live.execute("SELECT items_json FROM application_manifests WHERE id=?", (mid,)):
-                        for item in json.loads(items or "[]"):
-                            # (and the stored versions it names, with what they may be used for: the next export
-                            # checks every manifest against them)
-                            for vid in [item.get("version_id"), *(item.get("source_version_ids") or [])]:
-                                if vid is not None and not saved.execute("SELECT 1 FROM material_versions WHERE id=?", (vid,)).fetchone():
-                                    _copy(live, saved, "material_versions", "id=?", (vid,))
-                                    _copy(live, saved, "material_permissions", "material_version_id=?", (vid,))
-                                    for key, document in live.execute("SELECT storage_key,document_id FROM material_versions WHERE id=?", (vid,)).fetchall():
-                                        _carry_file(key, candidate)
-                                        if document is None:
-                                            continue
-                                        # The file's document is carried as it is today, with its own file: the
-                                        # version just written is its newest, and a document is valid only when
-                                        # its newest version and its file agree (material_versions.valid).
-                                        newest = live.execute("SELECT MAX(revision) FROM material_versions WHERE document_id=?", (document,)).fetchone()[0]
-                                        _copy(live, saved, "material_versions", "document_id=? AND revision=?", (document, newest))
-                                        for (latest,) in live.execute("SELECT id FROM material_versions WHERE document_id=? AND revision=?", (document, newest)).fetchall():
-                                            _copy(live, saved, "material_permissions", "material_version_id=?", (latest,))
-                                        for (stored,) in live.execute("SELECT storage_key FROM material_versions WHERE document_id=? AND revision=?", (document, newest)).fetchall():
-                                            _carry_file(stored, candidate)
-                                        _copy(live, saved, "documents", "id=?", (document,))
-                                        for path, meta in live.execute("SELECT path,meta FROM documents WHERE id=?", (document,)).fetchall():
-                                            _carry_file(path, candidate, replace=True)
-                                            # (and what its record names beside it: a generated document's source project)
-                                            try:
-                                                named = json.loads(meta) if isinstance(meta, str) else (meta or {})
-                                            except ValueError:
-                                                named = {}
-                                            for value in (named.values() if isinstance(named, dict) else []):
-                                                if isinstance(value, str) and value:
-                                                    _carry_file(value, candidate, replace=True)
-                            _carry_file(item.get("storage_key"), candidate)
-                _copy(live, saved, "delivery_attempts", "outgoing_id=?", (oid,))
-                told["sent_mail_kept"] += 1
-        saved.commit()
+    engine = create_engine("sqlite://", creator=lambda: sqlite3.connect(candidate), poolclass=NullPool)
+    with engine.begin() as c:
+        saved = c.connection.driver_connection
+        register_writer(saved)
+        c.exec_driver_sql("BEGIN IMMEDIATE")
+        models.Base.metadata.create_all(c)
+        db._add_missing_columns(c)
+        if not config.DB_PATH.is_file():
+            return told
+        saved.row_factory = sqlite3.Row
+        with _read(config.DB_PATH) as live:
+            live.row_factory = sqlite3.Row
+            live.execute("BEGIN")
+            restore = _Restore(live, saved, candidate, told)
+            for table in ("delivery_attempts", "action_consents", "manifest_reviews", "material_permissions", "fact_revisions",
+                          "outgoing", "applications", "documents", "drafts"):
+                if table in restore.tables:
+                    here = live.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                    there = saved.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                    if here > there:
+                        told["newer_than_export"][table] = here - there
+            restore.carry()
     return told
 
 
@@ -535,7 +794,8 @@ def _interrupted_mail(db):
     from .say import say
 
     said = str(say("server.materialMigration.mailInterrupted"))      # (kept as the program's sentence: shown in the page's language)
-    rows = db.execute("SELECT id,application_id,kind FROM outgoing WHERE status='sending'").fetchall()
+    rows = db.execute("SELECT id,application_id,kind FROM outgoing WHERE status='sending' OR "
+                      "(status='unknown' AND NOT EXISTS (SELECT 1 FROM delivery_attempts WHERE outgoing_id=outgoing.id))").fetchall()
     for mail_id, app_id, kind in rows:
         db.execute("UPDATE outgoing SET status='failed', error=? WHERE id=?", (said, mail_id))
         if app_id and kind == "application":

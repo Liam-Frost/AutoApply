@@ -3,9 +3,9 @@ id: 2026-12-23-restore-by-posting-1e5d
 type: fixed
 scope: server
 summary:
-  en: "Restoring a backup carries submitted applications and sent mail to the right posting, including postings found since"
-  zh: "恢复备份时，已提交的申请和已发出的邮件按岗位对应带过去，包括备份之后新增的岗位"
-  fr: "La restauration reporte candidatures et courriels envoyés sur la bonne offre, y compris les offres plus récentes"
+  en: "Restoring a backup preserves sent applications, reply history and attachments even when record numbers differ"
+  zh: "恢复备份时按岗位保留已投申请、回复记录和附件，避免重复发信"
+  fr: "La restauration conserve candidatures envoyées, réponses et pièces jointes même si les identifiants diffèrent"
 ---
 
-A reply draft that was replaced by a mail already sent is closed in the restored data. An export from before send attempts were recorded keeps a mail with an unknown outcome as not to be sent again.
+Applications, mail, delivery attempts, approvals and historical files keep their links across exports. An unanswered send stays accounted for on subsequent restores.

@@ -699,7 +699,7 @@ def describe(s: Any, row: Draft | Outgoing) -> dict:
     m = current(s, row)
     reasons = []
     try:
-        if isinstance(row, Outgoing) and row.status not in ("draft", "failed"):
+        if isinstance(row, Outgoing) and row.status not in ("draft", "failed", "unknown"):
             raise Conflict("mail_closed")
         # The applicant must reconcile a lost confirmation before revising stale evidence.
         ensure_idle(s, row)
@@ -744,9 +744,21 @@ def auto_manifest(s: Any, app_id: int, record: dict, files: dict[str, str]) -> A
     return m
 
 
+def _deliveries(s: Any, application_id: int | None, outgoing_id: int | None = None):
+    if application_id:
+        # Forks may each have an unanswered send for the same application. SQLite admits only one
+        # pending application owner. Restored siblings retain their mail or web operation identity.
+        mails = s.query(Outgoing.id).filter_by(application_id=application_id, kind="application")
+        sibling = DeliveryAttempt.outgoing_id.in_(mails) | (
+            DeliveryAttempt.outgoing_id.is_(None) & (DeliveryAttempt.operation_key == f"application:{application_id}"))
+        owner = (DeliveryAttempt.application_id == application_id) | (DeliveryAttempt.application_id.is_(None) & sibling)
+    else:
+        owner = DeliveryAttempt.outgoing_id == outgoing_id
+    return s.query(DeliveryAttempt).filter(owner, DeliveryAttempt.state.in_(("sending", "unknown", "sent"))).order_by(DeliveryAttempt.id)
+
+
 def _pending(s: Any, application_id: int | None, outgoing_id: int | None = None) -> DeliveryAttempt | None:
-    owner = (DeliveryAttempt.application_id == application_id if application_id else DeliveryAttempt.outgoing_id == outgoing_id)
-    return s.query(DeliveryAttempt).filter(owner, DeliveryAttempt.state.in_(("sending", "unknown", "sent"))).first()
+    return _deliveries(s, application_id, outgoing_id).first()
 
 
 def ensure_idle(s: Any, row: Draft | Outgoing) -> None:
@@ -880,18 +892,26 @@ def finish(s: Any, attempt_id: int, state: str, evidence_ref: str = "") -> None:
     if state not in {"sent", "unknown", "not_sent"} or attempt.state not in ("sending", "unknown"):
         raise Conflict("attempt_closed")
     attempt.state, attempt.finished_at, attempt.evidence_ref = state, now(), evidence_ref
+    if state == "not_sent" and attempt.outgoing_id:
+        mail = s.get(Outgoing, attempt.outgoing_id)
+        if mail and mail.status == "unknown":
+            mail.status = "failed"
 
 
 def resolution(s: Any, app: Application) -> dict:
     """Bind the user's negative confirmation to this occurrence, including retries of the same manifest."""
     if app.status != UNKNOWN:
         return {}
-    attempt = _pending(s, app.id)
-    if attempt:
-        if attempt.state != "unknown":
+    pending = _deliveries(s, app.id).all()
+    if pending:
+        if any(a.state != "unknown" for a in pending):
             return {}
+        attempt = pending[0]
+        # An explicit application-level correction applies to the exact set of unresolved sends the
+        # applicant saw. A newly restored branch invalidates an earlier confirmation.
+        occurrences = [[a.id, a.manifest_id, a.started_at.isoformat()] for a in pending]
         return {"manifest_id": attempt.manifest_id, "expected_revision": attempt.attempt,
-                "digest": digest([app.id, attempt.id, attempt.manifest_id, attempt.started_at.isoformat()])}
+                "digest": digest([app.id, *occurrences[0]]) if len(pending) == 1 else digest([app.id, occurrences])}
     return {"manifest_id": 0, "expected_revision": 0, "digest": digest([app.id, app.status, app.updated_at.isoformat()])}
 
 
@@ -912,7 +932,7 @@ def resolve_unknown(s: Any, application_id: int, *, seen: dict) -> None:
         raise Conflict("version_required", 428)
     if any(expected[k] != seen[k] for k in expected):
         raise Conflict("version_changed")
-    if attempt := _pending(s, application_id):
+    for attempt in _deliveries(s, application_id).all():
         if attempt.channel == "web" and app.drafts:
             draft = app.drafts[-1]
             if draft.review_status == "approved" and (draft.schema or {}).get("submission_authorization"):
@@ -929,13 +949,13 @@ def site_outcome(s: Any, app: Application, record: dict, *, sent: bool, began: A
     """A fresh verification of a web delivery can settle that attempt. A web draft says nothing about a mailbox."""
     if app.status != UNKNOWN:
         return False
-    attempt = _pending(s, app.id)
-    if not attempt:
+    attempts = _deliveries(s, app.id).all()
+    if not attempts:
         return True
-    if attempt.state != "unknown" or attempt.channel != "web":
+    if any(a.state != "unknown" or a.channel != "web" for a in attempts):
         return False
     # SQLite strips the UTC offset when a datetime is read back from the database.
-    if began and attempt.started_at.replace(tzinfo=None) > began.replace(tzinfo=None):
+    if began and any(a.started_at.replace(tzinfo=None) > began.replace(tzinfo=None) for a in attempts):
         return False
     if sent:
         evidence = record.get("confirmation") or {}
@@ -945,7 +965,8 @@ def site_outcome(s: Any, app: Application, record: dict, *, sent: bool, began: A
         evidence = {"url": record.get("url"), "not_sent": record.get("not_sent")}
         if not all(str(value or "").strip() for value in evidence.values()):
             return False
-    finish(s, attempt.id, "sent" if sent else "not_sent", digest(evidence))
+    for attempt in attempts:
+        finish(s, attempt.id, "sent" if sent else "not_sent", digest(evidence))
     return True
 
 

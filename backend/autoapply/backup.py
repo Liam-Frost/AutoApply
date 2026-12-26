@@ -187,6 +187,7 @@ def restore(zip_path: str | Path) -> dict[str, Any]:
         stage = Path(temp)
         manifest = unpack(Path(zip_path), stage, relocating=True)
         told = material_migration.prepare_restore(stage / "data" / "app.db")
+        material_migration.verify_archive(stage)
         before.mkdir()
         paths = [(stage / key, target, before / target.name)
                  for key, target in folders(manifest.get("sessions")).items() if key.startswith("data/")]
