@@ -932,7 +932,7 @@ def test_maintenance_after_verification_resumes_without_contact_or_failed_card(s
     page = SimpleNamespace(evaluate=lambda *_: "Sorry, we are currently undergoing maintenance. Please wait...")
     desk = run.Desk(tmp_path, Hands(page), site="icims:example", mode="send")
     assert "resume automatically" in desk.change_browser("Try another browser")
-    assert not desk.other_browser and not desk.send_blocked
+    assert desk.other_browser == ctx["next_browser"] == "nodriver" and not desk.send_blocked
     assert r.finish()["status"] == "network"
     assert state()["due"] == (clock[0] + timedelta(minutes=15)).isoformat()
     assert state()["message"] == r.T("server.recovery.maintenance")

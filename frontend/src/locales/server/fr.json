@@ -1089,7 +1089,7 @@
  "server.recovery.paused": "Reprise suspendue.",
  "server.recovery.ready": "Vérifiez le résultat avant de réessayer.",
  "server.recovery.rejected": "Vérification refusée. Nous chercherons un reçu et vous préviendrons.",
- "server.recovery.restricted": "Le site de recrutement limite temporairement l’accès. Une nouvelle tentative est prévue.",
+ "server.recovery.restricted": "Le site de recrutement limite temporairement l’accès. Les vérifications ne consomment pas le budget de candidature. La candidature reprendra dès que le site sera accessible.",
  "server.recovery.resume": "Reprise en attente.",
  "server.recovery.running": "Reprise en cours.",
  "server.recovery.stale": "État modifié ou délai en cours. Actualisez la page.",

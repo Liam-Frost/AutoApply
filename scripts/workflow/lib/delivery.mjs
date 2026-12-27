@@ -15,7 +15,7 @@ const OK = ['SUCCESS', 'SKIPPED', 'NEUTRAL'];
 export function gh(root, args) {
   try {
     const out = execFileSync('gh', args, {
-      cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 20_000, maxBuffer: 16 * 1024 * 1024,
+      cwd: root, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 20_000, maxBuffer: 16 * 1024 * 1024,
     });
     return JSON.parse(out);
   } catch {

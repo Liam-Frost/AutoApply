@@ -353,6 +353,7 @@ class Desk:
         """The same tools, answering without the passwords of this site in what they say - and with what the applicant
         said in the meantime after it (not after `report`: a word that comes that late is for the next run)."""
         from .. import secrets
+        from ..verification_recovery import current
 
         try:
             stored = secrets.get_password(self.site) or ""
@@ -416,7 +417,13 @@ class Desk:
                 return run_checked(**kw)
 
             def run_checked(**kw: Any) -> Any:
-                if getattr(self.hands.page, "_verification_private", False) and t.name not in ("log", "report"):
+                private = getattr(self.hands.page, "_verification_private", False)
+                choosing_later = False
+                if t.name == "change_browser" and private:
+                    # A handoff can end on a site outage. Keep the person's page private
+                    # while allowing the agent to choose the next run's browser.
+                    choosing_later = (current.get() or {}).get("handoff") in ("restricted", "maintenance")
+                if private and not choosing_later and t.name not in ("log", "report"):
                     raise ValueError("Verification incomplete. Stop and report without another action.")
                 dialogs = getattr(self.hands, "dialogs", None)
                 if dialogs and t.name not in ("log", "report", "done"):
@@ -427,28 +434,27 @@ class Desk:
                               "sending", "email_application", "cover_letter", "tailor_resume", "make_file", "hand_window"):
                     if t.name not in ("click", "press"):
                         check_action(t.name)
-                if self.send_blocked and t.name not in ("log", "report", "look", "read", "controls", "wait", "tabs", "mail", "ask_code"):
+                if self.send_blocked and not choosing_later and t.name not in ("log", "report", "look", "read", "controls", "wait", "tabs", "mail", "ask_code"):
                     raise ValueError("Verification incomplete. Stop and report.")
                 if self.on_checkpoint is not None and not self.on_checkpoint(t.name):
                     raise RuntimeError("This worker no longer owns the task")
-                if (not self.send_blocked and not (self.sending_started and self.submission_observation is None and t.name == "click")
+                if (not self.send_blocked and not choosing_later and not (self.sending_started and self.submission_observation is None and t.name == "click")
                         and self.mode in ("prepare", "auto", "send", "hand_over")
                         and t.name not in ("log", "wait", "report", "mail", "done")):
                     from . import verification
                     state = verification.probe(self.hands.page)
                     if state == verification.RESTRICTED:
-                        from ..verification_recovery import current
-                        ctx = current.get()
-                        if ctx is not None:
-                            ctx["handoff"] = "restricted"
+                        verification.observe_wait(self.hands.page, state)
                         if not getattr(self, "_restriction_reported", False):
                             self._restriction_reported = True
                             self.write("access_restricted")
-                            raise ValueError("The site reports temporary access restrictions. There is no verification task for the applicant. "
-                                             "Check the page and report the restriction if it persists. Do not bypass it.")
+                        if t.name in ("wait_for_applicant", "sign_in_by_hand"):
+                            return "Access is temporarily restricted. No applicant action is needed. Report the wait or choose a browser for recovery."
+                    else:
+                        verification.clear_wait_if_ready(current.get(), self.hands.page, state)
                     if state and state[0]:
                         result = self._verify(self.hands.page, self.write, pressed=self.sending_started, checkpoint=self.on_checkpoint)
-                        if result not in ("recheck", "check_result"):
+                        if result not in ("recheck", "check_result", "restricted", "maintenance"):
                             self.send_blocked = True
                         raise ValueError("Verification handoff ended: " + result + ". Read the page and decide how to continue.")
                 if t.name in ("click", "press"):
@@ -1671,6 +1677,8 @@ class Desk:
                 self.write("went_on", url=at)
                 return f"Nothing was asked of the applicant: the page went on by itself within a few seconds. The window is on {at} now. Look at it and go on."
             self._idle(0.5)
+        if verification.observe_wait(self.hands.page, verification.probe(self.hands.page)):
+            return "The site is temporarily unavailable. No applicant action is needed. Report the wait or choose a browser for recovery."
         self.write("needs_applicant", need="window" if window else "confirm", why=why, url=self.hands.page.url)
         if window and (getattr(getattr(self.hands.page, "context", None), "_background_only", False) or not browser.in_use()[1]):
             self._stops_for("window", why)
@@ -1705,32 +1713,25 @@ class Desk:
     def change_browser(self, why: str) -> str:
         from .. import browser, db
         from ..verification_recovery import current
-        ctx = current.get()
         from . import verification
-        if ctx and (verification.maintenance_notice(why) or verification.maintenance_page(self.hands.page)):
-            ctx.update(network=True, maintenance=True)
-            return "Maintenance is temporary. Report the interruption. This application will resume automatically."
-        if ctx and (ctx.get("handoff") == "restricted" or re.search(
-                r"automation (?:is )?(?:not allowed|prohibited|forbidden)|automated (?:access|browsers?) (?:is |are )?(?:not (?:allowed|supported)|prohibited|forbidden)",
-                why, re.I)):
-            ctx["handoff"] = "restricted"
-            self.send_blocked = True
-            return "The site restricts access. Do not bypass it. Report the restriction."
 
+        ctx = current.get()
+        waiting = ctx is not None and (ctx.get("handoff") == "restricted" or ctx.get("network") or ctx.get("retry_after"))
+        if ctx is not None and not waiting:
+            waiting = verification.observe_wait(self.hands.page, verification.probe(self.hands.page))
         now = browser.in_use()[0] or "playwright"
         other = "playwright" if now == "nodriver" else "nodriver"
-        if self.changed_browser:
-            if ctx:
-                ctx["network"] = True
-            return "This application has been tried in both browsers. Report the interruption for a later retry."
         if other == "nodriver" and not db.get_setting("browser.nodriver_enabled"):
-            return ("The ordinary browser is switched off in the applicant's settings. Report cannot: say that the site refuses the automated browser and that "
-                    "switching the ordinary browser on (Settings, browser) would let the application be tried in it.")
-        if ctx:
-            # A previous verification chose the next browser. It does not own future sessions.
+            return "The ordinary browser is switched off in the applicant's settings. The current browser remains selected."
+        if ctx is not None:
             ctx["pinned"] = False
+            if waiting:
+                ctx["next_browser"] = other
         self.other_browser = other
         self.write("browser", was=now, to=other, why=str(why)[:400])
+        if waiting:
+            return (f"This run ends here. The application will resume automatically in {BROWSERS[other].split(' (')[0]} "
+                    "once the site is available and its requested wait has passed. No further action is needed.")
         return (f"This run ends here. The application is taken up again at once in {BROWSERS[other].split(' (')[0]}; what you wrote down is in that run's "
                 "brief. Stop now: no report is needed.")
 
@@ -1931,9 +1932,9 @@ class Desk:
                                            "page of a second factor often only passes through. The applicant is asked only if the page is still there after a few "
                                            f"seconds; the tool comes back when the page goes on or they say they are done (up to {WAIT_MINUTES} minutes).",
                      spec(["why"], why=s, window=b), self.wait_for_applicant),
-            llm.Tool("change_browser", "Take this application up again in the other of the program's two browsers (the brief says which one this run is in). For a site "
-                                       "that refuses or breaks in this one: a page that says access is forbidden or restricted, an endless check, a form that will not "
-                                       "load - while nothing says the posting itself is gone. Ends this run; the next begins at once.", spec(["why"], why=s), self.change_browser),
+            llm.Tool("change_browser", "Choose the other browser for the next run when it would help, for example with a broken form or a saved login. "
+                                       "Ends this run. During a site interruption the choice takes effect after recovery. Respect site restrictions "
+                                       "and leave human verification to the applicant.", spec(["why"], why=s), self.change_browser),
             llm.Tool("sign_in_by_hand", "Hand the sign-in to the applicant: a site whose password is not stored and that you cannot register on, a sign-in that is another "
                                         "service's own. If the program tries a saved sign-in first, read the result and continue. Otherwise the applicant signs in once and "
                                         "the next run uses that session. (A code, a CAPTCHA, or phone approval: ask_code, wait_for_applicant.)", spec(["why"], why=s), self.sign_in_by_hand),
@@ -2085,7 +2086,10 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
             record = None
     per_run = agentbudget.for_kind("apply")
     left = budget or {"steps": per_run.steps, "seconds": per_run.seconds}      # what this application has left over all its runs, when that is less than a run's share
-    (folder / STOP).unlink(missing_ok=True)       # (a word of "stop" is for the run it was said to)
+    if not check_access:  # Standalone runs have no worker to consume the previous run's stop.
+        (folder / STOP).unlink(missing_ok=True)
+    elif (folder / STOP).exists():
+        return Result(stopped="stopped")
     budget = _Budget(int(max(1, min(per_run.steps, left["steps"]))), max(60.0, min(per_run.seconds, left["seconds"])), folder)
     desk.budget = budget
     system, book = brief.playbook_for(posting.url)
@@ -2122,10 +2126,12 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
         if (unreachable(e) or type(e).__name__ == "TimeoutError") and str(page.url or "") in ("", "about:blank", "chrome-error://chromewebdata/"):
             from ..verification_recovery import current
             if current.get():
-                current.get()["network"] = True
+                current.get().update(network=True, blocked_url=posting.url)
             raise SiteDown(f"{posting.url}: {type(e).__name__}") from e
         desk.write("log", text=f"(the program could not open the posting's address by itself: {type(e).__name__})")
     navigation = time.monotonic() - began
+    from . import site_wait
+    stop_observing = site_wait.observe_documents(page) if mode != "verify" else None
     try:
         out = llm.agent(goal, desk.guard(hands.tools() + desk.tools()), system=brief.manual(), kind="apply", on_step=desk.step, budget=budget)
         res.stopped, res.steps, res.said = out.stopped or "end_turn", len(out.steps), (out.final_text or "")[:2000]
@@ -2133,15 +2139,24 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
     except llm.LLMError as e:
         res.stopped = f"{type(e).__name__}: {str(e)[:300]}"
     finally:
+        if stop_observing:
+            stop_observing()
         if desk.submission_observation:
             desk.submission_observation.finish()
-    if mode != "verify" and not desk.sending_started and not getattr(hands.page, "_verification_private", False):
+    if mode != "verify" and not getattr(hands.page, "_verification_private", False):
         from .. import verification_recovery as recovery
         from . import verification
         ctx = recovery.current.get()
-        if ctx and verification.maintenance_page(hands.page):
-            ctx.update(network=True, maintenance=True)
-            desk.write("site_unavailable", maintenance=True)
+        # The final click may have redirected to a restriction immediately before
+        # report, without a subsequent read or another guarded tool call.
+        if ctx:
+            state = verification.probe(hands.page)
+            if reason := verification.observe_wait(hands.page, state):
+                if desk.other_browser:
+                    ctx["next_browser"] = desk.other_browser
+                desk.write("site_unavailable", maintenance=reason == "maintenance", restricted=reason == "restricted")
+            else:
+                verification.clear_wait_if_ready(ctx, hands.page, state)
     if res.steps and not getattr(hands.page, "_verification_private", False):
         _keep_scene(folder, hands, desk)
     res.need = dict(desk.need)

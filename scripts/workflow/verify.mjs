@@ -31,7 +31,7 @@ const tail = (s, n) => String(s || '').trimEnd().split(/\r?\n/).slice(-n).join('
 export function runChecks(root, checks) {
   return checks.map((c) => {
     const started = Date.now();
-    const r = spawnSync(c.cmd, { cwd: root, shell: true, encoding: 'utf8', timeout: 15 * 60_000, maxBuffer: 32 * 1024 * 1024 });
+    const r = spawnSync(c.cmd, { cwd: root, shell: true, windowsHide: true, encoding: 'utf8', timeout: 15 * 60_000, maxBuffer: 32 * 1024 * 1024 });
     const ok = r.status === 0 && !r.error;
     return { ...c, ok, code: r.status, seconds: ((Date.now() - started) / 1000).toFixed(1), output: tail(`${r.stdout || ''}${r.stderr || ''}${r.error ? `\n${r.error.message}` : ''}`, ok ? 5 : 25) };
   });
