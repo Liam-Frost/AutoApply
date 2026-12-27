@@ -81,5 +81,6 @@ def handle(token: str, msg: dict[str, Any], *, timeout: float = 300) -> dict[str
         try:
             return ok({"content": _content(reply.result(timeout=timeout)), "isError": False})
         except Exception as e:  # noqa: BLE001 - the tool's own error goes back to the model as a failed call
+            reply.cancel()  # A timed-out request still in the queue must not run later.
             return ok({"content": [{"type": "text", "text": f"{type(e).__name__}: {e}"[:2000]}], "isError": True})
     return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"method not found: {method}"}}

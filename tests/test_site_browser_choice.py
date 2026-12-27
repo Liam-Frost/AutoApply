@@ -156,3 +156,21 @@ def test_form_recovers_before_the_report_without_another_tool_call(session, monk
     monkeypatch.setattr(llm, "agent", agent)
     assert run.apply(page, posting, brief.Applicant(), tmp_path, mode="prepare").outcome == outcome
     assert "blocked_url" not in ctx and "handoff" not in ctx
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_provider_switch_or_error_does_not_erase_tools_already_run(session, monkeypatch, tmp_path, failed):
+    _, page, _, _ = session
+    posting = brief.Posting(url="https://jobs.example.invalid/posting/123")
+    page.goto = lambda url, **kw: SimpleNamespace(status=200)
+
+    def agent(goal, tools, **kwargs):
+        budget = kwargs["budget"]
+        budget.spend()
+        if failed:
+            raise llm.LLMError("unavailable")
+        return SimpleNamespace(stopped="end_turn", steps=[], final_text="", budget=budget.summary())
+
+    monkeypatch.setattr(llm, "agent", agent)
+    result = run.apply(page, posting, brief.Applicant(), tmp_path, mode="auto")
+    assert result.steps == result.usage["steps"] == 1

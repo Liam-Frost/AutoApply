@@ -170,3 +170,46 @@ def test_a_run_in_which_the_model_never_worked_costs_the_application_nothing(age
         row.ledger = {**row.ledger, "seconds": 217.0, "history": [{"seconds": 117.0, "steps": 0, "stopped": "LLMUnavailable: x"}, {"seconds": 100.0, "steps": 30, "stopped": "end_turn"}]}
     assert work.give_back_idle_time() == 1 and work.give_back_idle_time() == 0
     assert work._spent_so_far(work.folder_of(app_id))["seconds"] == 100.0
+
+
+def test_zero_tool_runs_back_off_even_without_a_url_and_only_actual_work_costs_time(agent):  # noqa: F811
+    from autoapply import tasks
+    from autoapply.agent import work
+    from autoapply.models import Task
+
+    agent.ends.extend({"stopped": reason, "steps": 0, "seconds": 1200.0}
+                      for reason in ("end_turn", "timeout", "LLMError: offline"))
+    agent.ends.extend([{"stopped": "timeout", "steps": 1, "seconds": 50.0}, READY])
+    tasks.enqueue("apply", ref=f"job:{agent.job}", payload={"job_id": agent.job})
+    for minutes in (1, 2, 4, 1):
+        assert tasks.drain() == 1
+        with db.session() as s:
+            retry = s.query(Task).filter_by(kind="apply", status="queued").one()
+            assert retry.payload["_delay"] == minutes
+            retry.due_at = None
+    assert tasks.drain() == 1 and _state(agent.job)[0] == "draft_ready"
+    used = work._spent_so_far(work.folder_of(_app(agent.job)))
+    assert (used["runs"], used["steps"], used["seconds"]) == (5, 31, 150)
+    assert [h["charged_seconds"] for h in used["history"]] == [0, 0, 0, 50, 100]
+    assert used["history"][0]["seconds"] == 1200
+    assert work.give_back_idle_time() == 0
+
+
+def test_a_press_or_report_is_work_and_legacy_zero_step_rows_are_not_reclassified(agent):  # noqa: F811
+    from autoapply import tasks
+    from autoapply.agent import run, work
+    from autoapply.models import ApplicationBudget
+
+    agent.ends.append({**READY, "steps": 0, "seconds": 45.0})
+    tasks.enqueue("apply", ref=f"job:{agent.job}", payload={"job_id": agent.job})
+    assert tasks.drain() == 1
+    aid = _app(agent.job)
+    folder = work.folder_of(aid)
+    work._spent(folder, run.Result(stopped="timeout", steps=0, seconds=35.0), attempted=True)
+    assert work._spent_so_far(folder)["seconds"] == 80
+    with db.session() as s:
+        row = s.get(ApplicationBudget, aid)
+        history = [{"stopped": why, "steps": 0, "seconds": 30} for why in ("end_turn", "timeout", "LLMError")]
+        row.ledger = {**row.ledger, "seconds": 90.0, "history": history}
+    assert work.give_back_idle_time() == 1 and work.give_back_idle_time() == 0
+    assert work._spent_so_far(folder)["seconds"] == 60

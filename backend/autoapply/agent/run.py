@@ -2138,11 +2138,14 @@ def apply(page: Any, posting: brief.Posting, applicant: brief.Applicant, folder:
         res.usage = dict(out.budget or {})
     except llm.LLMError as e:
         res.stopped = f"{type(e).__name__}: {str(e)[:300]}"
+        res.usage = budget.summary()
     finally:
         if stop_observing:
             stop_observing()
         if desk.submission_observation:
             desk.submission_observation.finish()
+    # A fallback provider returns only its own steps. The budget spans all providers.
+    res.steps = max(res.steps, budget.used)
     if mode != "verify" and not getattr(hands.page, "_verification_private", False):
         from .. import verification_recovery as recovery
         from . import verification

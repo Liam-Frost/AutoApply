@@ -694,7 +694,7 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
                    and result.outcome not in ("gone", "submitted") and result.stopped != "stopped"
                    and not (result.outcome == "needs_you" and _told_not_sent(result)))
         if not waiting:
-            _spent(folder, result)
+            _spent(folder, result, attempted=bool(attempt_id))
         if attempt_id:
             conf = (result.record or {}).get("confirmation") or {}
             confirmed = result.outcome == "submitted" and all(str(conf.get(k) or "").strip() for k in ("url", "words", "ties_to_posting"))
@@ -1023,21 +1023,20 @@ def _left(folder: Path) -> dict[str, float]:
     return {key: value - used[key] for key, value in _limits(used).items()}
 
 
-def _spent(folder: Path, result: run.Result) -> None:
+def _idle_run(result: run.Result) -> bool:
+    # A model can finish normally after its tool requests all timed out in transit.
+    return (not result.steps and not result.outcome
+            and (result.stopped in ("end_turn", "timeout") or result.stopped.startswith(("LLMUnavailable", "LLMError"))))
+
+
+def _spent(folder: Path, result: run.Result, *, attempted: bool = False) -> None:
     with db.session() as session:
         row = _ledger(session, folder)
         used = row.ledger
+        charged = 0.0 if not attempted and _idle_run(result) else result.seconds
         history = [*used.get("history", []), {"at": now().isoformat(), "seconds": result.seconds, "steps": result.steps,
-                                              "stopped": result.stopped, "usage": result.usage}]
-        # A run in which the model never worked - it could not be reached, its allowance was used up - is on the
-        # record and costs the application nothing: its time went into starting a browser and waiting for an answer
-        # that did not come. (Nine such runs took twenty of an application's forty-five minutes.)
-        charged = 0.0 if _never_worked(result.steps, result.stopped) else result.seconds
+                                              "stopped": result.stopped, "usage": result.usage, "charged_seconds": charged}]
         row.ledger = {**used, "history": history, "steps": used["steps"] + result.steps, "seconds": used["seconds"] + charged, "runs": used["runs"] + 1}
-
-
-def _never_worked(steps: Any, stopped: Any) -> bool:
-    return not int(steps or 0) and str(stopped or "").startswith(("LLMUnavailable", "LLMError"))
 
 
 def give_back_idle_time() -> int:
@@ -1045,13 +1044,19 @@ def give_back_idle_time() -> int:
     many applications got time back."""
     from ..models import ApplicationBudget
 
+    def owed(h):
+        # Legacy rows have no outcome or delivery evidence. Only the original
+        # provider errors are eligible for this migration.
+        return ("charged_seconds" not in h and not h.get("given_back") and not int(h.get("steps") or 0)
+                and str(h.get("stopped") or "").startswith(("LLMUnavailable", "LLMError")))
+
     n = 0
     with db.session() as session:
         for row in session.query(ApplicationBudget):
             used = dict(row.ledger or {})
-            idle = sum(float(h.get("seconds") or 0) for h in used.get("history", []) if _never_worked(h.get("steps"), h.get("stopped")) and not h.get("given_back"))
+            idle = sum(float(h.get("seconds") or 0) for h in used.get("history", []) if owed(h))
             if idle > 0:
-                history = [{**h, "given_back": True} if _never_worked(h.get("steps"), h.get("stopped")) else h for h in used.get("history", [])]
+                history = [{**h, "given_back": True} if owed(h) else h for h in used.get("history", [])]
                 row.ledger = {**used, "history": history, "seconds": max(0.0, float(used.get("seconds") or 0) - idle)}
                 n += 1
     return n
@@ -1572,7 +1577,9 @@ def _without_report(app_id: int, job_id: int, title: str, result: run.Result, fo
         notify.add_todo("failed", T("server.agent.work.stoppedAsYouAsked", p0=title), ref=f"application:{app_id}", payload={"application_id": app_id, "job_id": job_id}, push=False,
                         body=T("server.agent.work.theAgentStoppedBefore"))
         return {"status": "stopped", "steps": result.steps}
-    same = _same_place(folder, _place(folder))
+    # No tool means no new URL. Count consecutive idle runs separately from
+    # progress on the last page, including when there has never been a page.
+    same = _same_place(folder, "no-tool-call" if _idle_run(result) else _place(folder))
     delay = min(60, 2 ** max(0, same - 1))
     tasks.enqueue_later("apply", ref=f"job:{job_id}", payload=payload, minutes=delay, priority=60)
     return {"status": "goes_on", "stopped": result.stopped, "steps": result.steps}

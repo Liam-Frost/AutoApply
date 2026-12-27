@@ -129,47 +129,61 @@ def logout() -> None:
 
 
 class _BridgeCalls(queue.Queue):
-    """Join MCP calls to the model response that emitted them, by Codex call id."""
+    """Deliver MCP requests immediately. SDK events only tell us which calls share a response."""
 
     def __init__(self):
         super().__init__()
         self.last: cf.Future | None = None
-        self.batches: dict[str, cf.Future] = {}
-
-    def response_for(self, call_id: str) -> cf.Future:
-        with self.mutex:
-            return self.batches.setdefault(call_id, cf.Future())
+        self.batches: dict[str, object] = {}
+        self.active: object | None = None
+        self.early: object | None = None
 
     def submit_call(self, call_id: str, entry: tuple) -> None:
-        # The SDK event and the HTTP request can reach us in either order.
-        # Release the callback and its tool result as soon as they meet.
-        def dispatch(batch):
-            with self.mutex:
-                del self.batches[call_id]
-            self.put((*entry, batch.result()))
-
-        self.response_for(call_id).add_done_callback(dispatch)
+        self.put((*entry, call_id))
 
     def events(self, stream):
-        # In the SDK a single turn covers many model responses. A response can
-        # finish streaming before any MCP request arrives, or after the tools ran.
-        batch = object()
+        # A turn spans many responses. A code-mode call can issue several MCP
+        # requests with ids different from its own, even after response completion.
+        batch = None
+        wrappers = set()
         for event in stream:
             if event.method == "rawResponseItem/completed":
                 item = event.payload.params["item"]
-                if item["type"] == "function_call":
-                    self.response_for(item["call_id"]).set_result(batch)
+                kind, key = item["type"], item.get("call_id")
+                with self.mutex:
+                    if kind in ("function_call", "custom_tool_call"):
+                        if batch is None:
+                            wrappers.clear()
+                            batch = self.early or object()
+                        self.active, self.early = batch, None
+                        if key:
+                            self.batches[key] = batch
+                        if kind == "custom_tool_call":
+                            wrappers.add(key)
+                    elif kind == "custom_tool_call_output":
+                        wrappers.discard(key)
+                        if not wrappers and batch is None:
+                            self.active = None
+                    elif batch is None and kind in ("message", "reasoning"):
+                        self.active = None
+                        wrappers.clear()
             elif event.method == "rawResponse/completed":
-                batch = object()
+                with self.mutex:
+                    self.active = batch if wrappers else None
+                    self.early = batch = None
             yield event
 
     def _put(self, item):
-        # Without a call id only overlapping requests are known to be related.
-        if item is not None and len(item) == 3:
-            if self.last is None or self.last.done():
-                self.turn = object()
-            self.last = item[2]
-            item = (*item, self.turn)
+        # Queue.put holds the mutex shared with events(). Before a declaration,
+        # overlap is the only evidence that requests belong to the same response.
+        if item is not None:
+            key = item[3] if len(item) == 4 else None
+            group = self.batches.pop(key, self.active)
+            if group is None:
+                group = object() if self.last is None or self.last.done() else self.turn
+                self.early = group
+            self.turn, self.last = group, item[2]
+            item = (*item[:3], group)
         super()._put(item)
 
 
@@ -274,6 +288,8 @@ def run(prompt: Any, *, system: str | None = None, model: str = "", schema: dict
             if item is None:
                 break
             t, args, reply, batch = item
+            if not reply.set_running_or_notify_cancel():
+                continue
             step: dict[str, Any] = {"tool": t.name, "input": args}
             try:
                 out = t.call(args, batch)

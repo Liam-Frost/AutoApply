@@ -11,3 +11,5 @@ summary:
 The agent can correct a refused send after reading the reason. A receipt may identify the form without a requisition. A confirmation reference is distinct from a job ID. An explicit non-delivery settles the earlier handoff without cancelling the website’s retry time.
 
 When a form temporarily restricts access, the app checks it in the background without using the application budget or asking you to restart. The agent can choose a different browser for the next run. Checks respect the site's retry time and your pause.
+
+With a ChatGPT subscription, web tools run even if Codex omits or delays a response notification. Waiting for a model that runs no tools and returns no result no longer uses the application’s time budget.
