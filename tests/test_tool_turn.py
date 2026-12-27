@@ -189,3 +189,94 @@ def test_codex_serial_calls_belong_to_the_response_that_declared_them(form, monk
     assert actions == ["edit"]
     assert result.final_text == "done"
     assert [s["ok"] for s in result.steps] == [True, False, False, True]
+
+
+@pytest.mark.parametrize("order", ["absent", "late", "nested", "nested_late", "mismatch", "cancelled"])
+def test_codex_mcp_does_not_wait_for_optional_events(form, monkeypatch, order):
+    desk, actions = form
+
+    started, resume = threading.Event(), threading.Event()
+    if order == "cancelled":
+        press = desk.hands.press
+
+        def slow_press(keys):
+            started.set()
+            assert resume.wait(timeout=5)
+            return press(keys)
+
+        desk.hands.press = slow_press
+
+    def event(method, **params):
+        return SimpleNamespace(method=method, payload=SimpleNamespace(params=params))
+
+    def declaration(key, kind="function_call"):
+        return event("rawResponseItem/completed", item={"type": kind, "call_id": key})
+
+    class Runtime(_Runtime):
+        @property
+        def _client(self):
+            return self
+
+        def thread_start(self, params):
+            self.token = params["config"]["mcp_servers"]["autoapply"]["url"].rsplit("/", 1)[1]
+            return SimpleNamespace(thread=SimpleNamespace(id="thread"))
+
+        def turn(self, *args, **kwargs):
+            return SimpleNamespace(id="turn", stream=self.stream)
+
+        def stream(self):
+            def invoke(key, tool, timeout=3):
+                name, args = tool
+                result = toolbridge.handle(self.token, {"id": key or "no-id", "method": "tools/call", "params": {
+                    "_meta": {"callId": key}, "name": name, "arguments": args}}, timeout=timeout)["result"]
+                assert ("TimeoutError" in str(result)) == (timeout == 0)
+                return result
+
+            if order == "cancelled":
+                with cf.ThreadPoolExecutor(max_workers=1) as pool:
+                    first = pool.submit(invoke, "blocking", TAB)
+                    assert started.wait(timeout=3)
+                    try:
+                        assert invoke("expired", SUBMIT, timeout=0)["isError"]
+                    finally:
+                        resume.set()
+                    assert not first.result()["isError"]
+                assert not invoke("next", EDIT)["isError"]
+                return
+
+            if order == "nested":
+                yield declaration("outer", "custom_tool_call")
+                yield event("rawResponse/completed")
+            if order == "mismatch":
+                yield declaration("different")
+            assert "does not send" in str(invoke("first", SEND))
+            if order == "nested_late":
+                yield declaration("outer", "custom_tool_call")
+                yield event("rawResponse/completed")
+            if order == "late":
+                yield declaration("first")
+                yield declaration("second")
+            if order != "absent":
+                assert "Not carried out" in str(invoke(None if order == "nested_late" else "second", SUBMIT))
+                if order == "nested_late":
+                    yield declaration("outer", "custom_tool_call_output")
+                elif order != "nested":
+                    yield event("rawResponse/completed")
+                if order not in ("late", "nested_late"):
+                    yield declaration("outer2", "custom_tool_call")
+            assert not invoke("fresh", EDIT)["isError"]
+            if order == "late":
+                yield declaration("fresh")
+
+    def collect(stream, turn_id):
+        list(stream)
+        return SimpleNamespace(final_response="done")
+
+    _chatgpt(monkeypatch, Runtime())
+    sdk = sys.modules["openai_codex"]
+    sdk.Thread = lambda client, thread_id: client
+    sdk.Sandbox.read_only = SimpleNamespace(value="read-only")
+    monkeypatch.setitem(sys.modules, "openai_codex._run", SimpleNamespace(_collect_turn_result=collect))
+    result = _run(desk)
+    assert actions == (["Tab", "edit"] if order == "cancelled" else ["edit"])
+    assert len(result.steps) == (2 if order in ("absent", "cancelled") else 3)

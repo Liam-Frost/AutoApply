@@ -270,6 +270,21 @@ class Page:
         put(states.MAXIMIZED)
         self.send(cdp.page.bring_to_front())
 
+    def observe_documents(self, callback):
+        """Report only top-level navigations, including those caused by clicks."""
+        from nodriver import cdp
+
+        main = self.send(cdp.page.get_frame_tree()).frame.id_
+
+        def response(event):
+            if event.type_ == cdp.network.ResourceType.DOCUMENT and event.frame_id == main:
+                callback(event.response)
+
+        event = cdp.network.ResponseReceived
+        self.send(cdp.network.enable())
+        self.tab.add_handler(event, response)
+        return lambda: self.tab.remove_handler(event, response)
+
     def observe_submission(self, observation):
         from nodriver import cdp
         tab = self.tab

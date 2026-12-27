@@ -100,19 +100,54 @@ def probe(page):
     return None
 
 
+def observe_wait(page, state):
+    """Keep the page reached after a click or redirect, not just the posting's entry point."""
+    from ..verification_recovery import current
+
+    ctx = current.get()
+    if state == RESTRICTED:
+        reason = "restricted"
+    elif maintenance_page(page):
+        reason = "maintenance"
+    else:
+        return None
+    if ctx is not None:
+        if reason == "restricted":
+            ctx["handoff"] = reason
+        else:
+            ctx.update(network=True, maintenance=True)
+        # Recovery sanitizes this in-memory observation before saving a probe target.
+        if url := getattr(page, "url", ""):
+            ctx["blocked_url"] = url
+    return reason
+
+
+def clear_wait_if_ready(ctx, page, state):
+    """An alternate route or a page that recovered in place can supersede an earlier outage."""
+    # An error document can itself have a working "Retry" or "Feedback" button.
+    if not ctx or ctx.get("retry_after") or ctx.get("transient_http") or not state or not (state[0] or state[1]):
+        return
+    interrupted = ctx.get("handoff") in ("restricted", "maintenance")
+    if not (interrupted or ctx.get("blocked_url") or ctx.get("network")):
+        return
+    if getattr(page, "_verification_private", False) or maintenance_page(page):
+        return
+    if interrupted:
+        ctx.pop("handoff")
+    for key in ("blocked_url", "network", "maintenance", "transient_http", "next_browser"):
+        ctx.pop(key, None)
+
+
 def handoff(page, write, *, pressed, stalled=False, checkpoint=None, seconds=600):
     """No navigation, new browser or automatic action while the person has control."""
     started = time.monotonic()
     from .. import verification_recovery as recovery
     ctx = recovery.current.get()
+    if reason := observe_wait(page, probe(page)):
+        return reason
     if not recovery.handoff(pressed, stalled):
         page._verification_private = True
         return "unresolved"
-    if probe(page) == RESTRICTED:
-        if ctx:
-            ctx["handoff"] = "restricted"
-        page._verification_private = True
-        return "restricted"
     original = page.wait_for_timeout
     page._verification_private = True
     window = remote.attach(page, title=T("server.remote.verifyOnly" if pressed else "server.remote.verifyBefore"),
@@ -157,21 +192,16 @@ def handoff(page, write, *, pressed, stalled=False, checkpoint=None, seconds=600
                     result = action
                     if action == "check_result":
                         state = probe(page)
-                        if state == RESTRICTED:
-                            result = "restricted"
+                        if reason := observe_wait(page, state):
+                            result = reason
                         elif not state or state[0]:
                             result = "unresolved"
                         elif not pressed and state[2] is not True:
                             result = "recheck" if state[1] else "unresolved"
                     break
             state = probe(page)
-            if not pressed and maintenance_page(page):
-                result = "maintenance"
-                if ctx:
-                    ctx.update(network=True, maintenance=True)
-                break
-            if state == RESTRICTED:
-                result = "restricted"
+            if reason := observe_wait(page, state):
+                result = reason
                 break
             if owner and owner.exposed and not (state and state[2] == "completed" and state[1]):
                 page.wait_for_timeout(300)

@@ -399,7 +399,7 @@ def test_nobody_is_asked_for_a_page_that_goes_on_by_itself_and_a_wait_ends_when_
         assert [t.status for t in s.query(Todo).filter_by(kind="confirm")] == ["dismissed"]
 
 
-def test_the_agent_takes_an_application_to_the_other_browser_once(desk, monkeypatch):
+def test_the_agent_can_choose_either_enabled_browser_on_follow_up_runs(desk, monkeypatch):
     from autoapply import browser
 
     monkeypatch.setattr(browser, "in_use", lambda: ("playwright", False))
@@ -411,7 +411,8 @@ def test_the_agent_takes_an_application_to_the_other_browser_once(desk, monkeypa
     again = desk.make()
     again.changed_browser = True          # the run that began after the change
     monkeypatch.setattr(browser, "in_use", lambda: ("nodriver", True))
-    assert "both browsers" in again.change_browser("still forbidden") and not again.other_browser
+    assert "ends here" in again.change_browser("The saved login is in the original browser")
+    assert again.other_browser == "playwright"
 
 
 SWALLOWED = """<!doctype html><title>Sign in</title>

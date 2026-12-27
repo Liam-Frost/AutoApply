@@ -1089,7 +1089,7 @@
  "server.recovery.paused": "恢复已暂停。",
  "server.recovery.ready": "请核对结果，再决定是否重试。",
  "server.recovery.rejected": "站方拒绝验证，稍后会查回执并提醒你。",
- "server.recovery.restricted": "招聘网站暂时限制访问，稍后会自动重试。",
+ "server.recovery.restricted": "招聘网站暂时限制访问。系统会定时检查，检查不占用申请预算。网站恢复后自动继续。",
  "server.recovery.resume": "已排队恢复。",
  "server.recovery.running": "正在恢复申请。",
  "server.recovery.stale": "状态已变化或仍需等待，请刷新查看。",

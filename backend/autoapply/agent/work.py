@@ -322,7 +322,7 @@ def _press_unanswered(app_id: int, job_id: int, title: str, attempt_id: int | No
         lifecycle.move(app, "failed" if single else "approved" if latest is not None and latest.review_status == "approved" else "draft_ready",
                        source="run", not_sent=True, note=T("server.agent.work.thePressGotNo"))
         app.last_event = str(rec.get("summary") or T("server.agent.work.thePressGotNo"))[:500]
-        if server_delay:
+        if server_delay or recovery.site_blocked(ctx):
             recovery.wait_for_site(s, app, max(delay * 60, server_delay), server_delay)
             return {"status": "pressed_no_answer", "steps": steps}
     if single:
@@ -335,10 +335,40 @@ def _press_unanswered(app_id: int, job_id: int, title: str, attempt_id: int | No
     return {"status": "pressed_no_answer", "steps": steps}
 
 
+def _open_application(stack, site, url, ctx, *, background, background_only):
+    """The agent's browser choice survives the wait. Only a startup failure tries another engine."""
+    from .. import browser, browser_policy
+
+    first = ctx.get("next_browser") or ("nodriver" if ctx.get("pinned") else browser_policy.select(site, url).backend)
+    backends = [first]
+    if first == "nodriver":
+        backends.append("playwright")
+    elif db.get_setting("browser.nodriver_enabled"):
+        backends.append("nodriver")
+    for index, backend in enumerate(backends):
+        try:
+            with browser_policy.task_backend(backend):
+                page = stack.enter_context(browser.open_page(
+                    site, headless=background, url=url, native_profile_only=bool(ctx.get("pinned")),
+                    **({"background_only": True} if background_only else {})))
+        except Exception as exc:
+            log.warning("Browser startup failed (%s, %s)", backend, type(exc).__name__)
+            continue
+        if index:
+            ctx["pinned"] = False
+        ctx["backend"] = browser.in_use()[0] or backend
+        return page
+    ctx["network"] = True
+    return None
+
+
 def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> dict[str, Any]:
     """Run the agent on the application for this posting, and settle what came of it. Returns the task's result.
     ``instructions``: what the applicant said when they asked for this application; kept for every run of it."""
+    import contextlib
+
     from .. import browser, consents, delivery_review, material_inputs
+    from . import site_wait
 
     with db.session() as s:
         s.execute(text("BEGIN IMMEDIATE"))
@@ -440,6 +470,9 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
                                                              f"Found on {job.source} as posting {posting_number}" if posting_number and (job.channel or job.ats) else "",
                                                              f"How it is applied for: {job.channel}" if job.channel else "") if x))
     folder, site = folder_of(app_id), brief.site_key(posting.url)
+    # Clear the previous run's marker before starting any browser, not after
+    # the probe or while the applicant is waiting for a browser to open.
+    (folder / run.STOP).unlink(missing_ok=True)
     ctx["prior"] = mode == "verify" or recovery.history(folder, ctx.get("settled")) or bool(draft and draft.schema.get("prior_submission"))
     if mode in ("send", "auto") and not email_delivery and (ctx["prior"] or task_payload.get("after")):
         instructions += (" Check the site and mail for an earlier receipt for this exact job. If none, complete the web application. "
@@ -461,7 +494,27 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
         # the card was back.
         grant(app_id, f"by-hand:{tasks.request_task_id() or task_id}")
         left = _left(folder)
+    if ctx.get("probe_url") and not email_delivery and page is None:
+        # A user resume can grant a round once. The checks it schedules cannot
+        # grant or spend a round, prepare materials or call the model.
+        with contextlib.ExitStack() as stack:
+            # Keep ordinary Chrome in its normal background mode. Forcing a
+            # headless engine here would check a different browser from the run.
+            probe = _open_application(stack, site, posting.url, ctx, background=True, background_only=False)
+            ready = probe is not None and site_wait.check(probe, ctx["probe_url"])
+        if (folder / run.STOP).exists():
+            (folder / run.STOP).unlink(missing_ok=True)
+            ctx["single_run"] = True
+            if ready:
+                recovery.remember("paused")
+                return {"status": "paused"}
+        if not ready:
+            return recovery.finish()
+        ctx.pop("probe_url")
     if left["steps"] < 20 or left["seconds"] < 120:
+        # The site is available again. Only the actual budget needs attention.
+        if ctx.get("claimed") is not None and not recovery.remember("idle", intent=False):
+            return {"skipped": "recovery superseded"}
         return _budget_used(app_id, title, folder)
     # Every run that fills the form has the applicant's résumé and documents - an approved one and one whose files
     # were restored too. (An approved run that had none rewrote a list of 66 skills from memory as 25.)
@@ -515,7 +568,7 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
                                                                           "job_id": job_id, "mode": mode,
                                                                           "draft_id": draft.id if draft else None})
     began = now()
-    changed = bool(task_payload.get("_changed_browser"))
+    changed = bool(task_payload.get("_changed_browser") or ctx.get("next_browser"))
 
     def card(kind: str, why: str, more: dict[str, Any]) -> int:      # the agent waits for the applicant: a code, a confirmation
         head = {"code": T("server.agent.work.pleaseEnterTheCode", p0=title), "confirm": T("server.agent.work.waitingForYourConfirmation", p0=title)}[kind]
@@ -549,8 +602,6 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
     # ... or because the last run stopped at something the applicant has to do in the window (a CAPTCHA)
     wanted = (folder / run.WINDOW).exists() and not ctx.get("pinned")
     kept = page is not None      # (the window of the run before this one, kept open for the approval: it goes on in it)
-    import contextlib
-
     attempt_id = None
     sending_desk = None
 
@@ -597,37 +648,19 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
     # A one-run window preference was copied to recovery payloads by older workers.
     background_only = bool(task_payload.get("background_only") and not task_payload.get("_recovery"))
     background = background or background_only
-    from .. import browser_policy
     from ..errors import SiteDown
     with contextlib.ExitStack() as stack:
         if not kept:
-            first = "nodriver" if pinned else browser_policy.select(site, posting.url).backend
-            backends = [first]
-            if first == "nodriver":
-                backends.append("playwright")
-            elif db.get_setting("browser.nodriver_enabled"):
-                backends.append("nodriver")
-            for index, backend in enumerate(backends):
-                # Only engine startup is retried. Once a page exists, its decisions belong to the agent.
-                try:
-                    with browser_policy.task_backend(backend):
-                        page = stack.enter_context(browser.open_page(
-                            site, headless=background, url=posting.url, native_profile_only=pinned,
-                            **({"background_only": True} if background_only else {})))
-                except Exception as exc:
-                    log.warning("Browser startup failed (%s, %s)", backend, type(exc).__name__)
-                    continue
-                if index:
-                    ctx["pinned"] = False
-                break
-            else:
-                ctx["network"] = True
+            page = _open_application(stack, site, posting.url, ctx, background=background, background_only=background_only)
+            if (folder / run.STOP).exists() and ctx.get("claimed") is not None:
+                recovery.remember("paused")
+                return {"status": "paused"}
+            if page is None:
                 return recovery.finish() or {"skipped": "browser unavailable"}
-        if not kept:
             (folder / run.WINDOW).unlink(missing_ok=True)
         if background_only:
             page.context._background_only = True
-        used = browser.in_use()[0]
+        used = browser.in_use()[0] or ctx.get("backend")
         ctx["backend"] = used
         try:
             with run.guards(manifest_id=approved.id if approved else None, before_send=before_send, check_access=check_access):
@@ -654,8 +687,14 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
         # A model error can also return a partial result without the tool calls already made.
         if sending_desk and getattr(sending_desk, "budget", None):
             result.steps = max(result.steps, sending_desk.budget.used)
-        # Charge exactly once before a rejection, an unanswered press or a receipt can return.
-        _spent(folder, result)
+        # A reachable posting may still redirect to an unavailable form. Do
+        # not spend the application budget rediscovering the same site wait.
+        # A real delivery attempt always counts, including a rejected press.
+        waiting = (recovery.site_blocked(ctx) and not attempt_id and mode != "verify" and not email_delivery
+                   and result.outcome not in ("gone", "submitted") and result.stopped != "stopped"
+                   and not (result.outcome == "needs_you" and _told_not_sent(result)))
+        if not waiting:
+            _spent(folder, result, attempted=bool(attempt_id))
         if attempt_id:
             conf = (result.record or {}).get("confirmation") or {}
             confirmed = result.outcome == "submitted" and all(str(conf.get(k) or "").strip() for k in ("url", "words", "ties_to_posting"))
@@ -673,7 +712,7 @@ def _work(job_id: int, *, task_id: int | None, instructions: str, page: Any) -> 
                     return interrupted
                 return _press_unanswered(app_id, job_id, title, attempt_id, folder, result.record or {}, task_payload,
                                          steps=result.steps)
-        if changed and not ctx.get("pinned") and not recovery.evidence(ctx.get("diagnostic", {}))[0] and result.outcome not in ("other_browser", "cannot", "gone"):
+        if changed and not waiting and not ctx.get("pinned") and not recovery.evidence(ctx.get("diagnostic", {}))[0] and result.outcome not in ("other_browser", "cannot", "gone"):
             # The other browser was refused and this one was not: the site's work moves to this browser - before its
             # sign-in is saved, so that what was signed in to here is kept (and not held back as "the other browser's").
             # Whatever else this run came to: one that was cut off (the model's service failed, its time ran out)
@@ -984,21 +1023,20 @@ def _left(folder: Path) -> dict[str, float]:
     return {key: value - used[key] for key, value in _limits(used).items()}
 
 
-def _spent(folder: Path, result: run.Result) -> None:
+def _idle_run(result: run.Result) -> bool:
+    # A model can finish normally after its tool requests all timed out in transit.
+    return (not result.steps and not result.outcome
+            and (result.stopped in ("end_turn", "timeout") or result.stopped.startswith(("LLMUnavailable", "LLMError"))))
+
+
+def _spent(folder: Path, result: run.Result, *, attempted: bool = False) -> None:
     with db.session() as session:
         row = _ledger(session, folder)
         used = row.ledger
+        charged = 0.0 if not attempted and _idle_run(result) else result.seconds
         history = [*used.get("history", []), {"at": now().isoformat(), "seconds": result.seconds, "steps": result.steps,
-                                              "stopped": result.stopped, "usage": result.usage}]
-        # A run in which the model never worked - it could not be reached, its allowance was used up - is on the
-        # record and costs the application nothing: its time went into starting a browser and waiting for an answer
-        # that did not come. (Nine such runs took twenty of an application's forty-five minutes.)
-        charged = 0.0 if _never_worked(result.steps, result.stopped) else result.seconds
+                                              "stopped": result.stopped, "usage": result.usage, "charged_seconds": charged}]
         row.ledger = {**used, "history": history, "steps": used["steps"] + result.steps, "seconds": used["seconds"] + charged, "runs": used["runs"] + 1}
-
-
-def _never_worked(steps: Any, stopped: Any) -> bool:
-    return not int(steps or 0) and str(stopped or "").startswith(("LLMUnavailable", "LLMError"))
 
 
 def give_back_idle_time() -> int:
@@ -1006,13 +1044,19 @@ def give_back_idle_time() -> int:
     many applications got time back."""
     from ..models import ApplicationBudget
 
+    def owed(h):
+        # Legacy rows have no outcome or delivery evidence. Only the original
+        # provider errors are eligible for this migration.
+        return ("charged_seconds" not in h and not h.get("given_back") and not int(h.get("steps") or 0)
+                and str(h.get("stopped") or "").startswith(("LLMUnavailable", "LLMError")))
+
     n = 0
     with db.session() as session:
         for row in session.query(ApplicationBudget):
             used = dict(row.ledger or {})
-            idle = sum(float(h.get("seconds") or 0) for h in used.get("history", []) if _never_worked(h.get("steps"), h.get("stopped")) and not h.get("given_back"))
+            idle = sum(float(h.get("seconds") or 0) for h in used.get("history", []) if owed(h))
             if idle > 0:
-                history = [{**h, "given_back": True} if _never_worked(h.get("steps"), h.get("stopped")) else h for h in used.get("history", [])]
+                history = [{**h, "given_back": True} if owed(h) else h for h in used.get("history", [])]
                 row.ledger = {**used, "history": history, "seconds": max(0.0, float(used.get("seconds") or 0) - idle)}
                 n += 1
     return n
@@ -1533,7 +1577,9 @@ def _without_report(app_id: int, job_id: int, title: str, result: run.Result, fo
         notify.add_todo("failed", T("server.agent.work.stoppedAsYouAsked", p0=title), ref=f"application:{app_id}", payload={"application_id": app_id, "job_id": job_id}, push=False,
                         body=T("server.agent.work.theAgentStoppedBefore"))
         return {"status": "stopped", "steps": result.steps}
-    same = _same_place(folder, _place(folder))
+    # No tool means no new URL. Count consecutive idle runs separately from
+    # progress on the last page, including when there has never been a page.
+    same = _same_place(folder, "no-tool-call" if _idle_run(result) else _place(folder))
     delay = min(60, 2 ** max(0, same - 1))
     tasks.enqueue_later("apply", ref=f"job:{job_id}", payload=payload, minutes=delay, priority=60)
     return {"status": "goes_on", "stopped": result.stopped, "steps": result.steps}

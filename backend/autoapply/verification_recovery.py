@@ -79,18 +79,31 @@ def retry_seconds(headers):
         return 0
 
 
+def temporary(status):
+    return status in (408, 429) or 500 <= status < 600
+
+
 def navigation(ctx, response, page):
     """Observe the initial posting and later navigations through the same path."""
     from .agent import verification
 
-    maintenance = verification.maintenance_page(page)
-    failed = maintenance or getattr(response, "status", None) in (408, 429, 500, 502, 503, 504)
+    status = getattr(response, "status", None) or 0
+    state = verification.probe(page)
+    restricted = state == verification.RESTRICTED
+    maintenance = not restricted and verification.maintenance_page(page)
+    delay = retry_seconds(getattr(response, "headers", {}))
+    failed = restricted or maintenance or temporary(status) or bool(delay)
     if failed:
-        delay = retry_seconds(getattr(response, "headers", {}))
-        ctx.update(network=True, maintenance=maintenance, transient_http=not maintenance,
+        if restricted:
+            ctx["handoff"] = "restricted"
+        ctx.update(network=not restricted, maintenance=maintenance, transient_http=not maintenance and not restricted,
                    retry_after=max(ctx.get("retry_after", 0), delay))
-    elif ctx.get("network") and not ctx.get("retry_after"):
-        ctx.update(network=False, maintenance=False, transient_http=False)
+        if url := getattr(page, "url", ""):
+            ctx["blocked_url"] = url
+    elif ctx.get("blocked_url") or ctx.get("network") or ctx.get("handoff") == "restricted":
+        if 200 <= status < 400:
+            ctx.pop("transient_http", None)
+        verification.clear_wait_if_ready(ctx, page, state)
     return failed
 
 
@@ -307,8 +320,8 @@ def transition(s, app, row, reason, delay=0, *, approved_draft=None, requested=F
             # Shorten our own backoff near closing, never the employer's requested wait.
             server_due = fields.get("server_due", (row.state or {}).get("server_due"))
             earliest = datetime.fromisoformat(server_due) if server_due else now()
-            if earliest < end and why in ("network", "cooldown") and not fields.get("restricted"):
-                due = max(earliest, now() + max(timedelta(minutes=1), (end - now()) / 2))
+            if earliest < end and why in ("network", "cooldown"):
+                due = max(earliest, now() + (end - now()) / 2)
                 fields["earliest"] = due.isoformat()
         if due and unsafe(app.job, due):
             phase, why, due = "needs_you", "deadline", None
@@ -337,7 +350,7 @@ def transition(s, app, row, reason, delay=0, *, approved_draft=None, requested=F
         if approved_draft is not None:
             payload["approved_draft"] = approved_draft
         s.add(Task(kind="apply", ref=ref, payload=payload, due_at=due, priority=30))
-    if why == "network":
+    if why == "network" or (why == "cooldown" and row.state.get("restricted")):
         # No user action is needed. The application detail shows the scheduled check.
         lifecycle.move(app, "recon", source="resume")
         return
@@ -354,17 +367,53 @@ def transition(s, app, row, reason, delay=0, *, approved_draft=None, requested=F
                        recovery=why, due=row.state["due"], generation=row.generation)))
 
 
+def site_blocked(ctx):
+    return bool(ctx and (ctx.get("handoff") == "restricted" or ctx.get("network")))
+
+
+def _site_delay(ctx, row, delay, fields, restricted):
+    """Preserve the form and browser across a site wait, including after an unanswered press."""
+    from .agent import site_wait
+
+    address = ctx.get("blocked_url") or ctx.get("probe_url")
+    if address or restricted or ctx.get("maintenance"):
+        fields["probe_url"] = site_wait.target(address)
+    count = row.state.get("net", 0)
+    fields.update(net=count + 1, maintenance=bool(ctx.get("maintenance")),
+                  restricted=restricted, next_browser=ctx.get("next_browser"))
+    if restricted:
+        ctx["pinned"] = False
+        backoff = 3600 * 2 ** min(count, 2)
+    elif ctx.get("transient_http") and not ctx.get("maintenance"):
+        backoff = min(3600, 60 * 2 ** min(count, 6))
+    else:
+        backoff = 900 if not count else 3600
+    return max(delay, backoff)
+
+
 def wait_for_site(s, app, delay, server_delay):
-    """Keep a server's Retry-After on the application even when its queue entry is reprioritized."""
+    """A press was not answered. Keep its receipt check and the site's schedule together."""
     ctx = current.get()
     row = s.get(Recovery, app.id)
     if not row:
         row = Recovery(application_id=app.id, phase="idle", state={})
         s.add(row)
-    server_due = (now() + timedelta(seconds=server_delay)).isoformat()
-    reason = "paused" if ctx.get("single_run") else "resume"
+    fields = {}
+    reason = "resume"
+    if site_blocked(ctx):
+        restricted = ctx.get("handoff") == "restricted"
+        reason = "cooldown" if restricted else "network"
+        delay = _site_delay(ctx, row, delay, fields, restricted)
+        fields.update(backend=ctx.get("backend"), pinned=False, checked=True)
+    if ctx.get("single_run"):
+        reason = "paused"
+    try:
+        server_due = (now() + timedelta(seconds=server_delay)).isoformat() if server_delay else None
+        earliest = (now() + timedelta(seconds=delay)).isoformat()
+    except OverflowError:
+        reason, earliest, server_due = "blocked", None, None
     transition(s, app, row, reason, delay, owner=ctx["task"], snapshot=signature(app),
-               intent=False, earliest=server_due, server_due=server_due)
+               intent=False, earliest=earliest, server_due=server_due, **fields)
 
 
 def _reviewable(row):
@@ -396,6 +445,13 @@ def reschedule_review(s, app, draft, *, prepare_only=False):
     return True
 
 
+def _choice(data):
+    selected = data.get("next_browser") or ("nodriver" if data.get("pinned") else None)
+    if selected == "nodriver" and not db.get_setting("browser.nodriver_enabled"):
+        return None
+    return selected
+
+
 def view(s, app):
     row = s.get(Recovery, app.id)
     if not row or phase_of(row) == "idle" or app.status in SENT or app.status == "withdrawn":
@@ -410,7 +466,7 @@ def view(s, app):
                 and snapshot["review"] != "pending"      # (a record that waits for their approval is approved, not continued)
                 and not unsafe(app.job, now())
                 and (not resume_at or datetime.fromisoformat(resume_at) <= now()),
-                backend=data.get("backend"), next_backend="nodriver" if data.get("pinned") else None,
+                backend=data.get("backend"), next_backend=_choice(data),
                 approved=snapshot["review"] == "approved", deadline_known=deadline(app.job) is not None)
 
 
@@ -467,6 +523,8 @@ def claim(s, app, task, mode):
     generation = (task.payload or {}).get("_recovery") if task else None
     ctx.update(app_id=app.id, snapshot=signature(app), task=task.id if task else None, mode=mode,
                single_run=bool(task and task.payload.get("single_run")))
+    if task and task.payload.get("_changed_browser"):
+        ctx["next_browser"] = _choice({"next_browser": task.payload.get("browser_backend")})
     if not row:
         return generation is None
     data = row.state
@@ -504,7 +562,13 @@ def claim(s, app, task, mode):
         transition(s, app, row, "deadline")
         ctx["alert"] = "deadline"
         return False
-    if data.get("pinned") and not db.get_setting("browser.nodriver_enabled"):
+    # An older restricted task has no saved address. Check the posting once to
+    # rediscover its application route. A manual pause still requires a resume.
+    if data.get("restricted") or data.get("probe_url") is not None:
+        ctx["probe_url"] = data.get("probe_url") or app.job.apply_url
+        ctx["pinned"] = False
+    ctx["next_browser"] = _choice(data) or ctx.get("next_browser")
+    if ctx.get("pinned") and not db.get_setting("browser.nodriver_enabled"):
         transition(s, app, row, "unavailable")
         ctx["alert"] = "unavailable"
         return False
@@ -539,16 +603,13 @@ def remember(phase, delay=0, *, attempt_id=None, **fields):
             path = folder_of(app.id) / "journal.jsonl"
             raw = path.read_bytes() if path.exists() else b""
             fields["settled"] = dict(size=len(raw), hash=hashlib.sha256(raw).hexdigest())
-        if phase == "network":
-            count = row.state.get("net", 0)
-            # A transient gateway error often disappears well before scheduled maintenance.
-            backoff = 900 if not count else 3600
-            if ctx.get("transient_http") and not ctx.get("maintenance"):
-                backoff = min(3600, 60 * 2 ** min(count, 6))
-            delay = max(delay, backoff)
-            fields.update(net=count + 1, maintenance=bool(ctx.get("maintenance")))
+        restricted = phase == "cooldown" and ctx.get("handoff") == "restricted"
+        if restricted or phase == "network":
+            delay = _site_delay(ctx, row, delay, fields, restricted)
+        elif phase in ("idle", "handoff", "rejected", "cooldown"):
+            fields.update(probe_url=None, restricted=False, next_browser=None, net=0)
         if phase == "cooldown":
-            fields.update(checked=True, restricted=ctx.get("handoff") == "restricted")
+            fields["checked"] = True
         if phase in ("network", "cooldown", "rejected"):
             try:
                 fields["earliest"] = (now() + timedelta(seconds=delay)).isoformat()
@@ -575,7 +636,8 @@ def remember(phase, delay=0, *, attempt_id=None, **fields):
                    pinned=ctx.get("pinned", False), backend=ctx.get("backend"), **fields)
         ctx["generation"] = row.generation
         ctx["phase"] = why_of(row)      # (the reason, as the run's result names it: "rejected", "cooldown", "unknown" ...)
-        if ctx["phase"] not in ("idle", "running", "handoff", "network"):
+        if ctx["phase"] not in ("idle", "running", "handoff", "network") and not (
+                ctx["phase"] == "cooldown" and restricted):
             ctx["alert"] = ctx["phase"]
             ctx["alert_message"] = message(row)
     return True
@@ -633,10 +695,10 @@ def _interruption(ctx, *, attempt_id, not_sent, blocked, rejected, delay):
     intent = ctx.get("intent")
     if not (blocked or handoff or ctx.get("network") or ctx.get("unavailable") or (intent and ctx.get("pinned"))):
         return None
-    if ctx.get("network") and not intent and not blocked:
-        return "network"
     if waiting and not intent:
         return "cooldown"
+    if ctx.get("network") and not intent and not blocked:
+        return "network"
     if rejected and attempt_id:
         return "rejected"
     if ctx.get("missing") or ctx.get("exposed"):

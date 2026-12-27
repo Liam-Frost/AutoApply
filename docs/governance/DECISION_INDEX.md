@@ -7,6 +7,9 @@ A derived view of every decision log and ADR. The source column says where the f
 
 | ID | Date | Tier | Status | By | Reviewed | Decision | Source |
 |---|---|---|---|---|---|---|---|
+| D-20261227-codex-tools | 2026-12-27 | B | active | agent | false | 工具调用与模型回复 | docs/iterations/2026-12-27-site-wait/decisions.md |
+| D-20261227-site-wait | 2026-12-27 | C | active | human | true | 网站恢复和后台命令 | docs/iterations/2026-12-27-site-wait/decisions.md |
+| D-20261227-wait-budget | 2026-12-27 | B | active | agent | false | 把等待检查留在原申请 | docs/iterations/2026-12-27-site-wait/decisions.md |
 | D-20261224-recovery-ownership | 2026-12-24 | C | active | human | true | 按真实操作与恢复结果验收 | docs/iterations/2026-12-24-recovery-ownership/decisions.md |
 | D-20261224-response-id | 2026-12-24 | B | active | agent | false | 用模型回复和工具调用编号识别同轮动作 | docs/iterations/2026-12-24-recovery-ownership/decisions.md |
 | D-20261224-restored-attempts | 2026-12-24 | B | active | agent | false | 区分同一申请在分叉库的发送 | docs/iterations/2026-12-24-recovery-ownership/decisions.md |

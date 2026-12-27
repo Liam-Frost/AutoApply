@@ -41,17 +41,29 @@ const inputId = ref(null)
 const mailedFile = (item) => `api/mail/out/${item.outgoing_id}/attachment/${encodeURIComponent(item.name)}?${new URLSearchParams(item.reference)}`
 watch(() => props.id, () => { inputId.value = null })
 const verification = ref(null)
-let verificationTimer
+let verificationTimer, polling, loading
 async function checkWindow() {
+  const id = props.id
+  if (polling?.id === id) return
+  const request = { id }
+  polling = request
   try {
     const windows = await api.get('/remote')
-    if (a.value?.recovery || verification.value || a.value?.running_task) {
-      const id = props.id
+    if (polling !== request || id !== props.id) return
+    const shown = a.value
+    const native = windows.find(w => w.mode === 'native' && String(w.application_id) === id)
+    const wasOpen = verification.value
+    verification.value = native
+    if (!loading && shown && (shown.recovery || wasOpen || native || shown.running_task)) {
       const latest = await api.get('/applications/' + id)
-      if (id === props.id && latest.recovery?.generation !== a.value?.recovery?.generation) await load()
+      if (polling !== request || loading || shown !== a.value) return
+      // Expiry and a rescheduled check can change the card without changing its generation.
+      // Leave the current draft and any in-progress answers alone until the recovery changes.
+      if (latest.recovery?.generation !== shown.recovery?.generation) await load()
+      else shown.recovery = latest.recovery
     }
-    verification.value = windows.find(w => w.mode === 'native' && String(w.application_id) === props.id)
-  } catch { verification.value = null }
+  } catch { if (polling === request) verification.value = null }
+  finally { if (polling === request) polling = null }
 }
 onMounted(() => { checkWindow(); verificationTimer = setInterval(checkWindow, 3000) })
 onBeforeUnmount(() => clearInterval(verificationTimer))
@@ -63,12 +75,19 @@ const others = ref(null)         // mails the program could not put on any appli
 const showJd = ref(false)
 
 async function load() {
+  const id = props.id
+  const request = { id }
+  loading = request
   try {
-    const got = await api.get('/applications/' + props.id)
-    d.value = got.draft_id ? await api.get('/drafts/' + got.draft_id).catch(() => null) : null
+    const got = await api.get('/applications/' + id)
+    if (loading !== request || id !== props.id) return
+    const draft = got.draft_id ? await api.get('/drafts/' + got.draft_id).catch(() => null) : null
+    if (loading !== request || id !== props.id) return
+    d.value = draft
     a.value = got
     failed.value = ''
-  } catch (e) { failed.value = e.message }
+  } catch (e) { if (loading === request && id === props.id) failed.value = e.message }
+  finally { if (loading === request) loading = null }
 }
 // one action at a time: they all change where the application stands
 const act = (fn, ok, opts = {}) => run(fn, ok, load, { name: 'app', ...opts })

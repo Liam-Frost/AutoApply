@@ -1089,7 +1089,7 @@
  "server.recovery.paused": "Recovery paused.",
  "server.recovery.ready": "Check the outcome before choosing to try again.",
  "server.recovery.rejected": "The site rejected verification. We will check for a receipt and remind you.",
- "server.recovery.restricted": "The hiring site temporarily restricted access. We’ll try again later.",
+ "server.recovery.restricted": "The hiring site temporarily restricted access. Checks don’t use your application budget. We’ll resume when the site is available.",
  "server.recovery.resume": "Queued to resume.",
  "server.recovery.running": "Resuming application.",
  "server.recovery.stale": "Application changed or still waiting. Refresh to check.",
